@@ -4,6 +4,7 @@ import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { open, save } from '@tauri-apps/plugin-dialog'
 import type {
+  AnalysisConfig,
   AnalysisProgressEvent,
   AnalysisResult,
   AudioSummary,
@@ -86,8 +87,8 @@ export async function clearAudio(): Promise<void> {
   return invoke<void>('clear_audio')
 }
 
-export async function analyzeLoops(): Promise<AnalysisResult> {
-  return invoke<AnalysisResult>('analyze_loops')
+export async function analyzeLoops(config?: AnalysisConfig): Promise<AnalysisResult> {
+  return invoke<AnalysisResult>('analyze_loops', { config: config ?? null })
 }
 
 export async function cancelAnalysis(): Promise<void> {

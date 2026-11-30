@@ -1,5 +1,15 @@
 export type CrossfadeCurve = 'constantGain' | 'equalPower'
 
+export type AnalysisRegime = 'metered' | 'elasticRubato' | 'beatlessContinuous'
+
+export type AnalysisMode = 'auto' | 'rhythmic' | 'vocal' | 'ambient'
+
+export interface AnalysisConfig {
+  mode: AnalysisMode
+  maxCrossfadeMs?: number | null
+  minLoopSec?: number | null
+}
+
 export type WavFormat = 'pcm16' | 'pcm24' | 'float32'
 
 export interface AudioSummary {
@@ -21,6 +31,15 @@ export interface CandidateDiagnostics {
   timbre: number
 }
 
+export interface SeamMetrics {
+  subBassCorr: number
+  energyJumpDb: number
+  spectralDist: number
+  vocalCutRisk: number
+  beatJitterMs: number
+  barPhaseErr: number
+}
+
 export interface LoopCandidate {
   id: number
   start: number
@@ -31,6 +50,8 @@ export interface LoopCandidate {
   curve: CrossfadeCurve
   bars: number | null
   diagnostics: CandidateDiagnostics
+  seamMetrics?: SeamMetrics
+  barPhase?: number
 }
 
 export interface AnalysisResult {
@@ -38,6 +59,12 @@ export interface AnalysisResult {
   beatsPerBar: number
   beatTimes: number[]
   candidates: LoopCandidate[]
+  downbeatOffset?: number
+  regime?: AnalysisRegime
+  meterConfidence?: number
+  bpmConfidence?: number
+  durationSec?: number
+  sampleRate?: number
 }
 
 export interface AnalysisProgressEvent {

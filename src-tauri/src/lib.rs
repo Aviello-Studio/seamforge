@@ -15,8 +15,9 @@ use crate::audio_io::{
     export_wav as write_wav_file, trim_audio,
 };
 use crate::dsp::{
-    AnalysisResult, CrossfadeCurve, RenderedLoop, SeamPreviewData, compute_seam_preview,
-    find_musical_loops, render_seamless_loop, snap_to_zero_crossing as dsp_snap_to_zero_crossing,
+    AnalysisConfig, AnalysisResult, CrossfadeCurve, RenderedLoop, SeamPreviewData,
+    compute_seam_preview, find_musical_loops_with_config, render_seamless_loop,
+    snap_to_zero_crossing as dsp_snap_to_zero_crossing,
 };
 use crate::error::AppError;
 use crate::playback::{PlaybackController, PlaybackMode, PlaybackState};
@@ -151,6 +152,7 @@ fn clear_audio(state: State<'_, AppState>) -> Result<(), AppError> {
 
 #[tauri::command]
 async fn analyze_loops(
+    config: Option<AnalysisConfig>,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<AnalysisResult, AppError> {
@@ -163,9 +165,10 @@ async fn analyze_loops(
 
     state.analysis_cancel.store(false, Ordering::SeqCst);
     let cancel = Arc::clone(&state.analysis_cancel);
+    let cfg = config.unwrap_or_default();
 
     tauri::async_runtime::spawn_blocking(move || {
-        find_musical_loops(&audio, &cancel, &|progress, stage| {
+        find_musical_loops_with_config(&audio, &cfg, &cancel, &|progress, stage| {
             let _ = app.emit(
                 "analysis-progress",
                 AnalysisProgressEvent {
