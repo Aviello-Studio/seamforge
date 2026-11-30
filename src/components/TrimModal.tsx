@@ -101,6 +101,14 @@ export function TrimModal({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null
+      const isTextEditable =
+        target instanceof HTMLElement &&
+        (target.isContentEditable ||
+          target.tagName === 'TEXTAREA' ||
+          (target.tagName === 'INPUT' &&
+            !['range', 'button', 'checkbox', 'radio', 'submit', 'reset', 'file', 'color'].includes(
+              (target as HTMLInputElement).type.toLowerCase(),
+            )))
 
       if (event.code === 'Escape') {
         event.preventDefault()
@@ -108,21 +116,24 @@ export function TrimModal({
         return
       }
 
-      if (event.code === 'Space' && !event.repeat) {
-        if (target?.matches('input, button, select, textarea')) return
+      if (event.code === 'Space' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        if (isTextEditable) return
         event.preventDefault()
-        if (isPlaying) {
-          onPausePreview()
-        } else {
-          const cur = playheadRef.current
-          const resumeFrom = cur >= trimStart && cur < trimEnd - 0.05 ? cur : trimStart
-          onPlayPreview(trimStart, trimEnd, resumeFrom)
+        event.stopPropagation()
+        if (!event.repeat) {
+          if (isPlaying) {
+            onPausePreview()
+          } else {
+            const cur = playheadRef.current
+            const resumeFrom = cur >= trimStart && cur < trimEnd - 0.05 ? cur : trimStart
+            onPlayPreview(trimStart, trimEnd, resumeFrom)
+          }
         }
         return
       }
 
       if (event.code === 'KeyM' && !event.ctrlKey && !event.metaKey && !event.repeat) {
-        if (target?.matches('input, button, select, textarea')) return
+        if (isTextEditable || target?.tagName === 'SELECT') return
         event.preventDefault()
         onToggleMute()
         return
@@ -137,8 +148,8 @@ export function TrimModal({
       }
     }
 
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [isPlaying, onCancel, onConfirm, onPausePreview, onPlayPreview, onToggleMute, playheadRef, trimEnd, trimStart])
 
   const timeToX = useCallback(

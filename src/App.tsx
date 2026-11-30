@@ -55,6 +55,17 @@ function fileNameFromPath(path: string): string {
   return parts[parts.length - 1] || path
 }
 
+function isTextEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  if (target.isContentEditable) return true
+  if (target.tagName === 'TEXTAREA') return true
+  if (target.tagName === 'INPUT') {
+    const type = (target as HTMLInputElement).type.toLowerCase()
+    return !['range', 'button', 'checkbox', 'radio', 'submit', 'reset', 'file', 'color'].includes(type)
+  }
+  return false
+}
+
 function App() {
   const { t } = useI18n()
   const [audio, setAudio] = useState<AudioSummary | null>(null)
@@ -691,7 +702,7 @@ function App() {
     if (pendingAudio || confirmAction) return
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null
-      const isInput = Boolean(target?.matches('input, select, textarea, button'))
+      const isTextEditable = isTextEditableTarget(target)
 
       if ((event.ctrlKey || event.metaKey) && event.code === 'KeyO') {
         event.preventDefault()
@@ -704,12 +715,20 @@ function App() {
         void handleExport()
         return
       }
-      if (isInput || !audio) return
+      if (isTextEditable || !audio) return
 
-      if (event.code === 'Space' && !event.repeat) {
+      if (event.code === 'Space' && !event.ctrlKey && !event.metaKey && !event.altKey) {
         event.preventDefault()
-        void handleTogglePlay()
-      } else if (event.code === 'KeyS' && !event.ctrlKey && !event.metaKey && !event.repeat) {
+        event.stopPropagation()
+        if (!event.repeat) {
+          void handleTogglePlay()
+        }
+        return
+      }
+
+      if (target?.tagName === 'SELECT') return
+
+      if (event.code === 'KeyS' && !event.ctrlKey && !event.metaKey && !event.repeat) {
         event.preventDefault()
         void handleAuditionSeam()
       } else if (event.code === 'KeyM' && !event.ctrlKey && !event.metaKey && !event.repeat) {
@@ -725,8 +744,8 @@ function App() {
       }
     }
 
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [
     audio,
     candidates,
