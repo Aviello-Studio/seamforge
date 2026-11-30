@@ -8,6 +8,7 @@ SeamForge uses the following open-source libraries. Full license texts and upstr
 | :--- | :--- | :--- |
 | `tauri` / `tauri-build` / `tauri-plugin-dialog` | MIT OR Apache-2.0 | https://github.com/tauri-apps/tauri |
 | `symphonia` | MPL-2.0 | https://github.com/pdeljanov/Symphonia |
+| `symphonia-opus` | MPL-2.0 | https://github.com/jiztastamablastamarang/symphonia-opus |
 | `rustfft` | MIT OR Apache-2.0 | https://github.com/ejmahler/RustFFT |
 | `rayon` | MIT OR Apache-2.0 | https://github.com/rayon-rs/rayon |
 | `cpal` | Apache-2.0 | https://github.com/RustAudio/cpal |
@@ -16,7 +17,7 @@ SeamForge uses the following open-source libraries. Full license texts and upstr
 | `thiserror` | MIT OR Apache-2.0 | https://github.com/dtolnay/thiserror |
 | `windows` | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 
-> **MPL-2.0 Notice (`symphonia`):** SeamForge uses `symphonia` unmodified as a Cargo dependency. Source code for `symphonia` is available at https://github.com/pdeljanov/Symphonia under the Mozilla Public License 2.0 (https://www.mozilla.org/en-US/MPL/2.0/).
+> **MPL-2.0 Notice (`symphonia`, `symphonia-opus`):** SeamForge uses `symphonia` and `symphonia-opus` unmodified as Cargo dependencies. Source code is available at https://github.com/pdeljanov/Symphonia and https://github.com/jiztastamablastamarang/symphonia-opus under the Mozilla Public License 2.0 (https://www.mozilla.org/en-US/MPL/2.0/).
 
 ## Frontend Packages
 

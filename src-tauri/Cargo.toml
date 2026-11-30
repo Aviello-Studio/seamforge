@@ -1,6 +1,6 @@
 [package]
 name = "seamforge"
-version = "2.0.0"
+version = "2.1.0"
 description = "Precision desktop studio for seamless musical audio loops"
 authors = ["Aviello Studio"]
 license = "MIT"
@@ -22,6 +22,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
 symphonia = { version = "0.6", features = ["all"] }
+symphonia-opus = "0.1"
 rustfft = "6.4"
 rayon = "1.12"
 cpal = { version = "0.18", features = ["realtime"] }
