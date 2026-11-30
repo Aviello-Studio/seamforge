@@ -25,6 +25,8 @@ import {
   updateLoopParams,
 } from './api/backend'
 import type {
+  AnalysisMode,
+  AnalysisRegime,
   AudioSummary,
   CrossfadeCurve,
   LoopCandidate,
@@ -40,6 +42,7 @@ import { TitleBar } from './components/TitleBar'
 import { TransportBar } from './components/TransportBar'
 import { TrimModal } from './components/TrimModal'
 import { WaveformCanvas } from './components/WaveformCanvas'
+import { computeMaxCrossfadeMs } from './lib/analysis'
 import { clamp, defaultExportFileName } from './lib/format'
 import { interpolate, useI18n } from './lib/i18n'
 
@@ -68,11 +71,16 @@ function App() {
   const [seamPreview, setSeamPreview] = useState<SeamPreviewData | null>(null)
 
   const [analyzing, setAnalyzing] = useState(false)
+  const [analysisMode, setAnalysisMode] = useState<AnalysisMode>('auto')
   const [progress, setProgress] = useState(0)
   const [progressStage, setProgressStage] = useState('')
   const [bpm, setBpm] = useState<number | null>(null)
   const [beatsPerBar, setBeatsPerBar] = useState<number | null>(null)
   const [beatTimes, setBeatTimes] = useState<number[]>([])
+  const [downbeatOffset, setDownbeatOffset] = useState(0)
+  const [regime, setRegime] = useState<AnalysisRegime | null>(null)
+  const [meterConfidence, setMeterConfidence] = useState<number | null>(null)
+  const [bpmConfidence, setBpmConfidence] = useState<number | null>(null)
   const [showBeats, setShowBeats] = useState(true)
   const [candidates, setCandidates] = useState<LoopCandidate[]>([])
   const [selectedCandidateId, setSelectedCandidateId] = useState<number | null>(null)
@@ -116,9 +124,10 @@ function App() {
   const seamRequestIdRef = useRef(0)
 
   const duration = audio?.duration ?? 0
-  const maxCrossfadeMs = Math.min(1000, Math.max(20, Math.floor(Math.max(0.1, end - start) * 450)))
+  const maxCrossfadeMs = computeMaxCrossfadeMs(start, end)
   const effectiveCrossfadeMs = clamp(crossfadeMs, 5, maxCrossfadeMs)
   const loopDuration = seamPreview?.loopDuration ?? Math.max(0, end - start - effectiveCrossfadeMs / 1000)
+  const selectedCandidate = candidates.find((c) => c.id === selectedCandidateId) ?? null
 
   const syncSeamNow = useCallback(
     async (nextStart: number, nextEnd: number, nextFadeMs: number, nextCurve: CrossfadeCurve) => {
@@ -314,6 +323,10 @@ function App() {
     setBpm(null)
     setBeatsPerBar(null)
     setBeatTimes([])
+    setDownbeatOffset(0)
+    setRegime(null)
+    setMeterConfidence(null)
+    setBpmConfidence(null)
     setCandidates([])
     setSelectedCandidateId(null)
     setLoadError(null)
@@ -396,6 +409,10 @@ function App() {
         setBpm(null)
         setBeatsPerBar(null)
         setBeatTimes([])
+        setDownbeatOffset(0)
+        setRegime(null)
+        setMeterConfidence(null)
+        setBpmConfidence(null)
         playheadRef.current = 0
         loopOffsetRef.current = 0
         setStatusText('')
@@ -443,11 +460,15 @@ function App() {
     setProgressStage(t.statusPreparingAnalysis)
     setStatusText(t.statusAnalyzingAudio)
     try {
-      const result = await analyzeLoops()
+      const result = await analyzeLoops({ mode: analysisMode })
       if (runId !== analysisRunIdRef.current) return
       setBpm(result.bpm)
       setBeatsPerBar(result.beatsPerBar)
       setBeatTimes(result.beatTimes)
+      setDownbeatOffset(result.downbeatOffset ?? 0)
+      setRegime(result.regime ?? null)
+      setMeterConfidence(result.meterConfidence ?? null)
+      setBpmConfidence(result.bpmConfidence ?? null)
       setCandidates(result.candidates)
       if (result.candidates.length > 0) {
         const best = result.candidates[0]
@@ -479,7 +500,7 @@ function App() {
         setProgressStage('')
       }
     }
-  }, [analyzing, audio, flashStatus, syncSeamNow, t])
+  }, [analysisMode, analyzing, audio, flashStatus, syncSeamNow, t])
 
   const handleCancelAnalysis = useCallback(async () => {
     analysisRunIdRef.current += 1
@@ -495,7 +516,7 @@ function App() {
       if (!audio) return
       const s = clamp(nextStart, 0, Math.max(0, audio.duration - 0.1))
       const e = clamp(nextEnd, s + 0.1, audio.duration)
-      const nextMaxFade = Math.min(1000, Math.max(20, Math.floor((e - s) * 450)))
+      const nextMaxFade = computeMaxCrossfadeMs(s, e)
       const nextFade = clamp(crossfadeMs, 5, nextMaxFade)
       setStart(s)
       setEnd(e)
@@ -751,6 +772,8 @@ function App() {
                 isPlaying={isPlaying && playbackMode === 'loop'}
                 beatTimes={beatTimes}
                 beatsPerBar={beatsPerBar}
+                downbeatOffset={downbeatOffset}
+                regime={regime}
                 showBeats={showBeats}
                 disabled={analyzing}
                 onChangeBounds={handleChangeBounds}
@@ -760,6 +783,8 @@ function App() {
 
               <SeamInspector
                 preview={seamPreview}
+                seamMetrics={selectedCandidate?.seamMetrics ?? null}
+                regime={regime}
                 start={start}
                 end={end}
                 duration={duration}
@@ -784,6 +809,11 @@ function App() {
                 bpm={bpm}
                 beatsPerBar={beatsPerBar}
                 hasAudio={Boolean(audio)}
+                analysisMode={analysisMode}
+                regime={regime}
+                meterConfidence={meterConfidence}
+                bpmConfidence={bpmConfidence}
+                onChangeAnalysisMode={setAnalysisMode}
                 onAnalyze={() => void handleAnalyze()}
                 onCancelAnalysis={() => void handleCancelAnalysis()}
                 onSelectCandidate={(candidate) => void handleSelectCandidate(candidate)}

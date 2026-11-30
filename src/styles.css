@@ -1068,6 +1068,69 @@ select:focus-visible {
   color: var(--accent);
 }
 
+.seam-telemetry {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+  padding: 7px 12px 9px;
+  border-top: 1px solid var(--border-subtle);
+  background: rgba(14, 16, 19, 0.45);
+  flex-shrink: 0;
+}
+
+.seam-telemetry-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  padding: 3px 7px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-inset);
+  font-size: 10px;
+}
+
+.seam-telemetry-label {
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.seam-telemetry-value {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.seam-telemetry-item.is-good {
+  border-color: rgba(76, 195, 138, 0.35);
+}
+
+.seam-telemetry-item.is-good .seam-telemetry-value {
+  color: var(--status-ok);
+}
+
+.seam-telemetry-item.is-mid {
+  border-color: var(--accent-border);
+}
+
+.seam-telemetry-item.is-mid .seam-telemetry-value {
+  color: var(--status-warn);
+}
+
+.seam-telemetry-item.is-bad {
+  border-color: rgba(229, 100, 100, 0.38);
+}
+
+.seam-telemetry-item.is-bad .seam-telemetry-value {
+  color: var(--status-err);
+}
+
 /* ==========================================================================
    Candidate Sidebar
    ========================================================================== */
@@ -1079,12 +1142,89 @@ select:focus-visible {
 
 .sidebar-header {
   min-height: 40px;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sidebar-header-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.regime-badge {
+  font-family: var(--font-ui);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.regime-badge--metered {
+  color: var(--status-ok);
+  border-color: rgba(76, 195, 138, 0.32);
+  background: var(--status-ok-soft);
+}
+
+.regime-badge--elasticRubato {
+  color: var(--status-warn);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.regime-badge--beatlessContinuous {
+  color: var(--seam-head);
+  border-color: rgba(93, 163, 224, 0.35);
+  background: rgba(93, 163, 224, 0.14);
 }
 
 .sidebar-action {
   padding: 10px 12px;
   border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mode-toggle {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background: var(--bg-inset);
+}
+
+.mode-toggle-btn {
+  height: 24px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.mode-toggle-btn:hover:not(:disabled) {
+  color: var(--text-primary);
+}
+
+.mode-toggle-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.mode-toggle-btn.is-active {
+  background: var(--bg-elevated);
+  color: var(--accent);
 }
 
 .sidebar-action-btn {
@@ -1292,6 +1432,38 @@ select:focus-visible {
   font-size: 10px;
   font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
+}
+
+.candidate-cues {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.candidate-cue {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.candidate-cue.is-mid {
+  color: var(--status-warn);
+  border-color: var(--accent-border);
+  background: var(--status-warn-soft);
+}
+
+.candidate-cue.is-bad {
+  color: var(--status-err);
+  border-color: rgba(229, 100, 100, 0.38);
+  background: var(--status-err-soft);
 }
 
 /* ==========================================================================
@@ -1759,6 +1931,10 @@ select:focus-visible {
   .seam-scope {
     margin: 10px 12px 0;
   }
+
+  .seam-telemetry {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 900px) {
@@ -1778,6 +1954,10 @@ select:focus-visible {
 
   .transport-volume-slider {
     width: 64px;
+  }
+
+  .seam-telemetry {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 

@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { Magnet } from 'lucide-react'
-import type { CrossfadeCurve, SeamPreviewData } from '../api/types'
+import type { AnalysisRegime, CrossfadeCurve, SeamMetrics, SeamPreviewData } from '../api/types'
+import { computeMaxCrossfadeMs, formatSeamMetricsTelemetry } from '../lib/analysis'
 import { clamp, formatTimeDetailed } from '../lib/format'
 import { useI18n } from '../lib/i18n'
 
 export interface SeamInspectorProps {
   preview: SeamPreviewData | null
+  seamMetrics?: SeamMetrics | null
+  regime?: AnalysisRegime | null
   start: number
   end: number
   duration: number
@@ -71,6 +74,8 @@ function drawPolyline(
 
 export function SeamInspector({
   preview,
+  seamMetrics = null,
+  regime = null,
   start,
   end,
   duration,
@@ -88,7 +93,7 @@ export function SeamInspector({
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const [size, setSize] = useState({ width: 0, height: 0 })
 
-  const maxMs = Math.min(1000, Math.max(20, Math.floor(Math.max(0.1, end - start) * 450)))
+  const maxMs = computeMaxCrossfadeMs(start, end)
   const clampedCrossfade = clamp(Math.round(crossfadeMs), 5, maxMs)
 
   useEffect(() => {
@@ -193,6 +198,19 @@ export function SeamInspector({
 
   const phaseMetric = preview ? formatPhasePercent(preview.phaseCorrelation) : null
   const continuityMetric = preview ? formatContinuityPercent(preview.seamContinuity) : null
+  const telemetry = formatSeamMetricsTelemetry(seamMetrics, regime, {
+    db: t.unitDb,
+    ms: t.unitMs,
+    beats: t.unitBeats,
+  })
+  const telemetryItems = [
+    { key: 'subBass', label: t.seamTelemetrySubBass, metric: telemetry.subBassCorr },
+    { key: 'energy', label: t.seamTelemetryEnergyDelta, metric: telemetry.energyJumpDb },
+    { key: 'spectral', label: t.seamTelemetrySpectral, metric: telemetry.spectralDist },
+    { key: 'vocal', label: t.seamTelemetryVocalRisk, metric: telemetry.vocalCutRisk },
+    { key: 'jitter', label: t.seamTelemetryBeatJitter, metric: telemetry.beatJitterMs },
+    { key: 'barPhase', label: t.seamTelemetryBarPhase, metric: telemetry.barPhaseErr },
+  ]
 
   return (
     <section className="panel seam-panel" aria-label={t.seamRegionAria}>
@@ -360,6 +378,15 @@ export function SeamInspector({
             </div>
           </div>
         </div>
+      </div>
+
+      <div className="seam-telemetry" aria-label={t.seamTelemetryAria}>
+        {telemetryItems.map((item) => (
+          <div key={item.key} className={`seam-telemetry-item ${item.metric.tone}`}>
+            <span className="seam-telemetry-label">{item.label}</span>
+            <strong className="seam-telemetry-value">{item.metric.label}</strong>
+          </div>
+        ))}
       </div>
     </section>
   )

@@ -1,6 +1,8 @@
 import type React from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Crosshair, Grid3x3, Maximize2, ZoomIn, ZoomOut } from 'lucide-react'
+import type { AnalysisRegime } from '../api/types'
+import { isBarlineBeat, shouldRenderBeatGrid } from '../lib/analysis'
 import { clamp, formatTime } from '../lib/format'
 import { useI18n } from '../lib/i18n'
 
@@ -14,6 +16,8 @@ export interface WaveformCanvasProps {
   isPlaying: boolean
   beatTimes: number[]
   beatsPerBar?: number | null
+  downbeatOffset?: number
+  regime?: AnalysisRegime | null
   showBeats: boolean
   disabled?: boolean
   onChangeBounds: (nextStart: number, nextEnd: number) => void
@@ -71,6 +75,8 @@ export function WaveformCanvas({
   isPlaying,
   beatTimes,
   beatsPerBar = 4,
+  downbeatOffset = 0,
+  regime = null,
   showBeats,
   disabled = false,
   onChangeBounds,
@@ -78,6 +84,7 @@ export function WaveformCanvas({
   onToggleBeats,
 }: WaveformCanvasProps) {
   const { t } = useI18n()
+  const hasBeatGrid = shouldRenderBeatGrid(regime, beatTimes)
   const stageRef = useRef<HTMLDivElement | null>(null)
   const baseCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null)
@@ -262,14 +269,15 @@ export function WaveformCanvas({
     const barStride = Math.max(1, beatsPerBar ?? 4)
 
     // Beat grid lines
-    if (showBeats && beatTimes.length > 0) {
+    if (showBeats && hasBeatGrid) {
       for (let i = 0; i < beatTimes.length; i += 1) {
         const bt = beatTimes[i]
         if (bt < clampedViewStart || bt > viewEnd) continue
         const x = Math.round(timeToX(bt)) + 0.5
         if (x < plotLeft || x > plotRight) continue
-        ctx.strokeStyle =
-          i % barStride === 0 ? 'rgba(236, 239, 244, 0.14)' : 'rgba(236, 239, 244, 0.055)'
+        ctx.strokeStyle = isBarlineBeat(i, barStride, downbeatOffset)
+          ? 'rgba(236, 239, 244, 0.18)'
+          : 'rgba(236, 239, 244, 0.055)'
         ctx.lineWidth = 1
         ctx.beginPath()
         ctx.moveTo(x, waveTop)
@@ -479,9 +487,12 @@ export function WaveformCanvas({
     beatsPerBar,
     clampedViewStart,
     crossfadeMs,
+    downbeatOffset,
     duration,
     end,
+    hasBeatGrid,
     peaks,
+    regime,
     safeDuration,
     showBeats,
     size,
@@ -765,14 +776,16 @@ export function WaveformCanvas({
         <div className="waveform-toolbar-controls">
           <button
             type="button"
-            className={`btn btn--ghost ${showBeats && beatTimes.length > 0 ? 'is-active' : ''}`}
+            className={`btn btn--ghost ${showBeats && hasBeatGrid ? 'is-active' : ''}`}
             onClick={onToggleBeats}
-            disabled={beatTimes.length === 0}
-            aria-pressed={showBeats && beatTimes.length > 0}
+            disabled={!hasBeatGrid}
+            aria-pressed={showBeats && hasBeatGrid}
             title={
-              beatTimes.length === 0
-                ? t.waveformBeatsDisabledTitle
-                : t.waveformBeatsToggleTitle
+              regime === 'beatlessContinuous'
+                ? t.waveformBeatsBeatlessTitle
+                : !hasBeatGrid
+                  ? t.waveformBeatsDisabledTitle
+                  : t.waveformBeatsToggleTitle
             }
           >
             <Grid3x3 size={13} strokeWidth={1.85} aria-hidden="true" />
