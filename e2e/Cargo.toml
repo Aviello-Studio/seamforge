@@ -1,0 +1,18 @@
+[package]
+name = "seamforge_e2e"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+publish = false
+
+[features]
+default = []
+live-seamforge = ["dep:seamforge_lib"]
+
+[dependencies]
+seamforge_lib = { package = "seamforge", path = "../src-tauri", optional = true }
+hound = "3.5"
+rustfft = "6.4"
+rayon = "1.12"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
