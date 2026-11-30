@@ -225,14 +225,18 @@ export function WaveformCanvas({
     const waveMidY = (waveTop + waveBottom) / 2
     const waveHalfH = Math.max(8, (waveBottom - waveTop) * 0.39)
 
-    // Recessed well background
-    ctx.fillStyle = '#0e1013'
+    // Recessed well background with subtle studio vertical sheen
+    const wellGrad = ctx.createLinearGradient(0, waveTop, 0, waveBottom)
+    wellGrad.addColorStop(0, '#0b0d11')
+    wellGrad.addColorStop(0.5, '#0f1218')
+    wellGrad.addColorStop(1, '#0b0d11')
+    ctx.fillStyle = wellGrad
     ctx.fillRect(0, 0, width, height)
 
     // Top loop-bar lane
-    ctx.fillStyle = '#13161b'
+    ctx.fillStyle = '#14171e'
     ctx.fillRect(0, 0, width, TOP_BAR_H)
-    ctx.strokeStyle = '#232730'
+    ctx.strokeStyle = '#252a35'
     ctx.lineWidth = 1
     ctx.beginPath()
     ctx.moveTo(0, TOP_BAR_H - 0.5)
@@ -240,9 +244,9 @@ export function WaveformCanvas({
     ctx.stroke()
 
     // Bottom time ruler lane
-    ctx.fillStyle = '#12151a'
+    ctx.fillStyle = '#11141a'
     ctx.fillRect(0, waveBottom, width, height - waveBottom)
-    ctx.strokeStyle = '#22262f'
+    ctx.strokeStyle = '#232833'
     ctx.beginPath()
     ctx.moveTo(0, waveBottom + 0.5)
     ctx.lineTo(width, waveBottom + 0.5)
@@ -296,31 +300,39 @@ export function WaveformCanvas({
       ctx.fillRect(left, waveTop, plotRight - left, waveBottom - waveTop)
     }
 
-    // Crossfade zone shading at loop head (steel blue) and tail (warm amber)
+    // Crossfade zone shading with smooth directional fade envelopes
     const fadeSec = crossfadeMs / 1000
     if (fadeSec > 0 && end > start) {
       const headFadeEnd = Math.min(end, start + fadeSec)
       const headX0 = clamp(timeToX(start), plotLeft, plotRight)
       const headX1 = clamp(timeToX(headFadeEnd), plotLeft, plotRight)
       if (headX1 > headX0) {
-        ctx.fillStyle = 'rgba(93, 163, 224, 0.16)'
-        ctx.fillRect(headX0, waveTop, Math.max(1.5, headX1 - headX0), waveBottom - waveTop)
+        const headW = Math.max(1.5, headX1 - headX0)
+        const headGrad = ctx.createLinearGradient(headX0, 0, headX0 + headW, 0)
+        headGrad.addColorStop(0, 'rgba(93, 163, 224, 0.24)')
+        headGrad.addColorStop(1, 'rgba(93, 163, 224, 0.04)')
+        ctx.fillStyle = headGrad
+        ctx.fillRect(headX0, waveTop, headW, waveBottom - waveTop)
       }
 
       const tailFadeStart = Math.max(start, end - fadeSec)
       const tailX0 = clamp(timeToX(tailFadeStart), plotLeft, plotRight)
       const tailX1 = clamp(timeToX(end), plotLeft, plotRight)
       if (tailX1 > tailX0) {
-        ctx.fillStyle = 'rgba(229, 154, 60, 0.18)'
-        ctx.fillRect(tailX0, waveTop, Math.max(1.5, tailX1 - tailX0), waveBottom - waveTop)
+        const tailW = Math.max(1.5, tailX1 - tailX0)
+        const tailGrad = ctx.createLinearGradient(tailX0, 0, tailX0 + tailW, 0)
+        tailGrad.addColorStop(0, 'rgba(229, 154, 60, 0.04)')
+        tailGrad.addColorStop(1, 'rgba(229, 154, 60, 0.25)')
+        ctx.fillStyle = tailGrad
+        ctx.fillRect(tailX0, waveTop, tailW, waveBottom - waveTop)
       }
     }
 
-    // Waveform peak bars with subtle vertical luminance gradient inside loop
+    // Waveform peak bars with luminous studio vertical gradient inside loop
     const activeWaveGrad = ctx.createLinearGradient(0, waveTop, 0, waveBottom)
-    activeWaveGrad.addColorStop(0, '#eef2f7')
-    activeWaveGrad.addColorStop(0.5, '#cbd4e1')
-    activeWaveGrad.addColorStop(1, '#eef2f7')
+    activeWaveGrad.addColorStop(0, '#f5f8fc')
+    activeWaveGrad.addColorStop(0.5, '#ccd6e6')
+    activeWaveGrad.addColorStop(1, '#f5f8fc')
 
     if (peaks.length > 0 && duration > 0) {
       const peakCount = peaks.length

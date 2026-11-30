@@ -35,7 +35,7 @@ const SAMPLE_CANDIDATE: LoopCandidate = {
 }
 
 describe('CandidateSidebar SSR smoke', () => {
-  it('renders AnalysisMode buttons, odd-meter 7/8, regime badge, and timbre diagnostics', () => {
+  it('renders AnalysisMode buttons, odd-meter 7/8, 4 core musical metrics, and vocal warning', () => {
     const html = renderToStaticMarkup(
       <I18nProvider initialLocale="en">
         <CandidateSidebar
@@ -63,12 +63,14 @@ describe('CandidateSidebar SSR smoke', () => {
     expect(html).toContain('Rhythm')
     expect(html).toContain('Vocal')
     expect(html).toContain('Ambient')
-    expect(html).toContain('Metered')
     expect(html).toContain('134.5 BPM · 7/8')
-    expect(html).toContain('Timbre')
+    expect(html).toContain('Melody')
+    expect(html).toContain('Sound')
+    expect(html).toContain('Seam')
     expect(html).toContain('87%')
-    expect(html).toContain('Bar phase +2')
-    expect(html).toContain('Vocal risk 32%')
+    expect(html).toContain('Cuts vocal')
+    expect(html).not.toContain('Phrase')
+    expect(html).not.toContain('Bar phase')
   })
 
   it('hides BPM and meter on beatlessContinuous regime', () => {
@@ -96,16 +98,24 @@ describe('CandidateSidebar SSR smoke', () => {
     expect(html).toContain('Beatless')
     expect(html).not.toContain('120.0 BPM')
     expect(html).not.toContain('4/4')
-    expect(html).not.toContain('Bar phase')
   })
 })
 
 describe('SeamInspector SSR smoke', () => {
-  it('allows crossfade slider up to 1200 ms and renders SeamMetrics telemetry', () => {
+  it('allows crossfade slider up to 1200 ms, shows localized blend controls, and hides noisy DSP telemetry', () => {
     const html = renderToStaticMarkup(
       <I18nProvider initialLocale="en">
         <SeamInspector
-          preview={null}
+          preview={{
+            tail: [0, 0.2, 0],
+            head: [0, 0.2, 0],
+            blended: [0, 0.2, 0],
+            crossfadeStartRatio: 0.2,
+            crossfadeEndRatio: 0.8,
+            phaseCorrelation: 0.91,
+            seamContinuity: 0.88,
+            loopDuration: 8.5,
+          }}
           seamMetrics={SAMPLE_CANDIDATE.seamMetrics}
           regime="metered"
           start={2.0}
@@ -124,44 +134,25 @@ describe('SeamInspector SSR smoke', () => {
 
     expect(html).toContain('max="1200"')
     expect(html).toContain('1150 ms')
-    expect(html).toContain('Sub-bass')
-    expect(html).toContain('90%')
-    expect(html).toContain('0.5 dB')
-    expect(html).toContain('4.5 ms')
-    expect(html).toContain('0 beats')
+    expect(html).toContain('Match')
+    expect(html).toContain('91%')
+    expect(html).toContain('Smoothness')
+    expect(html).toContain('88%')
+    expect(html).toContain('Cuts vocal')
+    expect(html).toContain('Linear')
+    expect(html).toContain('Smooth')
+    expect(html).not.toContain('Sub-bass')
+    expect(html).not.toContain('Energy')
+    expect(html).not.toContain('Beat jitter')
   })
 
-  it('masks rhythmic telemetry with em-dash on beatlessContinuous or null metrics', () => {
-    const beatlessHtml = renderToStaticMarkup(
+  it('hides vocal warning when vocal risk is low and handles null preview safely', () => {
+    const cleanHtml = renderToStaticMarkup(
       <I18nProvider initialLocale="en">
         <SeamInspector
           preview={null}
-          seamMetrics={SAMPLE_CANDIDATE.seamMetrics}
+          seamMetrics={{ ...SAMPLE_CANDIDATE.seamMetrics!, vocalCutRisk: 0.05 }}
           regime="beatlessContinuous"
-          start={0}
-          end={10}
-          duration={20}
-          crossfadeMs={600}
-          curve="equalPower"
-          onChangeStart={vi.fn()}
-          onChangeEnd={vi.fn()}
-          onSnapBoundary={vi.fn()}
-          onChangeCrossfade={vi.fn()}
-          onChangeCurve={vi.fn()}
-        />
-      </I18nProvider>,
-    )
-
-    expect(beatlessHtml).toContain('90%')
-    expect(beatlessHtml).not.toContain('4.5 ms')
-    expect(beatlessHtml).not.toContain('0 beats')
-
-    const nullHtml = renderToStaticMarkup(
-      <I18nProvider initialLocale="en">
-        <SeamInspector
-          preview={null}
-          seamMetrics={null}
-          regime="metered"
           start={0}
           end={1}
           duration={10}
@@ -176,8 +167,9 @@ describe('SeamInspector SSR smoke', () => {
       </I18nProvider>,
     )
 
-    expect(nullHtml).toContain('max="450"')
-    expect(nullHtml).toContain('—')
+    expect(cleanHtml).toContain('max="450"')
+    expect(cleanHtml).toContain('—')
+    expect(cleanHtml).not.toContain('Cuts vocal')
   })
 })
 

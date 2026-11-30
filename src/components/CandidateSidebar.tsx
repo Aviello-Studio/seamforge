@@ -1,8 +1,8 @@
-import { Sparkles, X } from 'lucide-react'
+import { AlertTriangle, Sparkles, X } from 'lucide-react'
 import type { AnalysisMode, AnalysisRegime, LoopCandidate } from '../api/types'
 import { classifyVocalCutRisk, formatTimeSignature } from '../lib/analysis'
 import { clamp, formatTime } from '../lib/format'
-import { formatBarsLocalized, interpolate, translateAnalysisStage, useI18n } from '../lib/i18n'
+import { formatBarsLocalized, translateAnalysisStage, useI18n } from '../lib/i18n'
 
 export interface CandidateSidebarProps {
   candidates: LoopCandidate[]
@@ -67,7 +67,9 @@ export function CandidateSidebar({
 
   const regimeInfo =
     regime === 'metered'
-      ? { label: t.sidebarRegimeMetered, title: t.sidebarRegimeMeteredTitle }
+      ? bpm === null
+        ? { label: t.sidebarRegimeMetered, title: t.sidebarRegimeMeteredTitle }
+        : null
       : regime === 'elasticRubato'
         ? { label: t.sidebarRegimeRubato, title: t.sidebarRegimeRubatoTitle }
         : regime === 'beatlessContinuous'
@@ -175,17 +177,15 @@ export function CandidateSidebar({
           {candidates.map((candidate, index) => {
             const isSelected = selectedId === candidate.id
             const conf = Math.round(clamp(candidate.confidence, 0, 100))
-            const curveShort = candidate.curve === 'constantGain' ? 'CG' : 'EP'
             const curveTitle =
-              candidate.curve === 'constantGain' ? 'Constant-Gain' : 'Equal-Power'
+              candidate.curve === 'constantGain' ? t.seamCurveLinear : t.seamCurveSmooth
 
             const diagRows = isSelected
               ? [
-                  { label: t.sidebarDiagHarmony, value: toPercent(candidate.diagnostics.harmony) },
-                  { label: t.sidebarDiagPhrase, value: toPercent(candidate.diagnostics.recurrence) },
+                  { label: t.sidebarDiagMelody, value: toPercent(candidate.diagnostics.harmony) },
                   { label: t.sidebarDiagRhythm, value: toPercent(candidate.diagnostics.rhythm) },
-                  { label: t.sidebarDiagPhase, value: toPercent(candidate.diagnostics.phase) },
-                  { label: t.sidebarDiagTimbre, value: toPercent(candidate.diagnostics.timbre) },
+                  { label: t.sidebarDiagSound, value: toPercent(candidate.diagnostics.timbre) },
+                  { label: t.sidebarDiagSeam, value: toPercent(candidate.diagnostics.phase) },
                 ]
               : []
 
@@ -195,11 +195,7 @@ export function CandidateSidebar({
             const vocalRiskTone = candidate.seamMetrics
               ? classifyVocalCutRisk(candidate.seamMetrics.vocalCutRisk)
               : ''
-            const showVocalRiskCue = candidate.seamMetrics !== undefined && vocalRiskPct >= 20
-            const showBarPhaseCue =
-              regime !== 'beatlessContinuous' &&
-              candidate.barPhase !== undefined &&
-              candidate.barPhase > 0
+            const showVocalRiskCue = candidate.seamMetrics !== undefined && vocalRiskPct >= 25
 
             return (
               <button
@@ -228,7 +224,7 @@ export function CandidateSidebar({
                     {formatTime(candidate.loopDuration)}
                   </span>
                   <span className="candidate-card-fade" title={curveTitle}>
-                    {Math.round(candidate.crossfadeMs)} {t.unitMs} · {curveShort}
+                    {Math.round(candidate.crossfadeMs)} {t.unitMs}
                   </span>
                 </div>
 
@@ -251,18 +247,12 @@ export function CandidateSidebar({
                       ))}
                     </div>
 
-                    {(showVocalRiskCue || showBarPhaseCue) && (
+                    {showVocalRiskCue && (
                       <div className="candidate-cues">
-                        {showBarPhaseCue && (
-                          <span className="candidate-cue">
-                            {interpolate(t.sidebarCueBarPhase, { phase: candidate.barPhase! })}
-                          </span>
-                        )}
-                        {showVocalRiskCue && (
-                          <span className={`candidate-cue ${vocalRiskTone}`}>
-                            {interpolate(t.sidebarCueVocalRisk, { pct: vocalRiskPct })}
-                          </span>
-                        )}
+                        <span className={`candidate-cue ${vocalRiskTone}`}>
+                          <AlertTriangle size={11} strokeWidth={2} aria-hidden="true" />
+                          <span>{t.seamVocalWarning}</span>
+                        </span>
                       </div>
                     )}
                   </>

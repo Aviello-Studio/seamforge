@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { Magnet } from 'lucide-react'
+import { AlertTriangle, Magnet } from 'lucide-react'
 import type { AnalysisRegime, CrossfadeCurve, SeamMetrics, SeamPreviewData } from '../api/types'
-import { computeMaxCrossfadeMs, formatSeamMetricsTelemetry } from '../lib/analysis'
+import { computeMaxCrossfadeMs } from '../lib/analysis'
 import { clamp, formatTimeDetailed } from '../lib/format'
 import { useI18n } from '../lib/i18n'
 
@@ -24,12 +24,12 @@ export interface SeamInspectorProps {
 
 const NUDGE_STEPS_MS = [-10, -1, 1, 10] as const
 
-function formatPhasePercent(correlation: number): { label: string; tone: 'is-good' | 'is-mid' | 'is-bad' } {
+function formatAlignmentPercent(correlation: number): { label: string; tone: 'is-good' | 'is-mid' | 'is-bad' } {
   if (!Number.isFinite(correlation)) {
     return { label: '—', tone: 'is-mid' }
   }
   const scaled = Math.abs(correlation) <= 1.001 ? correlation * 100 : correlation
-  const pct = Math.round(clamp(scaled, -100, 100))
+  const pct = Math.round(clamp(scaled, 0, 100))
   const tone = pct >= 70 ? 'is-good' : pct >= 35 ? 'is-mid' : 'is-bad'
   return { label: `${pct}%`, tone }
 }
@@ -54,13 +54,19 @@ function drawPolyline(
   amplitudeScale: number,
   strokeStyle: string,
   lineWidth: number,
+  glowColor?: string,
 ) {
   if (samples.length < 2) return
+  ctx.save()
   ctx.beginPath()
   ctx.strokeStyle = strokeStyle
   ctx.lineWidth = lineWidth
   ctx.lineJoin = 'round'
   ctx.lineCap = 'round'
+  if (glowColor) {
+    ctx.shadowColor = glowColor
+    ctx.shadowBlur = 6
+  }
 
   const lastIdx = samples.length - 1
   for (let i = 0; i < samples.length; i += 1) {
@@ -70,12 +76,12 @@ function drawPolyline(
     else ctx.lineTo(x, y)
   }
   ctx.stroke()
+  ctx.restore()
 }
 
 export function SeamInspector({
   preview,
   seamMetrics = null,
-  regime = null,
   start,
   end,
   duration,
@@ -128,13 +134,17 @@ export function SeamInspector({
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     const { width, height } = size
-    const padX = 12
+    const padX = 14
     const padY = 14
     const plotW = Math.max(1, width - padX * 2)
     const midY = height / 2
     const halfH = Math.max(10, midY - padY)
 
-    ctx.fillStyle = '#0e1013'
+    const bgGrad = ctx.createLinearGradient(0, 0, 0, height)
+    bgGrad.addColorStop(0, '#0b0d11')
+    bgGrad.addColorStop(0.5, '#0f1218')
+    bgGrad.addColorStop(1, '#0b0d11')
+    ctx.fillStyle = bgGrad
     ctx.fillRect(0, 0, width, height)
 
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.035)'
@@ -160,11 +170,15 @@ export function SeamInspector({
     const fadeEndX = padX + clamp(preview.crossfadeEndRatio, 0, 1) * plotW
 
     if (fadeEndX > fadeStartX) {
-      ctx.fillStyle = 'rgba(229, 154, 60, 0.08)'
+      const fadeGrad = ctx.createLinearGradient(fadeStartX, 0, fadeEndX, 0)
+      fadeGrad.addColorStop(0, 'rgba(229, 154, 60, 0.05)')
+      fadeGrad.addColorStop(0.5, 'rgba(229, 154, 60, 0.11)')
+      fadeGrad.addColorStop(1, 'rgba(93, 163, 224, 0.06)')
+      ctx.fillStyle = fadeGrad
       ctx.fillRect(fadeStartX, 0, fadeEndX - fadeStartX, height)
 
       ctx.save()
-      ctx.strokeStyle = 'rgba(229, 154, 60, 0.34)'
+      ctx.strokeStyle = 'rgba(229, 154, 60, 0.32)'
       ctx.lineWidth = 1
       ctx.setLineDash([3, 3])
       ctx.beginPath()
@@ -191,26 +205,29 @@ export function SeamInspector({
     }
     const amplitudeScale = peakAbs > 0.001 ? Math.min(3.2, 0.9 / peakAbs) : 1
 
-    drawPolyline(ctx, preview.tail, padX, plotW, midY, halfH, amplitudeScale, 'rgba(229, 154, 60, 0.72)', 1.25)
-    drawPolyline(ctx, preview.head, padX, plotW, midY, halfH, amplitudeScale, 'rgba(93, 163, 224, 0.72)', 1.25)
-    drawPolyline(ctx, preview.blended, padX, plotW, midY, halfH, amplitudeScale, '#eceff4', 1.75)
+    drawPolyline(ctx, preview.tail, padX, plotW, midY, halfH, amplitudeScale, 'rgba(229, 154, 60, 0.68)', 1.25)
+    drawPolyline(ctx, preview.head, padX, plotW, midY, halfH, amplitudeScale, 'rgba(93, 163, 224, 0.68)', 1.25)
+    drawPolyline(
+      ctx,
+      preview.blended,
+      padX,
+      plotW,
+      midY,
+      halfH,
+      amplitudeScale,
+      '#f1f4f9',
+      1.8,
+      'rgba(236, 239, 244, 0.28)',
+    )
   }, [preview, size])
 
-  const phaseMetric = preview ? formatPhasePercent(preview.phaseCorrelation) : null
+  const alignmentMetric = preview ? formatAlignmentPercent(preview.phaseCorrelation) : null
   const continuityMetric = preview ? formatContinuityPercent(preview.seamContinuity) : null
-  const telemetry = formatSeamMetricsTelemetry(seamMetrics, regime, {
-    db: t.unitDb,
-    ms: t.unitMs,
-    beats: t.unitBeats,
-  })
-  const telemetryItems = [
-    { key: 'subBass', label: t.seamTelemetrySubBass, metric: telemetry.subBassCorr },
-    { key: 'energy', label: t.seamTelemetryEnergyDelta, metric: telemetry.energyJumpDb },
-    { key: 'spectral', label: t.seamTelemetrySpectral, metric: telemetry.spectralDist },
-    { key: 'vocal', label: t.seamTelemetryVocalRisk, metric: telemetry.vocalCutRisk },
-    { key: 'jitter', label: t.seamTelemetryBeatJitter, metric: telemetry.beatJitterMs },
-    { key: 'barPhase', label: t.seamTelemetryBarPhase, metric: telemetry.barPhaseErr },
-  ]
+  const showVocalWarning =
+    seamMetrics !== null &&
+    seamMetrics !== undefined &&
+    Number.isFinite(seamMetrics.vocalCutRisk) &&
+    seamMetrics.vocalCutRisk >= 0.25
 
   return (
     <section className="panel seam-panel" aria-label={t.seamRegionAria}>
@@ -233,9 +250,15 @@ export function SeamInspector({
           </div>
         </div>
         <div className="seam-metrics">
-          <span className={`seam-metric ${phaseMetric?.tone ?? ''}`}>
-            <span>{t.seamMetricPhase}</span>
-            <strong>{phaseMetric ? phaseMetric.label : '—'}</strong>
+          {showVocalWarning && (
+            <span className="seam-metric is-warn-badge">
+              <AlertTriangle size={11} strokeWidth={2} aria-hidden="true" />
+              <span>{t.seamVocalWarning}</span>
+            </span>
+          )}
+          <span className={`seam-metric ${alignmentMetric?.tone ?? ''}`}>
+            <span>{t.seamMetricAlignment}</span>
+            <strong>{alignmentMetric ? alignmentMetric.label : '—'}</strong>
           </span>
           <span className={`seam-metric ${continuityMetric?.tone ?? ''}`}>
             <span>{t.seamMetricSmoothness}</span>
@@ -362,7 +385,7 @@ export function SeamInspector({
                   title={t.seamCurveConstantGainTitle}
                   onClick={() => onChangeCurve('constantGain')}
                 >
-                  Constant-Gain
+                  {t.seamCurveLinear}
                 </button>
                 <button
                   type="button"
@@ -372,21 +395,12 @@ export function SeamInspector({
                   title={t.seamCurveEqualPowerTitle}
                   onClick={() => onChangeCurve('equalPower')}
                 >
-                  Equal-Power
+                  {t.seamCurveSmooth}
                 </button>
               </div>
             </div>
           </div>
         </div>
-      </div>
-
-      <div className="seam-telemetry" aria-label={t.seamTelemetryAria}>
-        {telemetryItems.map((item) => (
-          <div key={item.key} className={`seam-telemetry-item ${item.metric.tone}`}>
-            <span className="seam-telemetry-label">{item.label}</span>
-            <strong className="seam-telemetry-value">{item.metric.label}</strong>
-          </div>
-        ))}
       </div>
     </section>
   )
