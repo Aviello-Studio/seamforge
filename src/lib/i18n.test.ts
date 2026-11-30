@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  BACKEND_STAGE_KEY_MAP,
   formatBarsLocalized,
   formatChannelLabel,
   formatSampleRateLocalized,
@@ -36,8 +37,31 @@ describe('i18n translations', () => {
     expect(translateAnalysisStage('Спектральный анализ (STFT)', TRANSLATIONS.en)).toBe(
       'Spectral analysis (STFT)',
     )
+    expect(translateAnalysisStage('Отбор лучших петель', TRANSLATIONS.en)).toBe(
+      'Selecting best loops',
+    )
     expect(translateAnalysisStage('Анализ завершён', TRANSLATIONS.ja)).toBe('解析完了')
     expect(translateAnalysisStage('Custom stage', TRANSLATIONS.de)).toBe('Custom stage')
+
+    const expectedStages = [
+      'Подготовка аудиосигнала',
+      'Спектральный анализ (STFT)',
+      'Определение темпа и ритмической сетки',
+      'Анализ гармонии и размера такта',
+      'Построение матрицы музыкальной похожести',
+      'Поиск музыкальных петель',
+      'Фазовая подгонка стереоканалов',
+      'Отбор лучших петель',
+      'Анализ завершён',
+    ]
+    expect(Object.keys(BACKEND_STAGE_KEY_MAP).sort()).toEqual([...expectedStages].sort())
+
+    for (const stage of expectedStages) {
+      for (const locale of EXPECTED_LOCALES.filter((l) => l !== 'ru')) {
+        const translated = translateAnalysisStage(stage, TRANSLATIONS[locale])
+        expect(translated, `${locale} should translate "${stage}"`).not.toBe(stage)
+      }
+    }
   })
 })
 

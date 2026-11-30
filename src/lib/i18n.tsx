@@ -58,6 +58,7 @@ export interface TranslationMap {
   waveformToSeamTitle: string
   waveformBeats: string
   waveformBeatsDisabledTitle: string
+  waveformBeatsBeatlessTitle: string
   waveformBeatsToggleTitle: string
   waveformPanbarAria: string
 
@@ -70,6 +71,13 @@ export interface TranslationMap {
   seamLegendBlended: string
   seamMetricPhase: string
   seamMetricSmoothness: string
+  seamTelemetryAria: string
+  seamTelemetrySubBass: string
+  seamTelemetryEnergyDelta: string
+  seamTelemetrySpectral: string
+  seamTelemetryVocalRisk: string
+  seamTelemetryBeatJitter: string
+  seamTelemetryBarPhase: string
   seamScopeAria: string
   seamStart: string
   seamEnd: string
@@ -84,10 +92,27 @@ export interface TranslationMap {
   seamCurveConstantGainTitle: string
   seamCurveEqualPowerTitle: string
   unitMs: string
+  unitDb: string
+  unitBeats: string
 
   // CandidateSidebar
   sidebarRegionAria: string
   sidebarTitle: string
+  sidebarModeAria: string
+  sidebarModeAuto: string
+  sidebarModeAutoTitle: string
+  sidebarModeRhythmic: string
+  sidebarModeRhythmicTitle: string
+  sidebarModeVocal: string
+  sidebarModeVocalTitle: string
+  sidebarModeAmbient: string
+  sidebarModeAmbientTitle: string
+  sidebarRegimeMetered: string
+  sidebarRegimeMeteredTitle: string
+  sidebarRegimeRubato: string
+  sidebarRegimeRubatoTitle: string
+  sidebarRegimeBeatless: string
+  sidebarRegimeBeatlessTitle: string
   sidebarAnalyzingFallback: string
   sidebarCancel: string
   sidebarFindSeams: string
@@ -98,6 +123,9 @@ export interface TranslationMap {
   sidebarDiagPhrase: string
   sidebarDiagRhythm: string
   sidebarDiagPhase: string
+  sidebarDiagTimbre: string
+  sidebarCueBarPhase: string
+  sidebarCueVocalRisk: string
 
   // TransportBar
   transportRegionAria: string
@@ -237,6 +265,7 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     waveformToSeamTitle: 'Zoom to seam region',
     waveformBeats: 'Beats',
     waveformBeatsDisabledTitle: 'Beat grid appears after analysis',
+    waveformBeatsBeatlessTitle: 'Beatless / ambient track — rhythmic beat grid hidden',
     waveformBeatsToggleTitle: 'Show or hide beat grid',
     waveformPanbarAria: 'Waveform navigation',
 
@@ -248,6 +277,13 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     seamLegendBlended: 'Blend',
     seamMetricPhase: 'Phase',
     seamMetricSmoothness: 'Smoothness',
+    seamTelemetryAria: 'Detailed seam telemetry',
+    seamTelemetrySubBass: 'Sub-bass',
+    seamTelemetryEnergyDelta: 'Energy Δ',
+    seamTelemetrySpectral: 'Spectral Δ',
+    seamTelemetryVocalRisk: 'Vocal risk',
+    seamTelemetryBeatJitter: 'Beat jitter',
+    seamTelemetryBarPhase: 'Bar phase Δ',
     seamScopeAria: 'Oscilloscope of loop tail and head alignment',
     seamStart: 'Start',
     seamEnd: 'End',
@@ -262,9 +298,26 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     seamCurveConstantGainTitle: 'Best for phase-aligned loops',
     seamCurveEqualPowerTitle: 'Best for pads and ambient textures',
     unitMs: 'ms',
+    unitDb: 'dB',
+    unitBeats: 'beats',
 
     sidebarRegionAria: 'Seam candidates',
     sidebarTitle: 'Seams',
+    sidebarModeAria: 'Analysis mode',
+    sidebarModeAuto: 'Auto',
+    sidebarModeAutoTitle: 'Automatically classify rhythmic, vocal, or ambient material',
+    sidebarModeRhythmic: 'Rhythm',
+    sidebarModeRhythmicTitle: 'Strict beat & bar-phase alignment for drums and electronic music',
+    sidebarModeVocal: 'Vocal',
+    sidebarModeVocalTitle: 'Protect vocals, speech, and phrasing from mid-word cuts',
+    sidebarModeAmbient: 'Ambient',
+    sidebarModeAmbientTitle: 'Continuous pads, orchestral swells, and beatless textures (up to 1200 ms fade)',
+    sidebarRegimeMetered: 'Metered',
+    sidebarRegimeMeteredTitle: 'Locked rhythmic meter and bar grid detected',
+    sidebarRegimeRubato: 'Rubato',
+    sidebarRegimeRubatoTitle: 'Elastic tempo / expressive timing detected',
+    sidebarRegimeBeatless: 'Beatless',
+    sidebarRegimeBeatlessTitle: 'Continuous beatless texture — phrase-based loop points',
     sidebarAnalyzingFallback: 'Analyzing…',
     sidebarCancel: 'Cancel',
     sidebarFindSeams: 'Find seams',
@@ -275,6 +328,9 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     sidebarDiagPhrase: 'Phrase',
     sidebarDiagRhythm: 'Rhythm',
     sidebarDiagPhase: 'Phase',
+    sidebarDiagTimbre: 'Timbre',
+    sidebarCueBarPhase: 'Bar phase +{phase}',
+    sidebarCueVocalRisk: 'Vocal risk {pct}%',
 
     transportRegionAria: 'Transport and export',
     transportPlay: 'Play',
@@ -406,6 +462,7 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     waveformToSeamTitle: 'Приблизить область стыка',
     waveformBeats: 'Доли',
     waveformBeatsDisabledTitle: 'Сетка долей появится после анализа',
+    waveformBeatsBeatlessTitle: 'Безударный / эмбиент-трек — ритмическая сетка скрыта',
     waveformBeatsToggleTitle: 'Показать или скрыть сетку долей',
     waveformPanbarAria: 'Навигация по волновой форме',
 
@@ -417,6 +474,13 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     seamLegendBlended: 'Склейка',
     seamMetricPhase: 'Фаза',
     seamMetricSmoothness: 'Гладкость',
+    seamTelemetryAria: 'Детальная телеметрия стыка',
+    seamTelemetrySubBass: 'Суб-бас',
+    seamTelemetryEnergyDelta: 'Δ энергии',
+    seamTelemetrySpectral: 'Δ спектра',
+    seamTelemetryVocalRisk: 'Риск вокала',
+    seamTelemetryBeatJitter: 'Джиттер',
+    seamTelemetryBarPhase: 'Фаза такта',
     seamScopeAria: 'Осциллограмма совмещения конца и начала петли',
     seamStart: 'Начало',
     seamEnd: 'Конец',
@@ -431,9 +495,26 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     seamCurveConstantGainTitle: 'Для фазово-согласованных петель',
     seamCurveEqualPowerTitle: 'Для пэдов и эмбиента',
     unitMs: 'мс',
+    unitDb: 'дБ',
+    unitBeats: 'дол.',
 
     sidebarRegionAria: 'Варианты стыков',
     sidebarTitle: 'Стыки',
+    sidebarModeAria: 'Режим анализа',
+    sidebarModeAuto: 'Авто',
+    sidebarModeAutoTitle: 'Автоматически определить ритмический, вокальный или эмбиент-режим',
+    sidebarModeRhythmic: 'Ритм',
+    sidebarModeRhythmicTitle: 'Строгая привязка к долям и тактам для ударных и электроники',
+    sidebarModeVocal: 'Вокал',
+    sidebarModeVocalTitle: 'Защита слов и вокальных фраз от разреза на стыке',
+    sidebarModeAmbient: 'Эмбиент',
+    sidebarModeAmbientTitle: 'Плавные пэды, оркестр и безударные текстуры (кроссфейд до 1200 мс)',
+    sidebarRegimeMetered: 'Метрич.',
+    sidebarRegimeMeteredTitle: 'Обнаружен устойчивый метр и тактовая сетка',
+    sidebarRegimeRubato: 'Rubato',
+    sidebarRegimeRubatoTitle: 'Обнаружен свободный / переменный темп',
+    sidebarRegimeBeatless: 'Без бита',
+    sidebarRegimeBeatlessTitle: 'Непрерывная безударная фактура — подбор по фразам',
     sidebarAnalyzingFallback: 'Анализ…',
     sidebarCancel: 'Отменить',
     sidebarFindSeams: 'Найти стыки',
@@ -444,6 +525,9 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     sidebarDiagPhrase: 'Фраза',
     sidebarDiagRhythm: 'Ритм',
     sidebarDiagPhase: 'Фаза',
+    sidebarDiagTimbre: 'Тембр',
+    sidebarCueBarPhase: 'Сдвиг такта +{phase}',
+    sidebarCueVocalRisk: 'Риск вокала {pct}%',
 
     transportRegionAria: 'Транспорт и экспорт',
     transportPlay: 'Играть',
@@ -575,6 +659,7 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     waveformToSeamTitle: '缩放至接缝区域',
     waveformBeats: '节拍',
     waveformBeatsDisabledTitle: '分析完成后将显示节拍网格',
+    waveformBeatsBeatlessTitle: '无节拍 / 氛围音轨 — 已隐藏节奏节拍网格',
     waveformBeatsToggleTitle: '显示或隐藏节拍网格',
     waveformPanbarAria: '波形导航条',
 
@@ -586,6 +671,13 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     seamLegendBlended: '混合',
     seamMetricPhase: '相位',
     seamMetricSmoothness: '平滑度',
+    seamTelemetryAria: '接缝详细遥测',
+    seamTelemetrySubBass: '超低频',
+    seamTelemetryEnergyDelta: '能量差',
+    seamTelemetrySpectral: '频谱差',
+    seamTelemetryVocalRisk: '人声风险',
+    seamTelemetryBeatJitter: '节拍抖动',
+    seamTelemetryBarPhase: '小节相位差',
     seamScopeAria: '循环首尾对齐示波器',
     seamStart: '起点',
     seamEnd: '终点',
@@ -600,9 +692,26 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     seamCurveConstantGainTitle: '适用于相位对齐的循环',
     seamCurveEqualPowerTitle: '适用于铺底音色与氛围音乐',
     unitMs: 'ms',
+    unitDb: 'dB',
+    unitBeats: '拍',
 
     sidebarRegionAria: '候选接缝',
     sidebarTitle: '接缝',
+    sidebarModeAria: '分析模式',
+    sidebarModeAuto: '自动',
+    sidebarModeAutoTitle: '自动识别节奏、人声或氛围音乐类型',
+    sidebarModeRhythmic: '节奏',
+    sidebarModeRhythmicTitle: '针对鼓组与电子音乐的严格节拍与小节相位对齐',
+    sidebarModeVocal: '人声',
+    sidebarModeVocalTitle: '保护人声、说唱与乐句，避免在字词中间切分',
+    sidebarModeAmbient: '氛围',
+    sidebarModeAmbientTitle: '连续铺底音色、管弦乐与无节拍质感（最长 1200 ms 淡入淡出）',
+    sidebarRegimeMetered: '固定拍',
+    sidebarRegimeMeteredTitle: '检测到稳定的节拍与小节网格',
+    sidebarRegimeRubato: '自由拍',
+    sidebarRegimeRubatoTitle: '检测到弹性速度 / 自由节奏',
+    sidebarRegimeBeatless: '无节拍',
+    sidebarRegimeBeatlessTitle: '连续无节拍质感 — 按乐句结构匹配循环点',
     sidebarAnalyzingFallback: '分析中…',
     sidebarCancel: '取消',
     sidebarFindSeams: '查找接缝',
@@ -613,6 +722,9 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     sidebarDiagPhrase: '乐句',
     sidebarDiagRhythm: '节奏',
     sidebarDiagPhase: '相位',
+    sidebarDiagTimbre: '音色',
+    sidebarCueBarPhase: '小节相位 +{phase}',
+    sidebarCueVocalRisk: '人声风险 {pct}%',
 
     transportRegionAria: '播放控制与导出',
     transportPlay: '播放',
@@ -744,6 +856,7 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     waveformToSeamTitle: '継ぎ目周辺を拡大表示',
     waveformBeats: '拍',
     waveformBeatsDisabledTitle: '解析後に拍グリッドが表示されます',
+    waveformBeatsBeatlessTitle: 'ビートレス / アンビエント楽曲 — 拍グリッドは非表示です',
     waveformBeatsToggleTitle: '拍グリッドの表示を切り替え',
     waveformPanbarAria: '波形ナビゲーション',
 
@@ -755,6 +868,13 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     seamLegendBlended: '合成',
     seamMetricPhase: '位相',
     seamMetricSmoothness: '滑らかさ',
+    seamTelemetryAria: '継ぎ目の詳細テレメトリ',
+    seamTelemetrySubBass: 'サブベース',
+    seamTelemetryEnergyDelta: '音量差',
+    seamTelemetrySpectral: 'スペクトル差',
+    seamTelemetryVocalRisk: 'ボーカル切断',
+    seamTelemetryBeatJitter: '拍ジッター',
+    seamTelemetryBarPhase: '小節位相誤差',
     seamScopeAria: 'ループ終端と先頭の位相一致オシロスコープ',
     seamStart: '開始',
     seamEnd: '終了',
@@ -769,9 +889,26 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     seamCurveConstantGainTitle: '位相の揃ったループ向け',
     seamCurveEqualPowerTitle: 'パッドやアンビエント向け',
     unitMs: 'ms',
+    unitDb: 'dB',
+    unitBeats: '拍',
 
     sidebarRegionAria: '継ぎ目候補',
     sidebarTitle: '継ぎ目',
+    sidebarModeAria: '解析モード',
+    sidebarModeAuto: '自動',
+    sidebarModeAutoTitle: 'リズム・ボーカル・アンビエント素材を自動判定',
+    sidebarModeRhythmic: 'リズム',
+    sidebarModeRhythmicTitle: 'ドラムや電子音楽向けの厳密な拍・小節位相アライメント',
+    sidebarModeVocal: 'ボーカル',
+    sidebarModeVocalTitle: 'ボーカルや語りの途中切断を防ぐフレーズ保護モード',
+    sidebarModeAmbient: 'アンビエント',
+    sidebarModeAmbientTitle: 'パッド・オーケストラ・ビートレス向け（最大 1200 ms フェード）',
+    sidebarRegimeMetered: '定拍',
+    sidebarRegimeMeteredTitle: '安定した拍子と小節グリッドを検出',
+    sidebarRegimeRubato: 'ルバート',
+    sidebarRegimeRubatoTitle: '伸縮するテンポ・自由拍を検出',
+    sidebarRegimeBeatless: 'ビートレス',
+    sidebarRegimeBeatlessTitle: 'ビートのない連続テクスチャ — フレーズ構造で結合',
     sidebarAnalyzingFallback: '解析中…',
     sidebarCancel: 'キャンセル',
     sidebarFindSeams: '継ぎ目を検索',
@@ -782,6 +919,9 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     sidebarDiagPhrase: 'フレーズ',
     sidebarDiagRhythm: 'リズム',
     sidebarDiagPhase: '位相',
+    sidebarDiagTimbre: '音色',
+    sidebarCueBarPhase: '小節位相 +{phase}',
+    sidebarCueVocalRisk: 'ボーカルリスク {pct}%',
 
     transportRegionAria: 'トランスポートと書き出し',
     transportPlay: '再生',
@@ -913,6 +1053,7 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     waveformToSeamTitle: 'Acercar a la zona de empalme',
     waveformBeats: 'Pulsos',
     waveformBeatsDisabledTitle: 'La rejilla de pulsos aparecerá tras el análisis',
+    waveformBeatsBeatlessTitle: 'Pista ambiental / sin pulso — rejilla rítmica oculta',
     waveformBeatsToggleTitle: 'Mostrar u ocultar rejilla de pulsos',
     waveformPanbarAria: 'Navegación de forma de onda',
 
@@ -924,6 +1065,13 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     seamLegendBlended: 'Mezcla',
     seamMetricPhase: 'Fase',
     seamMetricSmoothness: 'Suavidad',
+    seamTelemetryAria: 'Telemetría detallada del empalme',
+    seamTelemetrySubBass: 'Subgraves',
+    seamTelemetryEnergyDelta: 'Δ energía',
+    seamTelemetrySpectral: 'Δ espectral',
+    seamTelemetryVocalRisk: 'Riesgo vocal',
+    seamTelemetryBeatJitter: 'Jitter pulso',
+    seamTelemetryBarPhase: 'Fase compás',
     seamScopeAria: 'Osciloscopio de alineación entre final e inicio del bucle',
     seamStart: 'Inicio',
     seamEnd: 'Fin',
@@ -938,9 +1086,26 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     seamCurveConstantGainTitle: 'Ideal para bucles alineados en fase',
     seamCurveEqualPowerTitle: 'Ideal para pads y texturas ambientales',
     unitMs: 'ms',
+    unitDb: 'dB',
+    unitBeats: 'puls.',
 
     sidebarRegionAria: 'Candidatos de empalme',
     sidebarTitle: 'Empalmes',
+    sidebarModeAria: 'Modo de análisis',
+    sidebarModeAuto: 'Auto',
+    sidebarModeAutoTitle: 'Clasificar automáticamente material rítmico, vocal o ambiental',
+    sidebarModeRhythmic: 'Ritmo',
+    sidebarModeRhythmicTitle: 'Alineación estricta de pulso y compás para percusión y electrónica',
+    sidebarModeVocal: 'Vocal',
+    sidebarModeVocalTitle: 'Protege voz, rap y fraseo frente a cortes en mitad de palabras',
+    sidebarModeAmbient: 'Ambiente',
+    sidebarModeAmbientTitle: 'Pads continuos, orquesta y texturas sin pulso (crossfade hasta 1200 ms)',
+    sidebarRegimeMetered: 'Métrico',
+    sidebarRegimeMeteredTitle: 'Compás y rejilla métrica estables detectados',
+    sidebarRegimeRubato: 'Rubato',
+    sidebarRegimeRubatoTitle: 'Tempo elástico / interpretación expresiva detectada',
+    sidebarRegimeBeatless: 'Sin pulso',
+    sidebarRegimeBeatlessTitle: 'Textura continua sin pulso — empalmes por fraseo',
     sidebarAnalyzingFallback: 'Analizando…',
     sidebarCancel: 'Cancelar',
     sidebarFindSeams: 'Buscar empalmes',
@@ -951,6 +1116,9 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     sidebarDiagPhrase: 'Frase',
     sidebarDiagRhythm: 'Ritmo',
     sidebarDiagPhase: 'Fase',
+    sidebarDiagTimbre: 'Timbre',
+    sidebarCueBarPhase: 'Fase compás +{phase}',
+    sidebarCueVocalRisk: 'Riesgo vocal {pct}%',
 
     transportRegionAria: 'Transporte y exportación',
     transportPlay: 'Reproducir',
@@ -1082,6 +1250,7 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     waveformToSeamTitle: 'Übergangsbereich heranzoomen',
     waveformBeats: 'Beats',
     waveformBeatsDisabledTitle: 'Beat-Raster erscheint nach der Analyse',
+    waveformBeatsBeatlessTitle: 'Beatloser / Ambient-Track — rhythmisches Raster ausgeblendet',
     waveformBeatsToggleTitle: 'Beat-Raster ein- oder ausblenden',
     waveformPanbarAria: 'Wellenform-Navigation',
 
@@ -1093,6 +1262,13 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     seamLegendBlended: 'Mix',
     seamMetricPhase: 'Phase',
     seamMetricSmoothness: 'Glätte',
+    seamTelemetryAria: 'Detaillierte Übergangs-Telemetrie',
+    seamTelemetrySubBass: 'Subbass',
+    seamTelemetryEnergyDelta: 'Energie-Δ',
+    seamTelemetrySpectral: 'Spektral-Δ',
+    seamTelemetryVocalRisk: 'Vokalrisiko',
+    seamTelemetryBeatJitter: 'Beat-Jitter',
+    seamTelemetryBarPhase: 'Taktphase',
     seamScopeAria: 'Oszilloskop der Ausrichtung von Loop-Ende und -Anfang',
     seamStart: 'Start',
     seamEnd: 'Ende',
@@ -1107,9 +1283,26 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     seamCurveConstantGainTitle: 'Für phasenkorrelierte Loops',
     seamCurveEqualPowerTitle: 'Für Pads und Ambient-Flächen',
     unitMs: 'ms',
+    unitDb: 'dB',
+    unitBeats: 'Schl.',
 
     sidebarRegionAria: 'Übergangskandidaten',
     sidebarTitle: 'Übergänge',
+    sidebarModeAria: 'Analysemodus',
+    sidebarModeAuto: 'Auto',
+    sidebarModeAutoTitle: 'Rhythmisches, vokales oder Ambient-Material automatisch erkennen',
+    sidebarModeRhythmic: 'Rhythmus',
+    sidebarModeRhythmicTitle: 'Strikte Beat- und Taktphasen-Ausrichtung für Drums und Elektronik',
+    sidebarModeVocal: 'Vokal',
+    sidebarModeVocalTitle: 'Schützt Gesang, Rap und Phrasen vor Schnitten mitten im Wort',
+    sidebarModeAmbient: 'Ambient',
+    sidebarModeAmbientTitle: 'Durchgehende Pads, Orchester und beatlose Texturen (bis 1200 ms Fade)',
+    sidebarRegimeMetered: 'Metrisch',
+    sidebarRegimeMeteredTitle: 'Stabiles Metrum und Taktraster erkannt',
+    sidebarRegimeRubato: 'Rubato',
+    sidebarRegimeRubatoTitle: 'Elastisches Tempo / freier Rhythmus erkannt',
+    sidebarRegimeBeatless: 'Beatlos',
+    sidebarRegimeBeatlessTitle: 'Kontinuierliche beatlose Textur — phrasenbasierte Loops',
     sidebarAnalyzingFallback: 'Analysiere…',
     sidebarCancel: 'Abbrechen',
     sidebarFindSeams: 'Übergänge finden',
@@ -1120,6 +1313,9 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     sidebarDiagPhrase: 'Phrase',
     sidebarDiagRhythm: 'Rhythmus',
     sidebarDiagPhase: 'Phase',
+    sidebarDiagTimbre: 'Klangfarbe',
+    sidebarCueBarPhase: 'Taktphase +{phase}',
+    sidebarCueVocalRisk: 'Vokalrisiko {pct}%',
 
     transportRegionAria: 'Transport und Export',
     transportPlay: 'Abspielen',
@@ -1216,7 +1412,7 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
 
 const STORAGE_KEY = 'seamforge.locale'
 
-const BACKEND_STAGE_KEY_MAP: Record<string, keyof TranslationMap> = {
+export const BACKEND_STAGE_KEY_MAP: Record<string, keyof TranslationMap> = {
   'Подготовка аудиосигнала': 'stagePrepare',
   'Спектральный анализ (STFT)': 'stageStft',
   'Определение темпа и ритмической сетки': 'stageTempo',
@@ -1363,8 +1559,14 @@ const I18nContext = createContext<I18nContextValue>({
   t: TRANSLATIONS.en,
 })
 
-export function I18nProvider({ children }: { children: ReactNode }) {
-  const [locale, setLocaleState] = useState<Locale>(detectInitialLocale)
+export function I18nProvider({
+  children,
+  initialLocale,
+}: {
+  children: ReactNode
+  initialLocale?: Locale
+}) {
+  const [locale, setLocaleState] = useState<Locale>(() => initialLocale ?? detectInitialLocale())
 
   const setLocale = useCallback((next: Locale) => {
     setLocaleState(next)
