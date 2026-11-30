@@ -7,7 +7,7 @@
 **Precision desktop studio for seamless musical audio loops** · *by **Aviello Studio***
 
 [![CI](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml/badge.svg)](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v2.0.0-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
+[![Release](https://img.shields.io/badge/Release-v2.1.0-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-5da3e0.svg)](LICENSE)
 ![Platform: Windows 10/11](https://img.shields.io/badge/Platform-Windows%2010%2F11-272b33.svg)
 ![Stack: Tauri v2 + Rust](https://img.shields.io/badge/Stack-Tauri%20v2%20%2B%20Rust-191c21.svg)
@@ -15,7 +15,7 @@
 
 **English** · [Русский](docs/README.ru.md) · [简体中文](docs/README.zh-CN.md) · [日本語](docs/README.ja.md) · [Español](docs/README.es.md) · [Deutsch](docs/README.de.md)
 
-Offline multi-threaded Rust DSP · Direct audio extraction from video without FFmpeg · 6.92 MB standalone portable EXE
+Offline multi-threaded Rust DSP · Auto / Rhythm / Vocal / Ambient modes · Native Opus & video-to-audio · 8.24 MB standalone portable EXE
 
 <br/>
 
@@ -27,9 +27,9 @@ Offline multi-threaded Rust DSP · Direct audio extraction from video without FF
 
 ## Overview
 
-**SeamForge v2** automatically discovers musically coherent loop boundaries in audio and video files, aligns stereo phase at the splice point, renders a real-time seam oscilloscope, and exports clean WAV files at the exact original sample rate — 100% offline, with zero external DLLs, zero FFmpeg downloads, and 6 built-in UI languages.
+**SeamForge v2.1** automatically discovers musically coherent loop boundaries in audio and video files across rhythmic, vocal, orchestral, and ambient material, aligns stereo phase at the splice point, renders a real-time seam oscilloscope, and exports clean WAV files at the exact original sample rate — 100% offline, with zero external DLLs and 6 built-in UI languages.
 
-Rewritten from Electron to **Tauri v2 + Rust**, v2 shrinks the portable Windows footprint from **~350 MB to 6.92 MB** (**~50× smaller**, `2.92 MB` zipped) while quadrupling STFT temporal resolution from **46.4 ms to 11.6 ms** (**4× finer**).
+Rewritten from Electron to **Tauri v2 + Rust**, v2 shrinks the portable Windows footprint from **~350 MB to 8.24 MB** (**~42× smaller**, `3.44 MB` zipped) while quadrupling STFT temporal resolution from **46.4 ms to 11.6 ms** (**4× finer**).
 
 <div align="center">
 
@@ -41,13 +41,13 @@ Rewritten from Electron to **Tauri v2 + Rust**, v2 shrinks the portable Windows 
 
 ## Comparison
 
-| Capability | **SeamForge v2** | SeamForge v1 (Legacy) | PyMusicLooper | Audacity |
+| Capability | **SeamForge v2.1** | SeamForge v1 (Legacy) | PyMusicLooper | Audacity |
 | :--- | :--- | :--- | :--- | :--- |
-| **Stack & Footprint** | Tauri v2 + Rust (`6.92 MB` standalone EXE, `2.92 MB` ZIP) | Electron + JS (`~350 MB` portable + optional `5.7 GB` AI cache) | Python CLI / optional TUI (requires Python + NumPy/SciPy/librosa) | C++ / wxWidgets (`~120+ MB` desktop install) |
-| **DSP Analysis Engine** | Multi-threaded Rust (`rustfft` + `rayon`), `11.6 ms` hop (`hop=512`), Ellis DP beat tracking | Single-threaded JS (`Meyda`), `46.4 ms` hop (`hop=2048`) | Python music loop & onset analysis (`librosa` / SciPy) | General-purpose audio editing (manual loop hunting) |
-| **Auto Musical Loop Finder** | Up to 8 ranked candidates (harmony, phrase, beat, phase scores) | Basic loop search | Strong automated musical loop discovery | Manual selection (no beat/chroma recurrence loop ranking) |
-| **Visual Seam Oscilloscope** | Live end/start/blended waveform overlay + ±1/±10 ms nudge | None | Terminal / CLI workflow (no oscilloscope seam editor) | Waveform timeline (no live seam phase overlay) |
-| **Direct Video-to-Audio** | Native via `symphonia` + Windows Media Foundation (10 containers, no FFmpeg) | No (audio files only) | Audio-focused CLI (relies on external decoder backends) | Requires optional FFmpeg library for most video containers |
+| **Stack & Footprint** | Tauri v2 + Rust (`8.24 MB` standalone EXE, `3.44 MB` ZIP) | Electron + JS (`~350 MB` portable + optional `5.7 GB` AI cache) | Python CLI / optional TUI (requires Python + NumPy/SciPy/librosa) | C++ / wxWidgets (`~120+ MB` desktop install) |
+| **DSP Analysis Engine** | Multi-threaded Rust (`rustfft` + `rayon`), `11.6 ms` hop (`hop=512`), multi-genre Auto / Rhythm / Vocal / Ambient engine | Single-threaded JS (`Meyda`), `46.4 ms` hop (`hop=2048`) | Python music loop & onset analysis (`librosa` / SciPy) | General-purpose audio editing (manual loop hunting) |
+| **Auto Musical Loop Finder** | Up to 8 ranked candidates (`Melody`, `Rhythm`, `Sound`, `Seam`) + vocal cut protection + odd meters (`2/4`–`12/8`) & rubato/beatless support | Basic loop search | Strong automated musical loop discovery | Manual selection (no beat/chroma recurrence loop ranking) |
+| **Visual Seam Oscilloscope** | Live end/start/blended waveform overlay, Match & Smoothness readouts, ±1/±10 ms nudge, up to `1200 ms` fade | None | Terminal / CLI workflow (no oscilloscope seam editor) | Waveform timeline (no live seam phase overlay) |
+| **Direct Video-to-Audio** | Native via `symphonia` (`symphonia-opus`) + Windows Media Foundation (10 containers, no FFmpeg required) | No (audio files only) | Audio-focused CLI (relies on external decoder backends) | Requires optional FFmpeg library for most video containers |
 | **Playback & Export** | Gapless WASAPI (`cpal`), `16-bit` (TPDF), `24-bit`, `32-bit float` WAV at native sample rate | Web Audio resampled `16-bit` WAV only | Loop preview & multi-format export via Python audio libs | Full multi-track editing & export |
 | **UI Languages** | 6 built-in (`EN`, `RU`, `ZH`, `JA`, `ES`, `DE`) | Russian only | English CLI | Multilingual desktop UI |
 
@@ -57,12 +57,12 @@ Rewritten from Electron to **Tauri v2 + Rust**, v2 shrinks the portable Windows 
 
 ```mermaid
 flowchart LR
-  A["Audio / Video File"] --> B["Symphonia + WMF Decode"]
+  A["Audio / Video File"] --> B["Symphonia + Opus + WMF Decode"]
   B --> C["STFT (hop 512, 11.6 ms)"]
-  C --> D["12-Bin Chroma + Onset Flux"]
-  D --> E["Fractional BPM + Ellis DP Beats"]
-  E --> F["Recurrence Matrix + Diagonal Boost"]
-  F --> G["Stereo Phase Align (±25 ms)"]
+  C --> D["Chroma + MFCC + Vocal Activity"]
+  D --> E["Regime & Meter (2/4–12/8, Rubato, Beatless)"]
+  E --> F["Recurrence Matrix + Phrase Search"]
+  F --> G["Stereo Phase Align + Sub-Bass & Continuity"]
   G --> H["Top 8 Candidates + Seam Inspector"]
   H --> I["16/24/32-bit WAV Export"]
 ```
@@ -71,22 +71,21 @@ flowchart LR
 
 ## Key Features
 
-- **Native Decoding Without Resampling (`symphonia` + Windows Media Foundation)**
-  - Decodes audio and extracts audio tracks directly from video containers at their exact native sample rate — zero FFmpeg binary required.
-- **Multi-Threaded Rust Musical DSP (`rustfft` + `rayon`)**
-  - High-resolution STFT (`hop = 512`, `11.6 ms` at 44.1 kHz) with silence and `NaN` protection.
-  - 12-bin logarithmic chroma, spectral flux, centroid, RMS energy, and timbral balance.
-  - Fractional BPM estimation + Ellis (2007) dynamic programming beat tracking with zero beat-grid drift on long tracks.
-  - Meter detection (`3/4`, `4/4`) and recurrence matrix with diagonal phrase reinforcement.
-  - Joint boundary refinement (`±25 ms`) with stereo phase alignment that preserves exact musical phrase duration.
-  - Up to 8 ranked loop candidates with individual Harmony, Phrase, Rhythm, and Phase scores.
+- **Native Decoding Without Resampling (`symphonia` + `symphonia-opus` + Windows Media Foundation)**
+  - Decodes audio (including Opus in WebM/MKV/OGG) and extracts audio tracks directly from video containers at their exact native sample rate — with optional system `ffmpeg` fallback for uncommon codecs.
+- **Multi-Genre & Vocal-Aware Rust Musical DSP (`rustfft` + `rayon`)**
+  - 4 analysis modes (**Auto**, **Rhythm**, **Vocal**, **Ambient**) with automatic detection of metered, rubato, and beatless/ambient tracks.
+  - High-resolution STFT (`hop = 512`, `11.6 ms` at 44.1 kHz) extracting 12-bin chroma, MFCC timbre, spectral flux, and vocal activity for mid-word cut protection.
+  - Multi-meter detection (`2/4`, `3/4`, `4/4`, `5/4`, `6/8`, `7/8`, `9/8`, `11/8`, `12/8`), fractional BPM estimation, and Ellis DP beat tracking.
+  - Joint boundary refinement with stereo phase alignment and sub-bass continuity checks.
+  - Up to 8 ranked loop candidates with clear **Melody**, **Rhythm**, **Sound**, and **Seam** scores.
 - **Interactive Waveform Editor & Live Seam Inspector**
-  - High-DPI Canvas waveform with mouse-wheel zoom, horizontal panning, time ruler, and beat grid overlay.
-  - Real-time Seam Inspector oscilloscope overlaying loop end, loop start, and blended output.
-  - Precision boundary nudging (`±1 ms`, `±10 ms`), zero-crossing snap, selectable crossfade curves (**Constant-Gain** or **Equal-Power**), and pre-analysis source trimming.
+  - High-DPI Canvas waveform with mouse-wheel zoom, horizontal panning, time ruler, and adaptive beat grid overlay.
+  - Real-time Seam Inspector oscilloscope overlaying loop end, loop start, and blended output with live **Match** and **Smoothness** indicators.
+  - Precision boundary nudging (`±1 ms`, `±10 ms`), click-free zero-crossing snap, **Linear** / **Smooth** crossfade curves up to `1200 ms`, and pre-analysis source trimming.
 - **Native Gapless WASAPI Playback (`cpal`)**
   - Dedicated real-time audio thread with seamless looping and 4 ms anti-click smoothing.
-  - Instant seam audition (`S` jumps 2.5 s before the splice) plus smooth monitoring volume and Mute (`M`).
+  - Global `Space` play/pause, instant seam audition (`S` jumps 2.5 s before the splice), smooth monitoring volume, and Mute (`M`).
 - **Studio WAV Export (`hound`)**
   - **16-bit PCM** (with deterministic TPDF dithering), **24-bit PCM**, and **32-bit IEEE float** at the exact original sample rate.
 - **6 Built-in UI Languages**
@@ -98,8 +97,8 @@ flowchart LR
 
 | Category | Formats | Notes |
 | :--- | :--- | :--- |
-| **Audio Input** | `WAV`, `FLAC`, `MP3`, `OGG`, `M4A`, `AAC`, `AIFF` (`AIF`), `Opus`, `WMA` | Decoded natively at original sample rate via `symphonia` + WMF |
-| **Video Input** | `MP4`, `MOV`, `MKV`, `WebM`, `AVI`, `WMV`, `M4V`, `3GP`, `MPEG` (`MPG`) | Automatic direct audio track extraction — zero FFmpeg needed |
+| **Audio Input** | `WAV`, `FLAC`, `MP3`, `OGG`, `M4A`, `AAC`, `AIFF` (`AIF`), `Opus`, `WMA` | Decoded natively at original sample rate via `symphonia` + `symphonia-opus` + WMF |
+| **Video Input** | `MP4`, `MOV`, `MKV`, `WebM`, `AVI`, `WMV`, `M4V`, `3GP`, `MPEG` (`MPG`) | Automatic direct audio track extraction (optional system `ffmpeg` fallback for exotic codecs) |
 | **WAV Export** | `16-bit PCM` (TPDF dither), `24-bit PCM`, `32-bit IEEE float` | Exact original sample rate via `hound` |
 
 ---
@@ -109,8 +108,8 @@ flowchart LR
 Ready-to-run Windows 10/11 (x64) portable build — no installer, no extra DLLs, no external runtime:
 
 1. Open **[GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases)**.
-2. Download `SeamForge-portable.zip` (`2.92 MB`) and extract it anywhere.
-3. Run `SeamForge.exe` (`6.92 MB` standalone executable).
+2. Download `SeamForge-portable.zip` (`3.44 MB`) and extract it anywhere.
+3. Run `SeamForge.exe` (`8.24 MB` standalone executable).
 
 ---
 
@@ -118,7 +117,7 @@ Ready-to-run Windows 10/11 (x64) portable build — no installer, no extra DLLs,
 
 | Shortcut | Action |
 | :--- | :--- |
-| `Space` | Play / Pause |
+| `Space` | Play / Pause (works globally from any control) |
 | `S` | Audition seam (jump 2.5 s before loop end) |
 | `M` | Mute / Unmute monitoring audio |
 | `1–8` | Switch between ranked loop candidates |
@@ -133,8 +132,8 @@ Ready-to-run Windows 10/11 (x64) portable build — no installer, no extra DLLs,
 
 ```text
 src-tauri/src/
-├── audio_io.rs   # Symphonia + Windows Media Foundation decoding, trim, peaks, WAV export
-├── dsp.rs        # STFT, chroma, Ellis DP beat tracking, recurrence matrix, phase align, crossfade
+├── audio_io.rs   # Symphonia + Opus + Windows Media Foundation decode, trim, peaks, WAV export
+├── dsp/          # Modular MIR engine: features, rhythm/meter, candidate search, seam refinement
 ├── playback.rs   # Dedicated WASAPI thread (cpal), gapless loop, smooth gain, anti-click ramp
 ├── error.rs      # Typed application errors
 ├── lib.rs        # Tauri v2 IPC commands, analysis cancellation, graceful shutdown
@@ -143,7 +142,7 @@ src-tauri/src/
 src/
 ├── api/          # Typed Tauri IPC bridge and native file dialogs
 ├── components/   # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, TrimModal, TitleBar
-└── lib/          # 6-language i18n, time/sample-rate formatting utilities + unit tests
+└── lib/          # 6-language i18n, analysis helpers, formatting utilities + unit tests
 ```
 
 ---

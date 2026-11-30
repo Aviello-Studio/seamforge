@@ -7,7 +7,7 @@
 **Präzisions-Desktop-Studio für nahtlose musikalische Audio-Loops** · *von **Aviello Studio***
 
 [![CI](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml/badge.svg)](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v2.0.0-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
+[![Release](https://img.shields.io/badge/Release-v2.1.0-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-5da3e0.svg)](../LICENSE)
 ![Platform: Windows 10/11](https://img.shields.io/badge/Platform-Windows%2010%2F11-272b33.svg)
 ![Stack: Tauri v2 + Rust](https://img.shields.io/badge/Stack-Tauri%20v2%20%2B%20Rust-191c21.svg)
@@ -15,7 +15,7 @@
 
 [English](../README.md) · [Русский](README.ru.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [Español](README.es.md) · **Deutsch**
 
-Offline-Multithreading-DSP in Rust · Direkte Audioextraktion aus Videos ohne FFmpeg · 6.92 MB portable Einzel-EXE
+Offline-Multithreading-DSP in Rust · Auto / Rhythmus / Vokal / Ambient · Natives Opus & Video-zu-Audio · 8.24 MB portable Einzel-EXE
 
 <br/>
 
@@ -27,9 +27,9 @@ Offline-Multithreading-DSP in Rust · Direkte Audioextraktion aus Videos ohne FF
 
 ## Überblick
 
-**SeamForge v2** findet automatisch musikalisch stimmige Loop-Grenzen in Audio- und Videodateien, richtet die Stereophase am Übergang präzise aus, visualisiert die Schnittstelle live im Oszilloskop und exportiert saubere WAV-Dateien in exakter Original-Abtastrate — 100 % offline, ohne externe DLLs, ohne FFmpeg-Download und mit 6 integrierten UI-Sprachen.
+**SeamForge v2.1** findet automatisch musikalisch stimmige Loop-Grenzen in rhythmischen, vokalen, orchestralen und Ambient-Aufnahmen, richtet die Stereophase am Übergang präzise aus, visualisiert die Schnittstelle live im Oszilloskop und exportiert saubere WAV-Dateien in exakter Original-Abtastrate — 100 % offline, ohne externe DLLs und mit 6 integrierten UI-Sprachen.
 
-Durch die Neuentwicklung von Electron auf **Tauri v2 + Rust** sinkt der portable Windows-Footprint von **~350 MB auf 6.92 MB** (**~50× kleiner**, `2.92 MB` als ZIP), während die zeitliche STFT-Auflösung von **46.4 ms auf 11.6 ms** vervierfacht wird (**4× feiner**).
+Durch die Neuentwicklung von Electron auf **Tauri v2 + Rust** sinkt der portable Windows-Footprint von **~350 MB auf 8.24 MB** (**~42× kleiner**, `3.44 MB` als ZIP), während die zeitliche STFT-Auflösung von **46.4 ms auf 11.6 ms** vervierfacht wird (**4× feiner**).
 
 <div align="center">
 
@@ -43,11 +43,11 @@ Durch die Neuentwicklung von Electron auf **Tauri v2 + Rust** sinkt der portable
 
 | Funktion | **SeamForge v2** | SeamForge v1 (Altversion) | PyMusicLooper | Audacity |
 | :--- | :--- | :--- | :--- | :--- |
-| **Stack & Größe** | Tauri v2 + Rust (`6.92 MB` Einzel-EXE, `2.92 MB` ZIP) | Electron + JS (`~350 MB` Ordner + opt. `5.7 GB` KI-Cache) | Python-CLI / opt. TUI (erfordert Python + NumPy/SciPy/librosa) | C++ / wxWidgets (`~120+ MB` Desktop-Installation) |
-| **DSP-Analyse-Engine** | Multithreaded Rust (`rustfft` + `rayon`), `11.6 ms` Hop (`hop=512`), Ellis-DP-Beat-Tracking | Singlethreaded JS (`Meyda`), `46.4 ms` Hop (`hop=2048`) | Python-Musikanalyse für Loops & Onsets (`librosa` / SciPy) | Allgemeiner Audioeditor (manuelle Loop-Suche) |
-| **Auto-Loop-Erkennung** | Bis zu 8 bewertete Kandidaten (Harmonie, Phrase, Rhythmus, Phase) | Einfache Loop-Suche | Starke automatische musikalische Loop-Erkennung | Manuelle Auswahl (kein Beat-/Chroma-Rekurrenz-Ranking) |
-| **Naht-Oszilloskop** | Live-Überlagerung von Ende, Anfang & Überblendung + ±1/±10 ms Feintuning | Nein | Terminal-/CLI-Workflow (kein visuelles Oszilloskop) | Wellenform-Timeline (kein Live-Phasen-Overlay) |
-| **Direkter Video-Import** | Nativ via `symphonia` + Windows Media Foundation (10 Container, ohne FFmpeg) | Nein (nur Audiodateien) | Audio-fokussierte CLI (nutzt externe Decoder-Backends) | Erfordert optionale FFmpeg-Bibliothek für die meisten Videos |
+| **Stack & Größe** | Tauri v2 + Rust (`8.24 MB` Einzel-EXE, `3.44 MB` ZIP) | Electron + JS (`~350 MB` Ordner + opt. `5.7 GB` KI-Cache) | Python-CLI / opt. TUI (erfordert Python + NumPy/SciPy/librosa) | C++ / wxWidgets (`~120+ MB` Desktop-Installation) |
+| **DSP-Analyse-Engine** | Multithreaded Rust (`rustfft` + `rayon`), `11.6 ms` Hop (`hop=512`), Auto / Rhythmus / Vokal / Ambient-Engine | Singlethreaded JS (`Meyda`), `46.4 ms` Hop (`hop=2048`) | Python-Musikanalyse für Loops & Onsets (`librosa` / SciPy) | Allgemeiner Audioeditor (manuelle Loop-Suche) |
+| **Auto-Loop-Erkennung** | Bis zu 8 Kandidaten (`Melodie`, `Rhythmus`, `Klang`, `Übergang`) + Vokalschutz + Taktarten `2/4`–`12/8`, Rubato & beatlos | Einfache Loop-Suche | Starke automatische musikalische Loop-Erkennung | Manuelle Auswahl (kein Beat-/Chroma-Rekurrenz-Ranking) |
+| **Naht-Oszilloskop** | Live-Überlagerung + Abgleich/Glätte-Anzeige + ±1/±10 ms Feintuning + bis zu `1200 ms` Fade | Nein | Terminal-/CLI-Workflow (kein visuelles Oszilloskop) | Wellenform-Timeline (kein Live-Phasen-Overlay) |
+| **Direkter Video-Import** | Nativ via `symphonia` (`symphonia-opus`) + Windows Media Foundation (10 Container, ohne FFmpeg) | Nein (nur Audiodateien) | Audio-fokussierte CLI (nutzt externe Decoder-Backends) | Erfordert optionale FFmpeg-Bibliothek für die meisten Videos |
 | **Wiedergabe & Export** | Gapless WASAPI (`cpal`), `16-bit` (TPDF), `24-bit`, `32-bit float` WAV in Originalrate | Nur über Web Audio resampeltes `16-bit` WAV | Vorschau & Export über Python-Audiobibliotheken | Vollständige Mehrspurbearbeitung & Export |
 | **UI-Sprachen** | 6 integriert (`EN`, `RU`, `ZH`, `JA`, `ES`, `DE`) | Nur Russisch | Englische CLI | Mehrsprachige Desktop-UI |
 
@@ -109,8 +109,8 @@ flowchart LR
 Sofort einsatzbereiter Windows 10/11 (x64) Portable-Build — kein Installer, keine zusätzlichen DLLs, keine externe Runtime:
 
 1. Öffne **[GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases)**.
-2. Lade `SeamForge-portable.zip` (`2.92 MB`) herunter und entpacke das Archiv.
-3. Starte `SeamForge.exe` (`6.92 MB` eigenständige Programmdatei).
+2. Lade `SeamForge-portable.zip` (`3.44 MB`) herunter und entpacke das Archiv.
+3. Starte `SeamForge.exe` (`8.24 MB` eigenständige Programmdatei).
 
 ---
 
@@ -133,8 +133,8 @@ Sofort einsatzbereiter Windows 10/11 (x64) Portable-Build — kein Installer, ke
 
 ```text
 src-tauri/src/
-├── audio_io.rs   # Symphonia + Windows Media Foundation Decode, Trim, Peaks, WAV-Export
-├── dsp.rs        # STFT, Chroma, Ellis-DP-Beat-Tracking, Rekurrenzmatrix, Phasenabgleich, Crossfade
+├── audio_io.rs   # Symphonia + Opus + Windows Media Foundation Decode, Trim, Peaks, WAV-Export
+├── dsp/          # Modulare MIR-Engine: Features, Rhythmus/Takt, Kandidatensuche, Übergangs-Abgleich
 ├── playback.rs   # Dedizierter WASAPI-Thread (cpal), Gapless-Loop, sanfte Lautstärke, Anti-Klick
 ├── error.rs      # Typisierte Anwendungsfehler
 ├── lib.rs        # Tauri-v2-IPC-Befehle, Analyse-Abbruch, sauberes Beenden

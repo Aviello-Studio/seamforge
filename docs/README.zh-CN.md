@@ -7,7 +7,7 @@
 **专为无缝音乐循环打造的高精度桌面音频工作室** · *由 **Aviello Studio** 打造*
 
 [![CI](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml/badge.svg)](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v2.0.0-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
+[![Release](https://img.shields.io/badge/Release-v2.1.0-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-5da3e0.svg)](../LICENSE)
 ![Platform: Windows 10/11](https://img.shields.io/badge/Platform-Windows%2010%2F11-272b33.svg)
 ![Stack: Tauri v2 + Rust](https://img.shields.io/badge/Stack-Tauri%20v2%20%2B%20Rust-191c21.svg)
@@ -15,7 +15,7 @@
 
 [English](../README.md) · [Русский](README.ru.md) · **简体中文** · [日本語](README.ja.md) · [Español](README.es.md) · [Deutsch](README.de.md)
 
-离线多线程 Rust DSP · 无需 FFmpeg 直接提取视频音轨 · 6.92 MB 单文件便携版 EXE
+离线多线程 Rust DSP · 自动 / 节奏 / 人声 / 氛围模式 · 原生 Opus 与视频提音 · 8.24 MB 单文件便携版 EXE
 
 <br/>
 
@@ -27,9 +27,9 @@
 
 ## 项目简介
 
-**SeamForge v2** 能够自动在音频与视频文件中定位音乐结构契合的循环切点，在接缝处自动对齐立体声相位，提供实时接缝示波器叠加视图，并以原始采样率无损导出干净的 WAV 文件——完全离线运行，零外部 DLL 依赖，无需下载 FFmpeg，内置 6 种界面语言。
+**SeamForge v2.1** 能够自动在节奏、人声、管弦乐与氛围音轨中定位音乐结构契合的循环切点，在接缝处自动对齐立体声相位，提供实时接缝示波器叠加视图，并以原始采样率无损导出干净的 WAV 文件——完全离线运行，零外部 DLL 依赖，内置 6 种界面语言。
 
-从 Electron 全面重构为 **Tauri v2 + Rust** 后，v2 将 Windows 便携版体积从 **~350 MB 缩减至 6.92 MB**（**缩小约 50 倍**，ZIP 压缩包仅 `2.92 MB`），同时将 STFT 时间分辨率从 **46.4 ms 提升至 11.6 ms**（**精细度提升 4 倍**）。
+从 Electron 全面重构为 **Tauri v2 + Rust** 后，v2 将 Windows 便携版体积从 **~350 MB 缩减至 8.24 MB**（**缩小约 42 倍**，ZIP 压缩包仅 `3.44 MB`），同时将 STFT 时间分辨率从 **46.4 ms 提升至 11.6 ms**（**精细度提升 4 倍**）。
 
 <div align="center">
 
@@ -43,11 +43,11 @@
 
 | 特性 | **SeamForge v2** | SeamForge v1（旧版） | PyMusicLooper | Audacity |
 | :--- | :--- | :--- | :--- | :--- |
-| **技术栈与体积** | Tauri v2 + Rust（`6.92 MB` 单文件 EXE，`2.92 MB` ZIP） | Electron + JS（`~350 MB` 目录 + 可选 `5.7 GB` AI 缓存） | Python CLI / 可选 TUI（需 Python + NumPy/SciPy/librosa） | C++ / wxWidgets（`~120+ MB` 桌面安装包） |
-| **DSP 分析引擎** | 多线程 Rust（`rustfft` + `rayon`），`11.6 ms` 步长（`hop=512`），Ellis DP 节拍跟踪 | 单线程 JS（`Meyda`），`46.4 ms` 步长（`hop=2048`） | Python 音乐循环与起音分析（`librosa` / SciPy） | 通用音频编辑（需手动寻找循环点） |
-| **自动音乐循环查找** | 最多 8 个综合评分候选（和声、乐句、节奏、相位） | 基础循环查找 | 强大的自动音乐循环查找能力 | 手动选区（无节拍/色度自相似矩阵排名） |
-| **可视化接缝示波器** | 实时显示尾部/头部/淡入淡出叠加波形 + ±1/±10 ms 微调 | 无 | 终端命令行工作流（无示波器接缝编辑器） | 波形时间轴（无实时接缝相位叠加） |
-| **视频直出音频** | 原生 `symphonia` + Windows Media Foundation（支持 10 种容器，零 FFmpeg） | 不支持（仅音频文件） | 偏重音频的 CLI（依赖外部解码后端） | 多数视频容器需额外安装 FFmpeg 库 |
+| **技术栈与体积** | Tauri v2 + Rust（`8.24 MB` 单文件 EXE，`3.44 MB` ZIP） | Electron + JS（`~350 MB` 目录 + 可选 `5.7 GB` AI 缓存） | Python CLI / 可选 TUI（需 Python + NumPy/SciPy/librosa） | C++ / wxWidgets（`~120+ MB` 桌面安装包） |
+| **DSP 分析引擎** | 多线程 Rust（`rustfft` + `rayon`），`11.6 ms` 步长（`hop=512`），自动 / 节奏 / 人声 / 氛围多流派引擎 | 单线程 JS（`Meyda`），`46.4 ms` 步长（`hop=2048`） | Python 音乐循环与起音分析（`librosa` / SciPy） | 通用音频编辑（需手动寻找循环点） |
+| **自动音乐循环查找** | 最多 8 个候选（旋律、节奏、音色、衔接）+ 人声防切断 + 多拍号（`2/4`–`12/8`）与自由/无节拍支持 | 基础循环查找 | 强大的自动音乐循环查找能力 | 手动选区（无节拍/色度自相似矩阵排名） |
+| **可视化接缝示波器** | 实时叠加波形 + 对齐度/平滑度指示 + ±1/±10 ms 微调 + 最长 `1200 ms` 淡化 | 无 | 终端命令行工作流（无示波器接缝编辑器） | 波形时间轴（无实时接缝相位叠加） |
+| **视频直出音频** | 原生 `symphonia`（含 `symphonia-opus`）+ Windows Media Foundation（10 种容器，零 FFmpeg） | 不支持（仅音频文件） | 偏重音频的 CLI（依赖外部解码后端） | 多数视频容器需额外安装 FFmpeg 库 |
 | **播放与导出** | 无缝 WASAPI（`cpal`），原采样率 `16-bit`（TPDF）、`24-bit`、`32-bit float` WAV | 仅限 Web Audio 重采样后的 `16-bit` WAV | 通过 Python 音频库进行预览与导出 | 完整多轨编辑与多格式导出 |
 | **界面语言** | 内置 6 种（`EN`、`RU`、`ZH`、`JA`、`ES`、`DE`） | 仅俄语 | 英文 CLI | 多语言桌面界面 |
 
@@ -109,8 +109,8 @@ flowchart LR
 开箱即用的 Windows 10/11（x64）绿色便携版——免安装、无额外 DLL、无需外部运行时：
 
 1. 前往 **[GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases)** 页面。
-2. 下载 `SeamForge-portable.zip`（`2.92 MB`）并解压至任意目录。
-3. 直接运行 `SeamForge.exe`（`6.92 MB` 单文件可执行程序）。
+2. 下载 `SeamForge-portable.zip`（`3.44 MB`）并解压至任意目录。
+3. 直接运行 `SeamForge.exe`（`8.24 MB` 单文件可执行程序）。
 
 ---
 
@@ -133,8 +133,8 @@ flowchart LR
 
 ```text
 src-tauri/src/
-├── audio_io.rs   # Symphonia + Windows Media Foundation 解码、裁剪、波形峰值、WAV 导出
-├── dsp.rs        # STFT、色度、Ellis DP 节拍跟踪、自相似矩阵、相位对齐、交叉淡化
+├── audio_io.rs   # Symphonia + Opus + Windows Media Foundation 解码、裁剪、波形峰值、WAV 导出
+├── dsp/          # 模块化 MIR 引擎：特征提取、节奏/拍号、候选搜索、接缝精修
 ├── playback.rs   # 独立 WASAPI 线程（cpal）、无缝循环、平滑增益、抗爆音过渡
 ├── error.rs      # 类型化应用错误处理
 ├── lib.rs        # Tauri v2 IPC 命令、分析取消与优雅退出
