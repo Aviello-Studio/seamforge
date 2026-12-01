@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "SeamForge",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "identifier": "studio.seamforge.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -29,7 +29,13 @@
     }
   },
   "bundle": {
-    "active": false,
+    "active": true,
+    "targets": "all",
+    "category": "Music",
+    "shortDescription": "Offline desktop studio for seamless musical audio loops",
+    "longDescription": "SeamForge discovers musically coherent loop boundaries across rhythmic, vocal, orchestral, and ambient material, aligns stereo phase at the splice point, and exports click-free WAV loops at the exact original sample rate.",
+    "license": "MIT",
+    "homepage": "https://github.com/Aviello-Studio/seamforge",
     "publisher": "Aviello Studio",
     "copyright": "Copyright (c) 2026 Aviello Studio",
     "icon": [
@@ -37,6 +43,14 @@
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.ico"
-    ]
+    ],
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    },
+    "linux": {
+      "deb": {
+        "section": "sound"
+      }
+    }
   }
 }

@@ -7,15 +7,15 @@
 **Настольная студия для создания бесшовных музыкальных аудиопетель** · *от **Aviello Studio***
 
 [![CI](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml/badge.svg)](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v2.1.0-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
+[![Release](https://img.shields.io/badge/Release-v2.2.0-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-5da3e0.svg)](../LICENSE)
-![Platform: Windows 10/11](https://img.shields.io/badge/Platform-Windows%2010%2F11-272b33.svg)
+![Platform: Windows · macOS · Linux](https://img.shields.io/badge/Platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-272b33.svg)
 ![Stack: Tauri v2 + Rust](https://img.shields.io/badge/Stack-Tauri%20v2%20%2B%20Rust-191c21.svg)
 ![Languages: 6](https://img.shields.io/badge/Languages-6-4ecb8d.svg)
 
 [English](../README.md) · **Русский** · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [Español](README.es.md) · [Deutsch](README.de.md)
 
-Офлайн многопоточный DSP на Rust · Режимы Авто / Ритм / Вокал / Эмбиент · Нативный Opus и звук из видео · Автономный portable EXE 8.24 МБ
+Офлайн многопоточный DSP на Rust · WAV-метки петли (`smpl` / `LOOPSTART`) и экспорт Intro+Loop · Windows, macOS и Linux · Portable EXE 8.32 МБ
 
 <br/>
 
@@ -27,9 +27,9 @@
 
 ## О проекте
 
-**SeamForge v2.1** автоматически находит музыкально согласованные границы петли в аудио- и видеофайлах (ритмичных, вокальных, оркестровых и эмбиент-треках), выравнивает стереофазу в точке склейки, показывает стык на осциллографе в реальном времени и экспортирует чистый WAV в исходной частоте дискретизации — полностью офлайн, без сторонних DLL и с 6 встроенными языками интерфейса.
+**SeamForge v2.2** автоматически находит музыкально согласованные границы петли в ритмичных, вокальных, оркестровых и эмбиент-треках, выравнивает стереофазу в точке склейки, показывает стык на осциллографе в реальном времени и экспортирует чистый WAV с игровыми метками повтора (`smpl` + `LOOPSTART`/`LOOPLENGTH`) или раздельными файлами `Intro + Loop` в исходной частоте дискретизации — полностью офлайн на **Windows, macOS и Linux** с 6 встроенными языками интерфейса.
 
-После переписывания с Electron на **Tauri v2 + Rust** размер portable-сборки для Windows сократился с **~350 МБ до 8.24 МБ** (**в ~42 раза меньше**, ZIP-архив — `3.44 МБ`), а временное разрешение STFT-анализа выросло с **46.4 мс до 11.6 мс** (**в 4 раза точнее**).
+После переписывания с Electron на **Tauri v2 + Rust** размер portable-сборки для Windows сократился с **~350 МБ до 8.32 МБ** (**в ~42 раза меньше**, ZIP-архив — `3.47 МБ`), а временное разрешение STFT-анализа выросло с **46.4 мс до 11.6 мс** (**в 4 раза точнее**).
 
 <div align="center">
 
@@ -41,9 +41,9 @@
 
 ## Сравнение
 
-| Возможность | **SeamForge v2.1** | SeamForge v1 (предыдущая) | PyMusicLooper | Audacity |
+| Возможность | **SeamForge v2.2** | SeamForge v1 (предыдущая) | PyMusicLooper | Audacity |
 | :--- | :--- | :--- | :--- | :--- |
-| **Стек и размер** | Tauri v2 + Rust (`8.24 МБ` один EXE, `3.44 МБ` ZIP) | Electron + JS (`~350 МБ` папка + опц. `5.7 ГБ` ИИ-кэш) | Python CLI / опц. TUI (нужен Python + NumPy/SciPy/librosa) | C++ / wxWidgets (`~120+ МБ` установка) |
+| **Стек и размер** | Tauri v2 + Rust (`8.32 МБ` EXE, `3.47 МБ` ZIP; сборки macOS и Linux) | Electron + JS (`~350 МБ` папка + опц. `5.7 ГБ` ИИ-кэш) | Python CLI / опц. TUI (нужен Python + NumPy/SciPy/librosa) | C++ / wxWidgets (`~120+ МБ` установка) |
 | **DSP-движок** | Многопоточный Rust (`rustfft` + `rayon`), шаг `11.6 мс` (`hop=512`), режимы Авто / Ритм / Вокал / Эмбиент | Однопоточный JS (`Meyda`), шаг `46.4 мс` (`hop=2048`) | Анализ музыкальных петель на Python (`librosa` / SciPy) | Универсальный аудиоредактор (ручной поиск стыка) |
 | **Автопоиск музыкальных петель** | До 8 кандидатов (`Мелодия`, `Ритм`, `Звучание`, `Склейка`) + защита вокала + размеры `2/4`–`12/8`, свободный темп и без ритма | Базовый поиск петель | Сильный автоматический поиск музыкальных петель | Ручной выбор (без ранжирования по матрице рекуррентности) |
 | **Осциллограф стыка** | Наложение конца, начала и склейки, индикаторы Совпадение / Плавность, сдвиг ±1/±10 мс, переход до `1200 мс` | Нет | Терминальный CLI-режим (нет визуального редактора стыка) | Временная шкала волны (нет наложения фаз стыка) |
@@ -86,8 +86,11 @@ flowchart LR
 - **Нативный gapless WASAPI-плеер (`cpal`)**
   - Выделенный аудиопоток реального времени с бесшовным зацикливанием и 4 мс анти-клик сглаживанием.
   - Глобальный `Space` для Play/Pause из любого элемента, мгновенная проверка стыка (`S` — за 2.5 с до склейки), плавная громкость и Mute (`M`).
-- **Студийный экспорт WAV (`hound`)**
+- **Студийный экспорт WAV (`hound`) с игровыми метками петли**
   - **16-bit PCM** (с детерминированным TPDF-дизерингом), **24-bit PCM** и **32-bit IEEE float** в исходной частоте дискретизации.
+  - 3 режима с понятной панелью выбора и подсказками: **Только петля** (с RIFF `smpl` + `LOOPSTART`/`LOOPLENGTH`), **Вступление + петля (1 файл с метками)** для Unity, Godot, FMOD и RPG Maker, и **Вступление + петля (2 файла)** (`-intro.wav` + `-loop.wav`).
+- **Кроссплатформенная поддержка Windows, macOS и Linux**
+  - Нативный вывод звука WASAPI / CoreAudio / ALSA, системный `afconvert` на macOS и автоматические релизные сборки для 3 ОС (подробнее — [CROSS_PLATFORM.md](CROSS_PLATFORM.md)).
 - **6 встроенных языков интерфейса**
   - Мгновенное переключение: English, Русский, 简体中文, 日本語, Español и Deutsch.
 
@@ -97,19 +100,18 @@ flowchart LR
 
 | Категория | Форматы | Примечание |
 | :--- | :--- | :--- |
-| **Аудио (вход)** | `WAV`, `FLAC`, `MP3`, `OGG`, `M4A`, `AAC`, `AIFF` (`AIF`), `Opus`, `WMA` | Нативное декодирование в исходной частоте через `symphonia` + `symphonia-opus` + WMF |
+| **Аудио (вход)** | `WAV`, `FLAC`, `MP3`, `OGG`, `M4A`, `AAC`, `AIFF` (`AIF`), `Opus`, `WMA` | Нативное декодирование в исходной частоте через `symphonia` + `symphonia-opus` + WMF / macOS `afconvert` |
 | **Видео (вход)** | `MP4`, `MOV`, `MKV`, `WebM`, `AVI`, `WMV`, `M4V`, `3GP`, `MPEG` (`MPG`) | Автоматическое извлечение аудиодорожки (опциональный системный `ffmpeg` для экзотических кодеков) |
-| **Экспорт WAV** | `16-bit PCM` (TPDF-дизеринг), `24-bit PCM`, `32-bit IEEE float` | Точная исходная частота дискретизации (`hound`) |
+| **Экспорт WAV** | `16-bit PCM` (TPDF-дизеринг), `24-bit PCM`, `32-bit IEEE float` | Исходная частота (`hound`) + RIFF `smpl` и `LIST/INFO` метки петли |
 
 ---
 
-## Скачать (Portable)
+## Скачать
 
-Готовая переносимая сборка для Windows 10/11 (x64) без установщика, сторонних DLL и внешних рантаймов:
+Готовые сборки для **Windows**, **macOS** и **Linux** публикуются в **[GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases)**:
 
-1. Перейдите в раздел **[GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases)**.
-2. Скачайте `SeamForge-portable.zip` (`3.44 МБ`) и распакуйте в любую папку.
-3. Запустите `SeamForge.exe` (`8.24 МБ` автономный исполняемый файл).
+- **Windows 10/11 (x64 Portable):** `SeamForge-portable.zip` (`3.47 МБ`) или автономный `SeamForge.exe` (`8.32 МБ`) — без установщика и лишних DLL.
+- **macOS и Linux:** `.dmg` / `.app.tar.gz` (macOS) и `.AppImage` / `.deb` / `.tar.gz` (Linux) — подробности в [CROSS_PLATFORM.md](CROSS_PLATFORM.md).
 
 ---
 
