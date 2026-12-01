@@ -10,7 +10,6 @@ import {
   getPlaybackState,
   isSupportedAudioPath,
   isTauriRuntime,
-  isWebRuntime,
   isVideoPath,
   loadAudio,
   onAnalysisProgress,
@@ -143,7 +142,7 @@ function App() {
 
   const syncSeamNow = useCallback(
     async (nextStart: number, nextEnd: number, nextFadeMs: number, nextCurve: CrossfadeCurve) => {
-      if (!isTauriRuntime() && !isWebRuntime()) return
+      if (!isTauriRuntime()) return
       const reqId = ++seamRequestIdRef.current
       try {
         const preview = await updateLoopParams(nextStart, nextEnd, nextFadeMs, nextCurve)
@@ -223,9 +222,9 @@ function App() {
     }
   }, [])
 
-  // Poll audio playhead smoothly while playing (updates ref, never re-renders App at 60 FPS)
+  // Poll native audio playhead smoothly while playing (updates ref, never re-renders App at 60 FPS)
   useEffect(() => {
-    if (!isPlaying || (!isTauriRuntime() && !isWebRuntime())) return
+    if (!isPlaying || !isTauriRuntime()) return
     let stopped = false
     let timerId = 0
 

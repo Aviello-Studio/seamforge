@@ -1,9 +1,8 @@
 import { useEffect, useState } from 'react'
-import { ArrowLeft, Copy, ExternalLink, FolderOpen, Globe, Minus, Square, Trash2, X } from 'lucide-react'
+import { Copy, FolderOpen, Globe, Minus, Square, Trash2, X } from 'lucide-react'
 import appIcon from '../assets/app-icon.svg'
 import {
   closeWindow,
-  isTauriRuntime,
   isWindowMaximized,
   minimizeWindow,
   toggleMaximizeWindow,
@@ -31,11 +30,9 @@ export function TitleBar({
   disabled = false,
 }: TitleBarProps) {
   const { locale, setLocale, t } = useI18n()
-  const isDesktop = isTauriRuntime()
   const [isMaximized, setIsMaximized] = useState(false)
 
   useEffect(() => {
-    if (!isDesktop) return
     let active = true
     const syncMaximized = () => {
       void isWindowMaximized()
@@ -51,7 +48,7 @@ export function TitleBar({
       active = false
       window.removeEventListener('resize', syncMaximized)
     }
-  }, [isDesktop])
+  }, [])
 
   const handleToggleMaximize = () => {
     void toggleMaximizeWindow()
@@ -145,64 +142,39 @@ export function TitleBar({
           <span>{t.titlebarOpen}</span>
         </button>
 
-        {isDesktop ? (
-          <div className="titlebar-window-controls" role="group" aria-label={t.titlebarWindowControls}>
-            <button
-              type="button"
-              className="win-btn"
-              onClick={() => void minimizeWindow()}
-              aria-label={t.titlebarMinimize}
-              title={t.titlebarMinimize}
-            >
-              <Minus size={14} strokeWidth={1.75} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className="win-btn"
-              onClick={handleToggleMaximize}
-              aria-label={isMaximized ? t.titlebarRestoreAria : t.titlebarMaximizeAria}
-              title={isMaximized ? t.titlebarRestore : t.titlebarMaximize}
-            >
-              {isMaximized ? (
-                <Copy size={12} strokeWidth={1.75} aria-hidden="true" />
-              ) : (
-                <Square size={12} strokeWidth={1.75} aria-hidden="true" />
-              )}
-            </button>
-            <button
-              type="button"
-              className="win-btn win-btn--close"
-              onClick={() => void closeWindow()}
-              aria-label={t.titlebarClose}
-              title={t.titlebarClose}
-            >
-              <X size={14} strokeWidth={1.75} aria-hidden="true" />
-            </button>
-          </div>
-        ) : (
-          <nav className="titlebar-web-links" aria-label="SeamForge links">
-            <a
-              className="btn btn--ghost titlebar-web-link titlebar-web-link--home"
-              href="/"
-              title="Aviello Studio (aviello.net)"
-              aria-label="Aviello Studio (aviello.net)"
-            >
-              <ArrowLeft size={13} strokeWidth={1.85} aria-hidden="true" />
-              <span className="titlebar-web-home-label">aviello.net</span>
-            </a>
-            <a
-              className="btn btn--ghost titlebar-web-link titlebar-web-link--accent"
-              href="https://github.com/Aviello-Studio/seamforge"
-              target="_blank"
-              rel="noopener noreferrer"
-              title="SeamForge Desktop (Open Source, GitHub)"
-            >
-              <span className="titlebar-web-desktop-prefix">Desktop · </span>
-              <span>GitHub</span>
-              <ExternalLink size={12} strokeWidth={1.85} aria-hidden="true" />
-            </a>
-          </nav>
-        )}
+        <div className="titlebar-window-controls" role="group" aria-label={t.titlebarWindowControls}>
+          <button
+            type="button"
+            className="win-btn"
+            onClick={() => void minimizeWindow()}
+            aria-label={t.titlebarMinimize}
+            title={t.titlebarMinimize}
+          >
+            <Minus size={14} strokeWidth={1.75} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="win-btn"
+            onClick={handleToggleMaximize}
+            aria-label={isMaximized ? t.titlebarRestoreAria : t.titlebarMaximizeAria}
+            title={isMaximized ? t.titlebarRestore : t.titlebarMaximize}
+          >
+            {isMaximized ? (
+              <Copy size={12} strokeWidth={1.75} aria-hidden="true" />
+            ) : (
+              <Square size={12} strokeWidth={1.75} aria-hidden="true" />
+            )}
+          </button>
+          <button
+            type="button"
+            className="win-btn win-btn--close"
+            onClick={() => void closeWindow()}
+            aria-label={t.titlebarClose}
+            title={t.titlebarClose}
+          >
+            <X size={14} strokeWidth={1.75} aria-hidden="true" />
+          </button>
+        </div>
       </div>
     </header>
   )
