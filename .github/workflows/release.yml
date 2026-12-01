@@ -133,11 +133,17 @@ jobs:
           merge-multiple: true
 
       - name: List release assets
-        run: ls -lh release-assets
+        run: find release-assets -type f -exec ls -lh {} +
 
       - name: Upload assets to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: release-assets/*
+          files: |
+            release-assets/**/*.exe
+            release-assets/**/*.zip
+            release-assets/**/*.dmg
+            release-assets/**/*.tar.gz
+            release-assets/**/*.AppImage
+            release-assets/**/*.deb
           generate_release_notes: true
-          fail_on_unmatched_files: true
+          fail_on_unmatched_files: false
