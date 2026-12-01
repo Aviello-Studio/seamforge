@@ -1,7 +1,21 @@
 import type React from 'react'
-import { useEffect, useRef } from 'react'
-import { Download, Loader2, Pause, Play, Repeat, Volume1, Volume2, VolumeX } from 'lucide-react'
-import type { WavFormat } from '../api/types'
+import { useEffect, useRef, useState } from 'react'
+import {
+  Check,
+  ChevronUp,
+  Download,
+  Files,
+  Info,
+  Loader2,
+  Pause,
+  Play,
+  Repeat,
+  Tag,
+  Volume1,
+  Volume2,
+  VolumeX,
+} from 'lucide-react'
+import type { ExportMode, WavFormat } from '../api/types'
 import { clamp, formatTime } from '../lib/format'
 import { useI18n } from '../lib/i18n'
 
@@ -15,15 +29,18 @@ export interface TransportBarProps {
   loopDuration: number
   volume: number
   muted: boolean
+  exportMode: ExportMode
   exportFormat: WavFormat
   exporting: boolean
   disabled: boolean
   statusText: string
+  defaultExportMenuOpen?: boolean
   onTogglePlay: () => void
   onAuditionSeam: () => void
   onSeek: (timeSec: number) => void
   onChangeVolume: (volume: number) => void
   onToggleMute: () => void
+  onChangeExportMode: (mode: ExportMode) => void
   onChangeExportFormat: (format: WavFormat) => void
   onExport: () => void
 }
@@ -38,24 +55,57 @@ export function TransportBar({
   loopDuration,
   volume,
   muted,
+  exportMode,
   exportFormat,
   exporting,
   disabled,
   statusText,
+  defaultExportMenuOpen = false,
   onTogglePlay,
   onAuditionSeam,
   onSeek,
   onChangeVolume,
   onToggleMute,
+  onChangeExportMode,
   onChangeExportFormat,
   onExport,
 }: TransportBarProps) {
   const { t } = useI18n()
   const currentTimeElRef = useRef<HTMLSpanElement | null>(null)
   const scrubberInputRef = useRef<HTMLInputElement | null>(null)
+  const exportWrapRef = useRef<HTMLDivElement | null>(null)
   const isScrubbingRef = useRef(false)
   const lastSyncedPosRef = useRef<number>(Number.NaN)
   const lastSyncedOffsetRef = useRef<number>(Number.NaN)
+  const [exportMenuOpen, setExportMenuOpen] = useState(defaultExportMenuOpen)
+
+  useEffect(() => {
+    if (disabled || exporting) {
+      setExportMenuOpen(false)
+    }
+  }, [disabled, exporting])
+
+  useEffect(() => {
+    if (!exportMenuOpen) return
+    const onPointerDown = (event: PointerEvent) => {
+      const container = exportWrapRef.current
+      if (container && !container.contains(event.target as Node)) {
+        setExportMenuOpen(false)
+      }
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setExportMenuOpen(false)
+      }
+    }
+    window.addEventListener('pointerdown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [exportMenuOpen])
 
   useEffect(() => {
     const syncDomFromPlayhead = () => {
@@ -101,6 +151,72 @@ export function TransportBar({
   const safeMax = Math.max(start + 0.01, end)
   const initialPos = clamp(playheadRef.current, start, safeMax)
   const initialRel = clamp(loopOffsetRef.current, 0, Math.max(0, loopDuration))
+  const hasIntro = start > 0.01
+
+  const modeShortLabel =
+    exportMode === 'loopOnly'
+      ? t.transportExportModeLoopOnly
+      : exportMode === 'taggedWav'
+        ? t.transportExportModeTaggedWavShort
+        : t.transportExportModeSplitShort
+
+  const formatShortLabel =
+    exportFormat === 'pcm16'
+      ? t.transportWav16Short
+      : exportFormat === 'pcm24'
+        ? t.transportWav24Short
+        : t.transportWav32Short
+
+  const activeFormatHint =
+    exportFormat === 'pcm16'
+      ? t.transportWav16Hint
+      : exportFormat === 'pcm24'
+        ? t.transportWav24Hint
+        : t.transportWav32Hint
+
+  const exportModeOptions: {
+    mode: ExportMode
+    title: string
+    desc: string
+    icon: typeof Repeat
+    badge: string
+    showNoIntroNote?: boolean
+  }[] = [
+    {
+      mode: 'loopOnly',
+      title: t.transportExportModeLoopOnly,
+      desc: t.transportExportModeLoopOnlyDesc,
+      icon: Repeat,
+      badge: `${t.transportExportLoopTag} · ${formatTime(loopDuration)}`,
+    },
+    {
+      mode: 'taggedWav',
+      title: t.transportExportModeTaggedWav,
+      desc: t.transportExportModeTaggedWavDesc,
+      icon: Tag,
+      badge: hasIntro
+        ? `${t.transportExportIntroTag} ${formatTime(start)} → ${t.transportExportLoopTag} ${formatTime(loopDuration)}`
+        : `${t.transportExportLoopTag} · ${formatTime(loopDuration)}`,
+      showNoIntroNote: !hasIntro,
+    },
+    {
+      mode: 'splitIntroLoop',
+      title: t.transportExportModeSplit,
+      desc: t.transportExportModeSplitDesc,
+      icon: Files,
+      badge: hasIntro ? '-intro.wav  +  -loop.wav' : '-loop.wav',
+      showNoIntroNote: !hasIntro,
+    },
+  ]
+
+  const ActiveModeIcon =
+    exportMode === 'loopOnly' ? Repeat : exportMode === 'taggedWav' ? Tag : Files
+
+  const wavFormatOptions: { format: WavFormat; label: string }[] = [
+    { format: 'pcm16', label: t.transportWav16Short },
+    { format: 'pcm24', label: t.transportWav24Short },
+    { format: 'float32', label: t.transportWav32Short },
+  ]
 
   return (
     <footer className="transport-bar" aria-label={t.transportRegionAria}>
@@ -219,23 +335,108 @@ export function TransportBar({
         <span className="transport-volume-value">{Math.round((muted ? 0 : volume) * 100)}%</span>
       </div>
 
-      <div className="transport-export">
-        <select
-          className="transport-select"
-          aria-label={t.transportWavFormatAria}
-          value={exportFormat}
-          disabled={disabled || exporting}
-          onChange={(event) => onChangeExportFormat(event.target.value as WavFormat)}
-        >
-          <option value="pcm16">{t.transportWav16}</option>
-          <option value="pcm24">{t.transportWav24}</option>
-          <option value="float32">{t.transportWav32}</option>
-        </select>
+      <div className="transport-export" ref={exportWrapRef}>
+        <div className="export-popover-anchor">
+          <button
+            type="button"
+            className={`btn btn--secondary export-options-trigger ${exportMenuOpen ? 'is-open' : ''}`}
+            disabled={disabled || exporting}
+            aria-label={t.transportExportModeAria}
+            title={t.transportExportModeTitle}
+            aria-haspopup="dialog"
+            aria-expanded={exportMenuOpen}
+            aria-controls="export-options-popover"
+            onClick={() => setExportMenuOpen((prev) => !prev)}
+          >
+            <ActiveModeIcon size={13} strokeWidth={1.9} className="export-trigger-icon" aria-hidden="true" />
+            <span className="export-trigger-label">{modeShortLabel}</span>
+            <span className="export-trigger-sep" aria-hidden="true">·</span>
+            <span className="export-trigger-fmt">{formatShortLabel}</span>
+            <ChevronUp
+              size={13}
+              strokeWidth={2}
+              className={`export-trigger-chevron ${exportMenuOpen ? 'is-open' : ''}`}
+              aria-hidden="true"
+            />
+          </button>
+
+          {exportMenuOpen && (
+            <div
+              id="export-options-popover"
+              className="export-popover"
+              role="dialog"
+              aria-label={t.transportExportOptionsAria}
+            >
+              <div className="export-popover-section">
+                <div className="export-popover-heading">{t.transportExportSectionMode}</div>
+                <div className="export-mode-list" role="radiogroup" aria-label={t.transportExportModeAria}>
+                  {exportModeOptions.map((opt) => {
+                    const Icon = opt.icon
+                    const isSelected = exportMode === opt.mode
+                    return (
+                      <button
+                        key={opt.mode}
+                        type="button"
+                        role="radio"
+                        aria-checked={isSelected}
+                        className={`export-mode-card ${isSelected ? 'is-selected' : ''}`}
+                        onClick={() => onChangeExportMode(opt.mode)}
+                      >
+                        <div className="export-mode-card-head">
+                          <span className="export-mode-card-title">
+                            <Icon size={13} strokeWidth={1.9} className="export-mode-card-icon" aria-hidden="true" />
+                            <span>{opt.title}</span>
+                          </span>
+                          {isSelected && (
+                            <Check size={13} strokeWidth={2.3} className="export-mode-card-check" aria-hidden="true" />
+                          )}
+                        </div>
+                        <p className="export-mode-card-desc">{opt.desc}</p>
+                        <div className="export-mode-card-foot">
+                          <span className="export-mode-badge">{opt.badge}</span>
+                          {opt.showNoIntroNote && (
+                            <span className="export-mode-note">
+                              <Info size={11} strokeWidth={2} aria-hidden="true" />
+                              <span>{t.transportExportNoIntroHint}</span>
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+
+              <div className="export-popover-divider" aria-hidden="true" />
+
+              <div className="export-popover-section">
+                <div className="export-popover-heading">{t.transportExportSectionQuality}</div>
+                <div className="export-quality-toggle" role="group" aria-label={t.transportWavFormatAria}>
+                  {wavFormatOptions.map((opt) => (
+                    <button
+                      key={opt.format}
+                      type="button"
+                      className={`export-quality-btn ${exportFormat === opt.format ? 'is-active' : ''}`}
+                      aria-pressed={exportFormat === opt.format}
+                      onClick={() => onChangeExportFormat(opt.format)}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <p className="export-quality-hint">{activeFormatHint}</p>
+              </div>
+            </div>
+          )}
+        </div>
 
         <button
           type="button"
           className="btn btn--primary transport-export-btn"
-          onClick={onExport}
+          onClick={() => {
+            setExportMenuOpen(false)
+            onExport()
+          }}
           disabled={disabled || exporting}
           title={t.transportExportTitle}
         >

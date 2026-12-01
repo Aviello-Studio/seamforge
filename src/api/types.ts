@@ -12,6 +12,15 @@ export interface AnalysisConfig {
 
 export type WavFormat = 'pcm16' | 'pcm24' | 'float32'
 
+export type ExportMode = 'loopOnly' | 'taggedWav' | 'splitIntroLoop'
+
+export interface ExportResult {
+  files: string[]
+  loopStartSample: number
+  loopLengthSamples: number
+  sampleRate: number
+}
+
 export interface AudioSummary {
   fileName: string
   filePath: string

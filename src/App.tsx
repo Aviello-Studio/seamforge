@@ -6,7 +6,7 @@ import {
   cancelAnalysis,
   cancelTrim,
   clearAudio,
-  exportWav,
+  exportLoop,
   getPlaybackState,
   isSupportedAudioPath,
   isTauriRuntime,
@@ -29,6 +29,7 @@ import type {
   AnalysisRegime,
   AudioSummary,
   CrossfadeCurve,
+  ExportMode,
   LoopCandidate,
   PlaybackMode,
   SeamPreviewData,
@@ -109,6 +110,7 @@ function App() {
     }
   })
   const [muted, setMuted] = useState(false)
+  const [exportMode, setExportMode] = useState<ExportMode>('loopOnly')
   const [exportFormat, setExportFormat] = useState<WavFormat>('pcm24')
   const [exporting, setExporting] = useState(false)
   const [statusText, setStatusText] = useState('')
@@ -688,14 +690,30 @@ function App() {
       }
       setExporting(true)
       setStatusText(t.statusExportWriting)
-      const saved = await exportWav(outputPath, exportFormat)
-      flashStatus(interpolate(t.statusExportSaved, { fileName: fileNameFromPath(saved) }), 4500)
+      const result = await exportLoop(outputPath, exportFormat, exportMode)
+      if (result.files.length > 1) {
+        const names = result.files.map(fileNameFromPath).join(' + ')
+        flashStatus(interpolate(t.statusExportSavedSplit, { files: names }), 5500)
+      } else if (exportMode === 'taggedWav') {
+        const savedName = fileNameFromPath(result.files[0] ?? outputPath)
+        flashStatus(
+          interpolate(t.statusExportSavedTagged, {
+            fileName: savedName,
+            loopStart: result.loopStartSample,
+            loopLength: result.loopLengthSamples,
+          }),
+          5500,
+        )
+      } else {
+        const savedName = fileNameFromPath(result.files[0] ?? outputPath)
+        flashStatus(interpolate(t.statusExportSaved, { fileName: savedName }), 4500)
+      }
     } catch (error) {
       setStatusText(`${t.errorExportPrefix}: ${String(error)}`)
     } finally {
       setExporting(false)
     }
-  }, [audio, exportFormat, exporting, flashStatus, t])
+  }, [audio, exportFormat, exportMode, exporting, flashStatus, t])
 
   // Global studio keyboard shortcuts when no modal is open
   useEffect(() => {
@@ -850,6 +868,7 @@ function App() {
             loopDuration={loopDuration}
             volume={volume}
             muted={muted}
+            exportMode={exportMode}
             exportFormat={exportFormat}
             exporting={exporting}
             disabled={analyzing}
@@ -859,6 +878,7 @@ function App() {
             onSeek={(t) => void handleSeek(t)}
             onChangeVolume={handleChangeVolume}
             onToggleMute={handleToggleMute}
+            onChangeExportMode={setExportMode}
             onChangeExportFormat={setExportFormat}
             onExport={() => void handleExport()}
           />

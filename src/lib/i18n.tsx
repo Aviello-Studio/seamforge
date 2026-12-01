@@ -135,10 +135,32 @@ export interface TranslationMap {
   transportMuteTitle: string
   transportUnmuteAria: string
   transportUnmuteTitle: string
+  transportExportModeAria: string
+  transportExportModeTitle: string
+  transportExportOptionsAria: string
+  transportExportSectionMode: string
+  transportExportSectionQuality: string
+  transportExportModeLoopOnly: string
+  transportExportModeLoopOnlyDesc: string
+  transportExportModeTaggedWav: string
+  transportExportModeTaggedWavShort: string
+  transportExportModeTaggedWavDesc: string
+  transportExportModeSplit: string
+  transportExportModeSplitShort: string
+  transportExportModeSplitDesc: string
+  transportExportNoIntroHint: string
+  transportExportIntroTag: string
+  transportExportLoopTag: string
   transportWavFormatAria: string
   transportWav16: string
+  transportWav16Short: string
+  transportWav16Hint: string
   transportWav24: string
+  transportWav24Short: string
+  transportWav24Hint: string
   transportWav32: string
+  transportWav32Short: string
+  transportWav32Hint: string
   transportExport: string
   transportExporting: string
   transportExportTitle: string
@@ -192,6 +214,8 @@ export interface TranslationMap {
   statusExportCancelled: string
   statusExportWriting: string
   statusExportSaved: string
+  statusExportSavedTagged: string
+  statusExportSavedSplit: string
 
   errorUnsupportedFormat: string
   errorDecodeFailed: string
@@ -330,10 +354,32 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     transportMuteTitle: 'Mute (M)',
     transportUnmuteAria: 'Unmute',
     transportUnmuteTitle: 'Unmute (M)',
+    transportExportModeAria: 'Export settings',
+    transportExportModeTitle: 'Configure what to export and WAV quality',
+    transportExportOptionsAria: 'Export options',
+    transportExportSectionMode: 'What to export',
+    transportExportSectionQuality: 'WAV quality',
+    transportExportModeLoopOnly: 'Loop only',
+    transportExportModeLoopOnlyDesc: 'One seamless WAV file — ready to loop in any player or video editor.',
+    transportExportModeTaggedWav: 'Intro + Loop (1 tagged file)',
+    transportExportModeTaggedWavShort: '1 file + tags',
+    transportExportModeTaggedWavDesc: 'One WAV from track start with loop markers (smpl / LOOPSTART) for Unity, Godot, FMOD, and RPG Maker.',
+    transportExportModeSplit: 'Intro + Loop (2 separate files)',
+    transportExportModeSplitShort: '2 files',
+    transportExportModeSplitDesc: 'Saves -intro.wav and -loop.wav separately — easy to queue in games or timelines.',
+    transportExportNoIntroHint: 'Loop starts at 0:00 — no intro before loop',
+    transportExportIntroTag: 'Intro',
+    transportExportLoopTag: 'Loop',
     transportWavFormatAria: 'WAV format',
     transportWav16: 'WAV 16-bit',
+    transportWav16Short: '16-bit',
+    transportWav16Hint: 'Compact CD-quality WAV · keeps original sample rate',
     transportWav24: 'WAV 24-bit',
+    transportWav24Short: '24-bit',
+    transportWav24Hint: 'Recommended for games and video editing · keeps original sample rate',
     transportWav32: 'WAV 32-bit float',
+    transportWav32Short: '32-bit float',
+    transportWav32Hint: 'Maximum headroom for further DAW mixing · keeps original sample rate',
     transportExport: 'Export WAV',
     transportExporting: 'Exporting…',
     transportExportTitle: 'Export seamless WAV loop (Ctrl+S)',
@@ -382,6 +428,8 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     statusExportCancelled: 'Export cancelled',
     statusExportWriting: 'Writing WAV at native sample rate…',
     statusExportSaved: 'Saved: {fileName}',
+    statusExportSavedTagged: 'Saved: {fileName} · LOOPSTART={loopStart} · LOOPLENGTH={loopLength}',
+    statusExportSavedSplit: 'Saved: {files}',
 
     errorUnsupportedFormat: 'Unsupported format. Supported: WAV, FLAC, MP3, OGG, M4A, AAC and video MP4, MOV, MKV, WebM, AVI, WMV.',
     errorDecodeFailed: 'Failed to decode file',
@@ -518,10 +566,32 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     transportMuteTitle: 'Выключить звук (M)',
     transportUnmuteAria: 'Включить звук',
     transportUnmuteTitle: 'Включить звук (M)',
+    transportExportModeAria: 'Настройки экспорта',
+    transportExportModeTitle: 'Выбрать режим сохранения и качество WAV',
+    transportExportOptionsAria: 'Параметры экспорта',
+    transportExportSectionMode: 'Что сохранить',
+    transportExportSectionQuality: 'Качество WAV',
+    transportExportModeLoopOnly: 'Только петля',
+    transportExportModeLoopOnlyDesc: 'Один бесшовный WAV — готов к зацикливанию в видеомонтаже, плеере или музыке.',
+    transportExportModeTaggedWav: 'Вступление + петля (1 файл с метками)',
+    transportExportModeTaggedWavShort: '1 файл + метки',
+    transportExportModeTaggedWavDesc: 'Один WAV от начала трека с метками повтора (smpl / LOOPSTART) для Unity, Godot, FMOD и RPG Maker.',
+    transportExportModeSplit: 'Вступление + петля (2 файла)',
+    transportExportModeSplitShort: '2 файла',
+    transportExportModeSplitDesc: 'Сохранит два отдельных файла: -intro.wav и -loop.wav — удобно запускать по очереди в игре или видео.',
+    transportExportNoIntroHint: 'Петля начинается с 0:00 — вступления перед ней нет',
+    transportExportIntroTag: 'Интро',
+    transportExportLoopTag: 'Петля',
     transportWavFormatAria: 'Формат WAV',
     transportWav16: 'WAV 16-bit',
+    transportWav16Short: '16-bit',
+    transportWav16Hint: 'Компактный CD-стандарт · исходная частота сохраняется',
     transportWav24: 'WAV 24-bit',
+    transportWav24Short: '24-bit',
+    transportWav24Hint: 'Оптимально для игр, монтажа и студий · исходная частота сохраняется',
     transportWav32: 'WAV 32-bit float',
+    transportWav32Short: '32-bit float',
+    transportWav32Hint: 'Максимальный запас для дальнейшей обработки в DAW · исходная частота',
     transportExport: 'Экспорт WAV',
     transportExporting: 'Экспорт…',
     transportExportTitle: 'Экспортировать бесшовную петлю WAV (Ctrl+S)',
@@ -570,6 +640,8 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     statusExportCancelled: 'Экспорт отменён',
     statusExportWriting: 'Запись WAV в оригинальной частоте…',
     statusExportSaved: 'Сохранено: {fileName}',
+    statusExportSavedTagged: 'Сохранено: {fileName} · LOOPSTART={loopStart} · LOOPLENGTH={loopLength}',
+    statusExportSavedSplit: 'Сохранено: {files}',
 
     errorUnsupportedFormat: 'Неподдерживаемый формат. Поддерживаются WAV, FLAC, MP3, OGG, M4A, AAC и видео MP4, MOV, MKV, WebM, AVI, WMV.',
     errorDecodeFailed: 'Не удалось декодировать файл',
@@ -706,10 +778,32 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     transportMuteTitle: '静音 (M)',
     transportUnmuteAria: '取消静音',
     transportUnmuteTitle: '取消静音 (M)',
+    transportExportModeAria: '导出设置',
+    transportExportModeTitle: '选择导出方式与 WAV 品质',
+    transportExportOptionsAria: '导出选项',
+    transportExportSectionMode: '导出内容',
+    transportExportSectionQuality: 'WAV 品质',
+    transportExportModeLoopOnly: '仅循环',
+    transportExportModeLoopOnlyDesc: '单个无缝 WAV 文件，可直接用于视频剪辑或播放器循环。',
+    transportExportModeTaggedWav: '前奏 + 循环（单文件含标签）',
+    transportExportModeTaggedWavShort: '单文件 + 标签',
+    transportExportModeTaggedWavDesc: '保留开头并写入循环标记（smpl / LOOPSTART），适用于 Unity、Godot、FMOD 与 RPG Maker。',
+    transportExportModeSplit: '前奏 + 循环（2 个文件）',
+    transportExportModeSplitShort: '2 个文件',
+    transportExportModeSplitDesc: '分别导出 -intro.wav 与 -loop.wav，方便在游戏或时间轴中顺序播放。',
+    transportExportNoIntroHint: '循环从 0:00 开始，前面没有前奏',
+    transportExportIntroTag: '前奏',
+    transportExportLoopTag: '循环',
     transportWavFormatAria: 'WAV 格式',
     transportWav16: 'WAV 16-bit',
+    transportWav16Short: '16-bit',
+    transportWav16Hint: '标准 CD 音质，体积更小 · 保留原始采样率',
     transportWav24: 'WAV 24-bit',
+    transportWav24Short: '24-bit',
+    transportWav24Hint: '推荐用于游戏与视频制作 · 保留原始采样率',
     transportWav32: 'WAV 32-bit float',
+    transportWav32Short: '32-bit float',
+    transportWav32Hint: '最高动态余量，适合 DAW 二次混音 · 保留原始采样率',
     transportExport: '导出 WAV',
     transportExporting: '导出中…',
     transportExportTitle: '导出无缝 WAV 循环 (Ctrl+S)',
@@ -758,6 +852,8 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     statusExportCancelled: '导出已取消',
     statusExportWriting: '正在按原始采样率写入 WAV…',
     statusExportSaved: '已保存：{fileName}',
+    statusExportSavedTagged: '已保存：{fileName} · LOOPSTART={loopStart} · LOOPLENGTH={loopLength}',
+    statusExportSavedSplit: '已保存：{files}',
 
     errorUnsupportedFormat: '不支持的格式。支持 WAV、FLAC、MP3、OGG、M4A、AAC 以及 MP4、MOV、MKV、WebM、AVI、WMV 视频。',
     errorDecodeFailed: '文件解码失败',
@@ -894,10 +990,32 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     transportMuteTitle: 'ミュート (M)',
     transportUnmuteAria: 'ミュート解除',
     transportUnmuteTitle: 'ミュート解除 (M)',
+    transportExportModeAria: '書き出し設定',
+    transportExportModeTitle: '書き出し形式と WAV 品質を設定',
+    transportExportOptionsAria: '書き出しオプション',
+    transportExportSectionMode: '書き出し内容',
+    transportExportSectionQuality: 'WAV 品質',
+    transportExportModeLoopOnly: 'ループのみ',
+    transportExportModeLoopOnlyDesc: 'シームレスな WAV を 1 ファイルで保存。動画編集や再生ループに最適です。',
+    transportExportModeTaggedWav: 'イントロ + ループ（タグ付き 1 ファイル）',
+    transportExportModeTaggedWavShort: '1 ファイル + タグ',
+    transportExportModeTaggedWavDesc: '曲頭からの 1 ファイルにループ位置（smpl / LOOPSTART）を埋め込み。Unity・Godot・FMOD・RPG Maker 対応。',
+    transportExportModeSplit: 'イントロ + ループ（2 ファイル分割）',
+    transportExportModeSplitShort: '2 ファイル',
+    transportExportModeSplitDesc: '-intro.wav と -loop.wav を別々に保存。ゲームや編集ソフトで順番に再生できます。',
+    transportExportNoIntroHint: 'ループ開始が 0:00 のためイントロはありません',
+    transportExportIntroTag: 'イントロ',
+    transportExportLoopTag: 'ループ',
     transportWavFormatAria: 'WAV 形式',
     transportWav16: 'WAV 16-bit',
+    transportWav16Short: '16-bit',
+    transportWav16Hint: '軽量な CD 品質 · 元のサンプルレートを維持',
     transportWav24: 'WAV 24-bit',
+    transportWav24Short: '24-bit',
+    transportWav24Hint: 'ゲーム制作・映像編集に最適 · 元のサンプルレートを維持',
     transportWav32: 'WAV 32-bit float',
+    transportWav32Short: '32-bit float',
+    transportWav32Hint: 'DAW での後処理に最適な最高精度 · 元のサンプルレートを維持',
     transportExport: 'WAV 書き出し',
     transportExporting: '書き出し中…',
     transportExportTitle: 'シームレス WAV ループを書き出す (Ctrl+S)',
@@ -946,6 +1064,8 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     statusExportCancelled: '書き出しをキャンセルしました',
     statusExportWriting: '元のサンプルレートで WAV を書き出し中…',
     statusExportSaved: '保存しました: {fileName}',
+    statusExportSavedTagged: '保存しました: {fileName} · LOOPSTART={loopStart} · LOOPLENGTH={loopLength}',
+    statusExportSavedSplit: '保存しました: {files}',
 
     errorUnsupportedFormat: '非対応の形式です。WAV、FLAC、MP3、OGG、M4A、AAC および動画 MP4、MOV、MKV、WebM、AVI、WMV に対応しています。',
     errorDecodeFailed: 'ファイルをデコードできませんでした',
@@ -1082,10 +1202,32 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     transportMuteTitle: 'Silenciar (M)',
     transportUnmuteAria: 'Activar sonido',
     transportUnmuteTitle: 'Activar sonido (M)',
+    transportExportModeAria: 'Ajustes de exportación',
+    transportExportModeTitle: 'Configura qué exportar y la calidad WAV',
+    transportExportOptionsAria: 'Opciones de exportación',
+    transportExportSectionMode: 'Qué exportar',
+    transportExportSectionQuality: 'Calidad WAV',
+    transportExportModeLoopOnly: 'Solo bucle',
+    transportExportModeLoopOnlyDesc: 'Un solo WAV sin cortes, listo para repetir en reproductores o editores de vídeo.',
+    transportExportModeTaggedWav: 'Intro + bucle (1 archivo con marcas)',
+    transportExportModeTaggedWavShort: '1 archivo + marcas',
+    transportExportModeTaggedWavDesc: 'Un WAV desde el inicio con etiquetas de bucle (smpl / LOOPSTART) para Unity, Godot, FMOD y RPG Maker.',
+    transportExportModeSplit: 'Intro + bucle (2 archivos)',
+    transportExportModeSplitShort: '2 archivos',
+    transportExportModeSplitDesc: 'Guarda -intro.wav y -loop.wav por separado para reproducirlos en secuencia en juegos o vídeo.',
+    transportExportNoIntroHint: 'El bucle empieza en 0:00 — no hay intro previa',
+    transportExportIntroTag: 'Intro',
+    transportExportLoopTag: 'Bucle',
     transportWavFormatAria: 'Formato WAV',
     transportWav16: 'WAV 16-bit',
+    transportWav16Short: '16-bit',
+    transportWav16Hint: 'Calidad CD compacta · conserva la frecuencia original',
     transportWav24: 'WAV 24-bit',
+    transportWav24Short: '24-bit',
+    transportWav24Hint: 'Recomendado para juegos y edición · conserva la frecuencia original',
     transportWav32: 'WAV 32-bit float',
+    transportWav32Short: '32-bit float',
+    transportWav32Hint: 'Máximo margen para edición en DAW · conserva la frecuencia original',
     transportExport: 'Exportar WAV',
     transportExporting: 'Exportando…',
     transportExportTitle: 'Exportar bucle WAV sin cortes (Ctrl+S)',
@@ -1134,6 +1276,8 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     statusExportCancelled: 'Exportación cancelada',
     statusExportWriting: 'Escribiendo WAV a frecuencia original…',
     statusExportSaved: 'Guardado: {fileName}',
+    statusExportSavedTagged: 'Guardado: {fileName} · LOOPSTART={loopStart} · LOOPLENGTH={loopLength}',
+    statusExportSavedSplit: 'Guardado: {files}',
 
     errorUnsupportedFormat: 'Formato no compatible. Se admiten WAV, FLAC, MP3, OGG, M4A, AAC y vídeo MP4, MOV, MKV, WebM, AVI, WMV.',
     errorDecodeFailed: 'No se pudo decodificar el archivo',
@@ -1270,10 +1414,32 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     transportMuteTitle: 'Stummschalten (M)',
     transportUnmuteAria: 'Ton einschalten',
     transportUnmuteTitle: 'Ton einschalten (M)',
+    transportExportModeAria: 'Exporteinstellungen',
+    transportExportModeTitle: 'Exportmodus und WAV-Qualität konfigurieren',
+    transportExportOptionsAria: 'Exportoptionen',
+    transportExportSectionMode: 'Was exportieren',
+    transportExportSectionQuality: 'WAV-Qualität',
+    transportExportModeLoopOnly: 'Nur Loop',
+    transportExportModeLoopOnlyDesc: 'Eine nahtlose WAV-Datei — direkt bereit für Player oder Videoschnitt.',
+    transportExportModeTaggedWav: 'Intro + Loop (1 Datei mit Marken)',
+    transportExportModeTaggedWavShort: '1 Datei + Marken',
+    transportExportModeTaggedWavDesc: 'Eine WAV ab Track-Start mit Loop-Marken (smpl / LOOPSTART) für Unity, Godot, FMOD und RPG Maker.',
+    transportExportModeSplit: 'Intro + Loop (2 Dateien)',
+    transportExportModeSplitShort: '2 Dateien',
+    transportExportModeSplitDesc: 'Speichert -intro.wav und -loop.wav getrennt — ideal für Spiele oder Timelines.',
+    transportExportNoIntroHint: 'Loop startet bei 0:00 — kein Intro davor',
+    transportExportIntroTag: 'Intro',
+    transportExportLoopTag: 'Loop',
     transportWavFormatAria: 'WAV-Format',
     transportWav16: 'WAV 16-bit',
+    transportWav16Short: '16-bit',
+    transportWav16Hint: 'Kompakte CD-Qualität · Original-Abtastrate bleibt erhalten',
     transportWav24: 'WAV 24-bit',
+    transportWav24Short: '24-bit',
+    transportWav24Hint: 'Empfohlen für Spiele und Videoschnitt · Original-Abtastrate bleibt erhalten',
     transportWav32: 'WAV 32-bit float',
+    transportWav32Short: '32-bit float',
+    transportWav32Hint: 'Maximaler Headroom für DAW-Nachbearbeitung · Original-Abtastrate',
     transportExport: 'WAV exportieren',
     transportExporting: 'Exportiere…',
     transportExportTitle: 'Nahtlosen WAV-Loop exportieren (Ctrl+S)',
@@ -1322,6 +1488,8 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     statusExportCancelled: 'Export abgebrochen',
     statusExportWriting: 'Schreibe WAV in Original-Abtastrate…',
     statusExportSaved: 'Gespeichert: {fileName}',
+    statusExportSavedTagged: 'Gespeichert: {fileName} · LOOPSTART={loopStart} · LOOPLENGTH={loopLength}',
+    statusExportSavedSplit: 'Gespeichert: {files}',
 
     errorUnsupportedFormat: 'Nicht unterstütztes Format. Unterstützt werden WAV, FLAC, MP3, OGG, M4A, AAC sowie MP4, MOV, MKV, WebM, AVI, WMV.',
     errorDecodeFailed: 'Datei konnte nicht dekodiert werden',

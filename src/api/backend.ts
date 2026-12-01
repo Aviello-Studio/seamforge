@@ -9,6 +9,8 @@ import type {
   AnalysisResult,
   AudioSummary,
   CrossfadeCurve,
+  ExportMode,
+  ExportResult,
   PlaybackState,
   SeamPreviewData,
   WavFormat,
@@ -152,6 +154,14 @@ export async function setPlaybackVolume(volume: number): Promise<number> {
 
 export async function exportWav(outputPath: string, format: WavFormat): Promise<string> {
   return invoke<string>('export_wav', { outputPath, format })
+}
+
+export async function exportLoop(
+  outputPath: string,
+  format: WavFormat,
+  mode: ExportMode,
+): Promise<ExportResult> {
+  return invoke<ExportResult>('export_loop', { outputPath, format, mode })
 }
 
 export async function onAnalysisProgress(

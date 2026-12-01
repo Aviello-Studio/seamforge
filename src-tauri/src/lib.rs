@@ -1,6 +1,7 @@
 pub mod audio_io;
 pub mod dsp;
 pub mod error;
+pub mod platform_decode;
 pub mod playback;
 
 use std::path::Path;
@@ -11,8 +12,8 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 
 use crate::audio_io::{
-    AudioData, AudioSummary, DEFAULT_WAVEFORM_BUCKETS, WavFormat, decode_audio_file,
-    export_wav as write_wav_file, trim_audio,
+    AudioData, AudioSummary, DEFAULT_WAVEFORM_BUCKETS, ExportMode, ExportResult, WavFormat,
+    decode_audio_file, export_loop_audio, export_wav as write_wav_file, trim_audio,
 };
 use crate::dsp::{
     AnalysisConfig, AnalysisResult, CrossfadeCurve, RenderedLoop, SeamPreviewData,
@@ -388,6 +389,34 @@ fn export_wav(
     Ok(output_path)
 }
 
+#[tauri::command]
+fn export_loop(
+    output_path: String,
+    format: WavFormat,
+    mode: ExportMode,
+    state: State<'_, AppState>,
+) -> Result<ExportResult, AppError> {
+    let maybe_loop = state
+        .rendered_loop
+        .lock()
+        .map_err(|_| AppError::Internal("Lock error".to_string()))?
+        .clone();
+
+    let maybe_active = state
+        .active_audio
+        .lock()
+        .map_err(|_| AppError::Internal("Lock error".to_string()))?
+        .clone();
+
+    export_loop_audio(
+        Path::new(&output_path),
+        maybe_active.as_deref(),
+        maybe_loop.as_deref(),
+        format,
+        mode,
+    )
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -410,6 +439,7 @@ pub fn run() {
             get_playback_state,
             set_playback_volume,
             export_wav,
+            export_loop,
         ])
         .build(tauri::generate_context!())
         .expect("error while building SeamForge application");

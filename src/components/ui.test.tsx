@@ -1,10 +1,11 @@
 import { useRef } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import type { LoopCandidate } from '../api/types'
+import type { ExportMode, LoopCandidate } from '../api/types'
 import { I18nProvider } from '../lib/i18n'
 import { CandidateSidebar } from './CandidateSidebar'
 import { SeamInspector } from './SeamInspector'
+import { TransportBar } from './TransportBar'
 import { WaveformCanvas } from './WaveformCanvas'
 
 const SAMPLE_CANDIDATE: LoopCandidate = {
@@ -212,5 +213,86 @@ describe('WaveformCanvas SSR smoke', () => {
     const meteredHtml = renderToStaticMarkup(<WaveformHarness regime="metered" />)
     expect(meteredHtml).toContain('Show or hide beat grid')
     expect(meteredHtml).toContain('aria-pressed="true"')
+  })
+})
+
+describe('TransportBar SSR smoke', () => {
+  function TransportHarness({
+    exportMode,
+    exporting = false,
+    defaultExportMenuOpen = false,
+    start = 1.0,
+  }: {
+    exportMode: ExportMode
+    exporting?: boolean
+    defaultExportMenuOpen?: boolean
+    start?: number
+  }) {
+    const playheadRef = useRef(2.0)
+    const loopOffsetRef = useRef(0.5)
+    return (
+      <I18nProvider initialLocale="en">
+        <TransportBar
+          isPlaying={false}
+          audioAvailable={true}
+          playheadRef={playheadRef}
+          loopOffsetRef={loopOffsetRef}
+          start={start}
+          end={9.0}
+          loopDuration={8.0}
+          volume={0.85}
+          muted={false}
+          exportMode={exportMode}
+          exportFormat="pcm24"
+          exporting={exporting}
+          disabled={false}
+          statusText=""
+          defaultExportMenuOpen={defaultExportMenuOpen}
+          onTogglePlay={vi.fn()}
+          onAuditionSeam={vi.fn()}
+          onSeek={vi.fn()}
+          onChangeVolume={vi.fn()}
+          onToggleMute={vi.fn()}
+          onChangeExportMode={vi.fn()}
+          onChangeExportFormat={vi.fn()}
+          onExport={vi.fn()}
+        />
+      </I18nProvider>
+    )
+  }
+
+  it('renders compact export settings trigger and popover with plain-language hints and WAV quality options', () => {
+    const closedHtml = renderToStaticMarkup(<TransportHarness exportMode="taggedWav" />)
+    expect(closedHtml).toContain('aria-label="Export settings"')
+    expect(closedHtml).toContain('1 file + tags')
+    expect(closedHtml).toContain('24-bit')
+    expect(closedHtml).not.toContain('id="export-options-popover"')
+
+    const openHtml = renderToStaticMarkup(
+      <TransportHarness exportMode="taggedWav" defaultExportMenuOpen={true} />,
+    )
+    expect(openHtml).toContain('id="export-options-popover"')
+    expect(openHtml).toContain('What to export')
+    expect(openHtml).toContain('Loop only')
+    expect(openHtml).toContain('Intro + Loop (1 tagged file)')
+    expect(openHtml).toContain('Intro + Loop (2 separate files)')
+    expect(openHtml).toContain('smpl / LOOPSTART')
+    expect(openHtml).toContain('Intro 0:01.00 → Loop 0:08.00')
+    expect(openHtml).toContain('WAV quality')
+    expect(openHtml).toContain('16-bit')
+    expect(openHtml).toContain('32-bit float')
+  })
+
+  it('shows no-intro note when loop starts at 0:00 and disables controls while exporting', () => {
+    const noIntroHtml = renderToStaticMarkup(
+      <TransportHarness exportMode="splitIntroLoop" start={0} defaultExportMenuOpen={true} />,
+    )
+    expect(noIntroHtml).toContain('Loop starts at 0:00 — no intro before loop')
+
+    const exportingHtml = renderToStaticMarkup(
+      <TransportHarness exportMode="splitIntroLoop" exporting={true} />,
+    )
+    expect(exportingHtml).toMatch(/<button[^>]*disabled=""[^>]*aria-label="Export settings"/)
+    expect(exportingHtml).toContain('Exporting…')
   })
 })
