@@ -23,6 +23,18 @@ export interface TitleBarProps {
   disabled?: boolean
 }
 
+export function isMacPlatform(): boolean {
+  if (typeof navigator === 'undefined') return false
+  const nav = navigator as Navigator & { userAgentData?: { platform?: string } }
+  const platform = nav.userAgentData?.platform || navigator.platform || navigator.userAgent || ''
+  return /mac|darwin/i.test(platform)
+}
+
+export function formatShortcutTooltip(label: string, isMac: boolean): string {
+  if (!isMac) return label
+  return label.replace(/\bCtrl\+/g, 'Cmd+')
+}
+
 export function TitleBar({
   audio,
   onOpenFile,
@@ -30,6 +42,7 @@ export function TitleBar({
   disabled = false,
 }: TitleBarProps) {
   const { locale, setLocale, t } = useI18n()
+  const isMac = isMacPlatform()
   const [isMaximized, setIsMaximized] = useState(false)
 
   useEffect(() => {
@@ -124,7 +137,7 @@ export function TitleBar({
             className="btn btn--ghost titlebar-clear-btn"
             onClick={onClearFile}
             disabled={disabled}
-            title={t.titlebarClearTitle}
+            title={formatShortcutTooltip(t.titlebarClearTitle, isMac)}
           >
             <Trash2 size={14} strokeWidth={1.85} aria-hidden="true" />
             <span>{t.titlebarClear}</span>
@@ -136,7 +149,7 @@ export function TitleBar({
           className="btn btn--ghost titlebar-open-btn"
           onClick={onOpenFile}
           disabled={disabled}
-          title={t.titlebarOpenTitle}
+          title={formatShortcutTooltip(t.titlebarOpenTitle, isMac)}
         >
           <FolderOpen size={14} strokeWidth={1.85} aria-hidden="true" />
           <span>{t.titlebarOpen}</span>
@@ -146,7 +159,7 @@ export function TitleBar({
           <button
             type="button"
             className="win-btn"
-            onClick={() => void minimizeWindow()}
+            onClick={() => void minimizeWindow().catch(() => undefined)}
             aria-label={t.titlebarMinimize}
             title={t.titlebarMinimize}
           >
@@ -168,7 +181,7 @@ export function TitleBar({
           <button
             type="button"
             className="win-btn win-btn--close"
-            onClick={() => void closeWindow()}
+            onClick={() => void closeWindow().catch(() => undefined)}
             aria-label={t.titlebarClose}
             title={t.titlebarClose}
           >

@@ -3,7 +3,10 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{FromSample, OutputCallbackInfo, SampleFormat, SizedSample, Stream, StreamConfig};
+use cpal::{
+    FromSample, I24, OutputCallbackInfo, SampleFormat, SizedSample, Stream, StreamConfig,
+    SupportedStreamConfig, U24,
+};
 use serde::Serialize;
 
 use crate::audio_io::AudioData;
@@ -164,7 +167,7 @@ impl PlaybackController {
             })
             .ok();
 
-        let _ = ready_rx.recv();
+        let _ = ready_rx.recv_timeout(std::time::Duration::from_secs(4));
 
         Self {
             tx,
@@ -318,8 +321,8 @@ impl PlaybackController {
         if let Ok(mut guard) = self.thread_handle.lock()
             && let Some(handle) = guard.take()
         {
-            // Give the audio controller thread a brief window to pause and drop the WASAPI
-            // stream cleanly without ever hanging app exit if the audio driver stalls.
+            // Give the audio controller thread a brief window to pause and drop the audio
+            // output stream cleanly without hanging app exit if the audio driver stalls.
             let deadline = std::time::Instant::now() + std::time::Duration::from_millis(350);
             while !handle.is_finished() && std::time::Instant::now() < deadline {
                 thread::sleep(std::time::Duration::from_millis(10));
@@ -386,11 +389,10 @@ fn audio_controller_loop(
     atomics: Arc<PlaybackAtomics>,
     ready_tx: mpsc::Sender<()>,
 ) {
-    let (cb_tx, cb_rx) = mpsc::channel::<CallbackCommand>();
-    let stream = match create_output_stream(cb_rx, Arc::clone(&atomics)) {
-        Ok(s) => {
+    let stream_and_tx = match create_output_stream(Arc::clone(&atomics)) {
+        Ok(pair) => {
             atomics.audio_available.store(true, Ordering::Relaxed);
-            Some(s)
+            Some(pair)
         }
         Err(_) => {
             atomics.audio_available.store(false, Ordering::Relaxed);
@@ -403,7 +405,7 @@ fn audio_controller_loop(
     while let Ok(cmd) = rx.recv() {
         match cmd {
             ControllerCommand::Forward(cb_cmd) => {
-                if stream.is_some() {
+                if let Some((_, ref cb_tx)) = stream_and_tx {
                     let _ = cb_tx.send(cb_cmd);
                 }
             }
@@ -411,32 +413,144 @@ fn audio_controller_loop(
         }
     }
 
-    if let Some(s) = stream {
-        let _ = s.pause();
-        drop(s);
+    if let Some((stream, cb_tx)) = stream_and_tx {
+        drop(cb_tx);
+        let _ = stream.pause();
+        drop(stream);
     }
 }
 
 fn create_output_stream(
-    cb_rx: mpsc::Receiver<CallbackCommand>,
     atomics: Arc<PlaybackAtomics>,
-) -> Result<Stream, AppError> {
-    let host = cpal::default_host();
-    let device = host
-        .default_output_device()
-        .ok_or_else(|| AppError::AudioDevice("Аудиоустройство вывода не найдено".to_string()))?;
-    let supported = device
-        .default_output_config()
-        .map_err(|err| AppError::AudioDevice(err.to_string()))?;
+) -> Result<(Stream, mpsc::Sender<CallbackCommand>), AppError> {
+    let default_host = cpal::default_host();
+    let default_id = default_host.id();
+    let mut hosts = vec![default_host];
+
+    for host_id in cpal::available_hosts() {
+        if host_id != default_id
+            && let Ok(host) = cpal::host_from_id(host_id)
+        {
+            hosts.push(host);
+        }
+    }
+
+    let mut last_err: Option<AppError> = None;
+
+    for host in &hosts {
+        if let Some(device) = host.default_output_device() {
+            match open_device_stream(&device, Arc::clone(&atomics)) {
+                Ok(pair) => return Ok(pair),
+                Err(err) => last_err = Some(err),
+            }
+        }
+
+        if let Ok(devices) = host.output_devices() {
+            for device in devices {
+                match open_device_stream(&device, Arc::clone(&atomics)) {
+                    Ok(pair) => return Ok(pair),
+                    Err(err) => last_err = Some(err),
+                }
+            }
+        }
+    }
+
+    Err(last_err
+        .unwrap_or_else(|| AppError::AudioDevice("Аудиоустройство вывода не найдено".to_string())))
+}
+
+fn open_device_stream(
+    device: &cpal::Device,
+    atomics: Arc<PlaybackAtomics>,
+) -> Result<(Stream, mpsc::Sender<CallbackCommand>), AppError> {
+    let mut last_err: Option<AppError> = None;
+
+    if let Ok(supported) = device.default_output_config() {
+        match open_stream_with_config(device, supported, Arc::clone(&atomics)) {
+            Ok(pair) => return Ok(pair),
+            Err(err) => last_err = Some(err),
+        }
+    }
+
+    if let Some(fallback) = select_fallback_output_config(device) {
+        match open_stream_with_config(device, fallback, atomics) {
+            Ok(pair) => return Ok(pair),
+            Err(err) => last_err = Some(err),
+        }
+    }
+
+    Err(last_err.unwrap_or_else(|| {
+        AppError::AudioDevice("Не удалось подобрать конфигурацию аудиовыхода".to_string())
+    }))
+}
+
+fn select_fallback_output_config(device: &cpal::Device) -> Option<SupportedStreamConfig> {
+    let ranges = device.supported_output_configs().ok()?;
+    let mut best: Option<(i32, SupportedStreamConfig)> = None;
+
+    for range in ranges {
+        let fmt = range.sample_format();
+        let fmt_score = match fmt {
+            SampleFormat::F32 => 50,
+            SampleFormat::I16 => 40,
+            SampleFormat::I32 => 35,
+            SampleFormat::I24 => 30,
+            SampleFormat::F64 => 25,
+            SampleFormat::U16 | SampleFormat::U24 | SampleFormat::U32 => 20,
+            SampleFormat::I8 | SampleFormat::U8 | SampleFormat::I64 | SampleFormat::U64 => 10,
+            _ => continue,
+        };
+
+        let ch = range.channels();
+        if ch == 0 {
+            continue;
+        }
+        let ch_score = match ch {
+            2 => 30,
+            1 => 20,
+            _ => 10 - (ch as i32).min(10),
+        };
+
+        let target_rate = [48_000u32, 44_100u32]
+            .into_iter()
+            .find(|&r| r >= range.min_sample_rate() && r <= range.max_sample_rate());
+        let (rate_score, chosen) = match target_rate {
+            Some(48_000) => (20, range.with_sample_rate(48_000)),
+            Some(rate) => (18, range.with_sample_rate(rate)),
+            None => (5, range.with_max_sample_rate()),
+        };
+
+        let total_score = fmt_score + ch_score + rate_score;
+        if best.as_ref().is_none_or(|(score, _)| total_score > *score) {
+            best = Some((total_score, chosen));
+        }
+    }
+
+    best.map(|(_, cfg)| cfg)
+}
+
+fn open_stream_with_config(
+    device: &cpal::Device,
+    supported: SupportedStreamConfig,
+    atomics: Arc<PlaybackAtomics>,
+) -> Result<(Stream, mpsc::Sender<CallbackCommand>), AppError> {
     let sample_format = supported.sample_format();
     let config: StreamConfig = supported.into();
+    let (cb_tx, cb_rx) = mpsc::channel::<CallbackCommand>();
 
     let stream = match sample_format {
-        SampleFormat::F32 => build_typed_stream::<f32>(&device, config, cb_rx, atomics)?,
-        SampleFormat::I16 => build_typed_stream::<i16>(&device, config, cb_rx, atomics)?,
-        SampleFormat::U16 => build_typed_stream::<u16>(&device, config, cb_rx, atomics)?,
-        SampleFormat::I32 => build_typed_stream::<i32>(&device, config, cb_rx, atomics)?,
-        SampleFormat::F64 => build_typed_stream::<f64>(&device, config, cb_rx, atomics)?,
+        SampleFormat::F32 => build_typed_stream::<f32>(device, config, cb_rx, atomics)?,
+        SampleFormat::F64 => build_typed_stream::<f64>(device, config, cb_rx, atomics)?,
+        SampleFormat::I8 => build_typed_stream::<i8>(device, config, cb_rx, atomics)?,
+        SampleFormat::U8 => build_typed_stream::<u8>(device, config, cb_rx, atomics)?,
+        SampleFormat::I16 => build_typed_stream::<i16>(device, config, cb_rx, atomics)?,
+        SampleFormat::U16 => build_typed_stream::<u16>(device, config, cb_rx, atomics)?,
+        SampleFormat::I24 => build_typed_stream::<I24>(device, config, cb_rx, atomics)?,
+        SampleFormat::U24 => build_typed_stream::<U24>(device, config, cb_rx, atomics)?,
+        SampleFormat::I32 => build_typed_stream::<i32>(device, config, cb_rx, atomics)?,
+        SampleFormat::U32 => build_typed_stream::<u32>(device, config, cb_rx, atomics)?,
+        SampleFormat::I64 => build_typed_stream::<i64>(device, config, cb_rx, atomics)?,
+        SampleFormat::U64 => build_typed_stream::<u64>(device, config, cb_rx, atomics)?,
         other => {
             return Err(AppError::AudioDevice(format!(
                 "Неподдерживаемый формат вывода: {other:?}"
@@ -447,7 +561,7 @@ fn create_output_stream(
     stream
         .play()
         .map_err(|err| AppError::AudioDevice(err.to_string()))?;
-    Ok(stream)
+    Ok((stream, cb_tx))
 }
 
 fn build_typed_stream<T>(
@@ -459,7 +573,7 @@ fn build_typed_stream<T>(
 where
     T: SizedSample + FromSample<f32>,
 {
-    let device_sr = config.sample_rate as f64;
+    let device_sr = (config.sample_rate as f64).max(1.0);
     let out_channels = (config.channels as usize).max(1);
     let mut engine = AudioEngineState::new(device_sr, out_channels, atomics);
 
@@ -787,8 +901,14 @@ impl AudioEngineState {
                         let frac = (self.src_pos - self.src_pos.floor()) as f32;
 
                         for c in 0..out_ch {
-                            let ch = &buf.channels[c % src_ch];
-                            let raw = ch[idx0] * (1.0 - frac) + ch[idx1] * frac;
+                            let raw = sample_for_output_channel(
+                                &buf.channels,
+                                idx0,
+                                idx1,
+                                frac,
+                                c,
+                                out_ch,
+                            );
                             let mut sample = raw * gain;
                             if xfade_alpha > 0.0 {
                                 sample = self.xfade_hold[c] * xfade_alpha
@@ -828,8 +948,14 @@ impl AudioEngineState {
                         let frac = (self.src_pos - self.src_pos.floor()) as f32;
 
                         for c in 0..out_ch {
-                            let ch = &audio.channels[c % src_ch];
-                            let raw = ch[idx0] * (1.0 - frac) + ch[idx1] * frac;
+                            let raw = sample_for_output_channel(
+                                &audio.channels,
+                                idx0,
+                                idx1,
+                                frac,
+                                c,
+                                out_ch,
+                            );
                             let mut sample = raw * gain;
                             if xfade_alpha > 0.0 {
                                 sample = self.xfade_hold[c] * xfade_alpha
@@ -906,6 +1032,42 @@ impl AudioEngineState {
     }
 }
 
+#[inline]
+fn sample_for_output_channel(
+    channels: &[Vec<f32>],
+    idx0: usize,
+    idx1: usize,
+    frac: f32,
+    out_ch_idx: usize,
+    out_channels: usize,
+) -> f32 {
+    let src_ch = channels.len();
+    if src_ch == 0 {
+        return 0.0;
+    }
+    let w0 = 1.0 - frac;
+    if out_channels == 1 && src_ch > 1 {
+        let mut sum = 0.0f32;
+        for ch in channels {
+            sum += ch[idx0] * w0 + ch[idx1] * frac;
+        }
+        return sum / src_ch as f32;
+    }
+    if src_ch == 1 {
+        return if out_ch_idx < 2 {
+            channels[0][idx0] * w0 + channels[0][idx1] * frac
+        } else {
+            0.0
+        };
+    }
+    if out_ch_idx < src_ch {
+        let ch = &channels[out_ch_idx];
+        ch[idx0] * w0 + ch[idx1] * frac
+    } else {
+        0.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -947,5 +1109,56 @@ mod tests {
         assert!((perceptual_gain(0.0) - 0.0).abs() < 1e-6);
         assert!((perceptual_gain(1.0) - 1.0).abs() < 1e-6);
         assert!(perceptual_gain(0.5) < 0.5 && perceptual_gain(0.5) > 0.2);
+    }
+
+    #[test]
+    fn channel_mapping_handles_mono_downmix_stereo_upmix_and_multichannel_interfaces() {
+        let stereo = vec![vec![0.8, 0.8], vec![-0.2, -0.2]];
+        // Stereo -> mono headset downmixes L and R equally
+        let mono = sample_for_output_channel(&stereo, 0, 1, 0.0, 0, 1);
+        assert!((mono - 0.3).abs() < 1e-6);
+
+        // Stereo -> 6-channel audio interface keeps L/R on 0/1 and silences 2..5
+        assert!((sample_for_output_channel(&stereo, 0, 1, 0.0, 0, 6) - 0.8).abs() < 1e-6);
+        assert!((sample_for_output_channel(&stereo, 0, 1, 0.0, 1, 6) - (-0.2)).abs() < 1e-6);
+        assert_eq!(sample_for_output_channel(&stereo, 0, 1, 0.0, 2, 6), 0.0);
+        assert_eq!(sample_for_output_channel(&stereo, 0, 1, 0.0, 5, 6), 0.0);
+
+        // Mono -> 4-channel interface mirrors to front L/R and silences rear channels
+        let mono_src = vec![vec![0.5, 0.5]];
+        assert!((sample_for_output_channel(&mono_src, 0, 1, 0.0, 0, 4) - 0.5).abs() < 1e-6);
+        assert!((sample_for_output_channel(&mono_src, 0, 1, 0.0, 1, 4) - 0.5).abs() < 1e-6);
+        assert_eq!(sample_for_output_channel(&mono_src, 0, 1, 0.0, 2, 4), 0.0);
+        assert_eq!(sample_for_output_channel(&mono_src, 0, 1, 0.0, 3, 4), 0.0);
+    }
+
+    #[test]
+    fn audio_engine_renders_loop_across_sample_rate_mismatch() {
+        let atomics = Arc::new(PlaybackAtomics::new());
+        atomics.set_volume(1.0);
+        let mut engine = AudioEngineState::new(48_000.0, 2, Arc::clone(&atomics));
+        let loop_buf = Arc::new(RenderedLoop {
+            channels: vec![vec![0.5; 4410], vec![-0.5; 4410]],
+            sample_rate: 44_100,
+            duration: 0.1,
+            source_start_sec: 0.0,
+            source_end_sec: 0.1,
+            fade_samples: 0,
+        });
+
+        engine.handle_command(CallbackCommand::PlayLoop {
+            buffer: loop_buf,
+            start_from_sec: Some(0.0),
+        });
+
+        // Render 480 stereo frames (10 ms at 48 kHz) — past the 4 ms fade-in ramp
+        let mut out = vec![0.0f32; 480 * 2];
+        engine.render(&mut out);
+
+        let last_l = out[out.len() - 2];
+        let last_r = out[out.len() - 1];
+        assert!((last_l - 0.5).abs() < 1e-3, "expected ~0.5 L, got {last_l}");
+        assert!((last_r + 0.5).abs() < 1e-3, "expected ~-0.5 R, got {last_r}");
+        assert!(atomics.snapshot().playing);
     }
 }
