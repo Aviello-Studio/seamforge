@@ -1,4 +1,5 @@
 import { AlertCircle, FolderOpen, Loader2, Upload } from 'lucide-react'
+import { isTauriRuntime } from '../api/backend'
 import appIcon from '../assets/app-icon.svg'
 import { useI18n } from '../lib/i18n'
 
@@ -15,7 +16,8 @@ export function EmptyDropzone({
   errorMessage,
   onOpenFile,
 }: EmptyDropzoneProps) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
+  const isDesktop = isTauriRuntime()
 
   return (
     <section
@@ -51,7 +53,13 @@ export function EmptyDropzone({
               : t.emptyDefaultTitle}
         </h1>
 
-        <p className="empty-formats">WAV, FLAC, MP3, OGG, M4A, AAC · MP4, MOV, MKV, WebM, AVI</p>
+        <p className="empty-formats">
+          {isDesktop
+            ? 'WAV, FLAC, MP3, OGG, M4A, AAC · MP4, MOV, MKV, WebM, AVI'
+            : locale === 'ru'
+              ? 'WAV, FLAC, MP3, OGG, M4A, AAC, Opus · Rust WebAssembly (локально в браузере)'
+              : 'WAV, FLAC, MP3, OGG, M4A, AAC, Opus · Rust WebAssembly (runs locally in browser)'}
+        </p>
 
         <button
           type="button"
@@ -85,7 +93,25 @@ export function EmptyDropzone({
           </div>
         </dl>
 
-        <p className="empty-credit">Made by Aviello Studio</p>
+        <p className={`empty-credit ${!isDesktop ? 'empty-credit--web' : ''}`}>
+          {isDesktop ? (
+            'Made by Aviello Studio'
+          ) : (
+            <>
+              {locale === 'ru'
+                ? 'Веб-версия запускает реальный Rust DSP-движок SeamForge локально в браузере — файлы никуда не загружаются. '
+                : 'This web build runs the real SeamForge Rust DSP engine locally in your browser — files never leave your device. '}
+              <a
+                className="empty-credit-link"
+                href="https://github.com/Aviello-Studio/seamforge"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {locale === 'ru' ? 'Полная desktop-версия и исходный код на GitHub' : 'Full desktop app & source on GitHub'}
+              </a>
+            </>
+          )}
+        </p>
       </div>
     </section>
   )
