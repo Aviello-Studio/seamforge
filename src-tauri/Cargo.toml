@@ -1,6 +1,6 @@
 [package]
 name = "seamforge"
-version = "2.2.0"
+version = "2.2.1"
 description = "Precision desktop studio for seamless musical audio loops"
 authors = ["Aviello Studio"]
 license = "MIT"

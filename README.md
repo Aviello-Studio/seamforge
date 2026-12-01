@@ -7,7 +7,7 @@
 **Precision desktop studio for seamless musical audio loops** · *by **Aviello Studio***
 
 [![CI](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml/badge.svg)](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v2.2.0-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
+[![Release](https://img.shields.io/badge/Release-v2.2.1-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-5da3e0.svg)](LICENSE)
 ![Platform: Windows · macOS · Linux](https://img.shields.io/badge/Platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-272b33.svg)
 ![Stack: Tauri v2 + Rust](https://img.shields.io/badge/Stack-Tauri%20v2%20%2B%20Rust-191c21.svg)
@@ -15,7 +15,7 @@
 
 **English** · [Русский](docs/README.ru.md) · [简体中文](docs/README.zh-CN.md) · [日本語](docs/README.ja.md) · [Español](docs/README.es.md) · [Deutsch](docs/README.de.md)
 
-Offline multi-threaded Rust DSP · Game-ready WAV loop tags & Intro+Loop export · Windows, macOS & Linux · 8.32 MB Windows portable EXE
+Offline multi-threaded Rust DSP · Game-ready WAV loop tags & Intro+Loop export · Windows, macOS & Linux · 8.33 MB Windows portable EXE
 
 <br/>
 
@@ -29,7 +29,7 @@ Offline multi-threaded Rust DSP · Game-ready WAV loop tags & Intro+Loop export 
 
 **SeamForge v2.2** automatically discovers musically coherent loop boundaries in audio and video files across rhythmic, vocal, orchestral, and ambient material, aligns stereo phase at the splice point, renders a real-time seam oscilloscope, and exports clean WAV files with game-engine loop markers (`smpl` + `LOOPSTART`/`LOOPLENGTH`) or split `Intro + Loop` tracks at the exact original sample rate — 100% offline across **Windows, macOS, and Linux**, with 6 built-in UI languages.
 
-Rewritten from Electron to **Tauri v2 + Rust**, v2 shrinks the portable Windows footprint from **~350 MB to 8.32 MB** (**~42× smaller**, `3.47 MB` zipped) while quadrupling STFT temporal resolution from **46.4 ms to 11.6 ms** (**4× finer**).
+Rewritten from Electron to **Tauri v2 + Rust**, v2 shrinks the portable Windows footprint from **~350 MB to 8.33 MB** (**~42× smaller**, `3.48 MB` zipped) while quadrupling STFT temporal resolution from **46.4 ms to 11.6 ms** (**4× finer**).
 
 <div align="center">
 
@@ -43,7 +43,7 @@ Rewritten from Electron to **Tauri v2 + Rust**, v2 shrinks the portable Windows 
 
 | Capability | **SeamForge v2.2** | SeamForge v1 (Legacy) | PyMusicLooper | Audacity |
 | :--- | :--- | :--- | :--- | :--- |
-| **Stack & Footprint** | Tauri v2 + Rust (`8.32 MB` Windows EXE, `3.47 MB` ZIP; macOS & Linux builds) | Electron + JS (`~350 MB` portable + optional `5.7 GB` AI cache) | Python CLI / optional TUI (requires Python + NumPy/SciPy/librosa) | C++ / wxWidgets (`~120+ MB` desktop install) |
+| **Stack & Footprint** | Tauri v2 + Rust (`8.33 MB` Windows EXE, `3.48 MB` ZIP; macOS & Linux builds) | Electron + JS (`~350 MB` portable + optional `5.7 GB` AI cache) | Python CLI / optional TUI (requires Python + NumPy/SciPy/librosa) | C++ / wxWidgets (`~120+ MB` desktop install) |
 | **DSP Analysis Engine** | Multi-threaded Rust (`rustfft` + `rayon`), `11.6 ms` hop (`hop=512`), multi-genre Auto / Rhythm / Vocal / Ambient engine | Single-threaded JS (`Meyda`), `46.4 ms` hop (`hop=2048`) | Python music loop & onset analysis (`librosa` / SciPy) | General-purpose audio editing (manual loop hunting) |
 | **Auto Musical Loop Finder** | Up to 8 ranked candidates (`Melody`, `Rhythm`, `Sound`, `Seam`) + vocal cut protection + odd meters (`2/4`–`12/8`) & rubato/beatless support | Basic loop search | Strong automated musical loop discovery | Manual selection (no beat/chroma recurrence loop ranking) |
 | **Visual Seam Oscilloscope** | Live end/start/blended waveform overlay, Match & Smoothness readouts, ±1/±10 ms nudge, up to `1200 ms` fade | None | Terminal / CLI workflow (no oscilloscope seam editor) | Waveform timeline (no live seam phase overlay) |
@@ -75,7 +75,7 @@ flowchart LR
   - Decodes audio (including Opus in WebM/MKV/OGG) and extracts audio tracks directly from video containers at their exact native sample rate — with optional system `ffmpeg` fallback for uncommon codecs.
 - **Multi-Genre & Vocal-Aware Rust Musical DSP (`rustfft` + `rayon`)**
   - 4 analysis modes (**Auto**, **Rhythm**, **Vocal**, **Ambient**) with automatic detection of metered, rubato, and beatless/ambient tracks.
-  - High-resolution STFT (`hop = 512`, `11.6 ms` at 44.1 kHz) extracting 12-bin chroma, MFCC timbre, spectral flux, and vocal activity for mid-word cut protection.
+  - High-resolution STFT (`hop = 512`, `11.6 ms` at 44.1 kHz) extracting 12-bin chroma, MFCC timbre, spectral flux, and FFT-accelerated full-resolution vocal pitch/HNR analysis for mid-word cut protection with live stage progress.
   - Multi-meter detection (`2/4`, `3/4`, `4/4`, `5/4`, `6/8`, `7/8`, `9/8`, `11/8`, `12/8`), fractional BPM estimation, and Ellis DP beat tracking.
   - Joint boundary refinement with stereo phase alignment and sub-bass continuity checks.
   - Up to 8 ranked loop candidates with clear **Melody**, **Rhythm**, **Sound**, and **Seam** scores.
@@ -110,7 +110,7 @@ flowchart LR
 
 Ready-to-run builds for **Windows**, **macOS**, and **Linux** are published on **[GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases)**:
 
-- **Windows 10/11 (x64 Portable):** download `SeamForge-portable.zip` (`3.47 MB`) or standalone `SeamForge.exe` (`8.32 MB`) — no installer, no extra DLLs.
+- **Windows 10/11 (x64 Portable):** download `SeamForge-portable.zip` (`3.48 MB`) or standalone `SeamForge.exe` (`8.33 MB`) — no installer, no extra DLLs.
 - **macOS & Linux:** download `.dmg` / `.app.tar.gz` (macOS) or `.AppImage` / `.deb` / `.tar.gz` (Linux) — see [docs/CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md) for platform notes and build instructions.
 
 ---

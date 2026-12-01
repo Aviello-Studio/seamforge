@@ -7,7 +7,7 @@
 **シームレスな音楽オーディオループを作るための高精度デスクトップスタジオ** · *by **Aviello Studio***
 
 [![CI](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml/badge.svg)](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v2.2.0-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
+[![Release](https://img.shields.io/badge/Release-v2.2.1-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-5da3e0.svg)](../LICENSE)
 ![Platform: Windows · macOS · Linux](https://img.shields.io/badge/Platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-272b33.svg)
 ![Stack: Tauri v2 + Rust](https://img.shields.io/badge/Stack-Tauri%20v2%20%2B%20Rust-191c21.svg)
@@ -15,7 +15,7 @@
 
 [English](../README.md) · [Русский](README.ru.md) · [简体中文](README.zh-CN.md) · **日本語** · [Español](README.es.md) · [Deutsch](README.de.md)
 
-オフライン Rust DSP · ゲーム向け WAV ループタグ & イントロ+ループ書き出し · Windows / macOS / Linux · 8.32 MB ポータブル EXE
+オフライン Rust DSP · ゲーム向け WAV ループタグ & イントロ+ループ書き出し · Windows / macOS / Linux · 8.33 MB ポータブル EXE
 
 <br/>
 
@@ -29,7 +29,7 @@
 
 **SeamForge v2.1** は、リズム・ボーカル・オーケストラ・アンビエント音源から音楽的に自然なループ境界を自動検出し、つなぎ目のステレオ位相を精密に整合、リアルタイムのシーム・オシロスコープで視覚化しながら、元のサンプルレートのままクリーンな WAV を書き出せるデスクトップスタジオです。完全オフライン動作、追加 DLL 不要、6 言語 UI を標準搭載しています。
 
-Electron から **Tauri v2 + Rust** へ全面刷新したことで、Windows ポータブル版の容量は **約 350 MB から 8.32 MB**（**約 42 分の 1**、ZIP 版は `3.47 MB`）へ大幅に軽量化され、STFT の時間分解能も **46.4 ms から 11.6 ms**（**4 倍の高精細化**）を実現しました。
+Electron から **Tauri v2 + Rust** へ全面刷新したことで、Windows ポータブル版の容量は **約 350 MB から 8.33 MB**（**約 42 分の 1**、ZIP 版は `3.48 MB`）へ大幅に軽量化され、STFT の時間分解能も **46.4 ms から 11.6 ms**（**4 倍の高精細化**）を実現しました。
 
 <div align="center">
 
@@ -43,7 +43,7 @@ Electron から **Tauri v2 + Rust** へ全面刷新したことで、Windows ポ
 
 | 項目 | **SeamForge v2** | SeamForge v1（旧版） | PyMusicLooper | Audacity |
 | :--- | :--- | :--- | :--- | :--- |
-| **構成・サイズ** | Tauri v2 + Rust（`8.32 MB` 単体 EXE、`3.47 MB` ZIP） | Electron + JS（`約 350 MB` + 任意 `5.7 GB` AI キャッシュ） | Python CLI / 任意 TUI（Python + NumPy/SciPy/librosa が必要） | C++ / wxWidgets（`約 120 MB 以上` のインストール） |
+| **構成・サイズ** | Tauri v2 + Rust（`8.33 MB` 単体 EXE、`3.48 MB` ZIP） | Electron + JS（`約 350 MB` + 任意 `5.7 GB` AI キャッシュ） | Python CLI / 任意 TUI（Python + NumPy/SciPy/librosa が必要） | C++ / wxWidgets（`約 120 MB 以上` のインストール） |
 | **DSP 解析エンジン** | マルチスレッド Rust（`rustfft` + `rayon`）、`11.6 ms` ステップ（`hop=512`）、自動 / リズム / ボーカル / アンビエント対応 | シングルスレッド JS（`Meyda`）、`46.4 ms` ステップ（`hop=2048`） | Python による音楽ループ・オンセット解析（`librosa` / SciPy） | 汎用オーディオ編集（ループ点は手動探索） |
 | **音楽ループ自動検出** | 最大 8 候補（メロディ・リズム・サウンド・つなぎ目）+ ボーカル保護 + 変拍子（`2/4`–`12/8`）・自由テンポ/ビートレス対応 | 基本的なループ検出 | 高精度な自動音楽ループ検出 | 手動選択（ビート／クロマ再帰行列のランキングなし） |
 | **シーム・オシロスコープ** | リアルタイム重ね合わせ + 一致度/滑らかさ表示 + ±1/±10 ms 微調整 + 最大 `1200 ms` フェード | なし | ターミナル CLI 中心（オシロスコープ編集 UI なし） | 波形タイムライン（リアルタイム位相重ね合わせなし） |
@@ -109,8 +109,8 @@ flowchart LR
 Windows 10/11（x64）向けのポータブル実行ファイル。インストーラー・追加 DLL・外部ランタイム不要です。
 
 1. **[GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases)** を開きます。
-2. `SeamForge-portable.zip`（`3.47 MB`）をダウンロードして任意のフォルダに展開します。
-3. `SeamForge.exe`（`8.32 MB` 単体実行ファイル）を起動します。
+2. `SeamForge-portable.zip`（`3.48 MB`）をダウンロードして任意のフォルダに展開します。
+3. `SeamForge.exe`（`8.33 MB` 単体実行ファイル）を起動します。
 
 ---
 

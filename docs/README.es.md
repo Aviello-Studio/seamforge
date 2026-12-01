@@ -7,7 +7,7 @@
 **Estudio de escritorio de precisión para bucles musicales sin cortes** · *por **Aviello Studio***
 
 [![CI](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml/badge.svg)](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v2.2.0-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
+[![Release](https://img.shields.io/badge/Release-v2.2.1-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-5da3e0.svg)](../LICENSE)
 ![Platform: Windows · macOS · Linux](https://img.shields.io/badge/Platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-272b33.svg)
 ![Stack: Tauri v2 + Rust](https://img.shields.io/badge/Stack-Tauri%20v2%20%2B%20Rust-191c21.svg)
@@ -15,7 +15,7 @@
 
 [English](../README.md) · [Русский](README.ru.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · **Español** · [Deutsch](README.de.md)
 
-DSP multihilo en Rust · Etiquetas WAV de bucle e Intro+Bucle · Windows, macOS y Linux · EXE portátil de 8.32 MB
+DSP multihilo en Rust · Etiquetas WAV de bucle e Intro+Bucle · Windows, macOS y Linux · EXE portátil de 8.33 MB
 
 <br/>
 
@@ -29,7 +29,7 @@ DSP multihilo en Rust · Etiquetas WAV de bucle e Intro+Bucle · Windows, macOS 
 
 **SeamForge v2.1** localiza automáticamente puntos de bucle musicalmente coherentes en pistas rítmicas, vocales, orquestales y ambientales, alinea la fase estéreo en el empalme, muestra el cruce en un osciloscopio en tiempo real y exporta archivos WAV limpios a la frecuencia de muestreo original — 100 % sin conexión, sin DLL externas y con 6 idiomas integrados.
 
-Reescrito de Electron a **Tauri v2 + Rust**, la versión v2 reduce la huella portátil en Windows de **~350 MB a 8.32 MB** (**~42× más ligero**, `3.47 MB` en ZIP) mientras cuadruplica la resolución temporal del análisis STFT de **46.4 ms a 11.6 ms** (**4× más preciso**).
+Reescrito de Electron a **Tauri v2 + Rust**, la versión v2 reduce la huella portátil en Windows de **~350 MB a 8.33 MB** (**~42× más ligero**, `3.48 MB` en ZIP) mientras cuadruplica la resolución temporal del análisis STFT de **46.4 ms a 11.6 ms** (**4× más preciso**).
 
 <div align="center">
 
@@ -43,7 +43,7 @@ Reescrito de Electron a **Tauri v2 + Rust**, la versión v2 reduce la huella por
 
 | Característica | **SeamForge v2** | SeamForge v1 (anterior) | PyMusicLooper | Audacity |
 | :--- | :--- | :--- | :--- | :--- |
-| **Stack y tamaño** | Tauri v2 + Rust (`8.32 MB` EXE único, `3.47 MB` ZIP) | Electron + JS (`~350 MB` portátil + caché IA opcional de `5.7 GB`) | CLI en Python / TUI opcional (requiere Python + NumPy/SciPy/librosa) | C++ / wxWidgets (instalación de `~120+ MB`) |
+| **Stack y tamaño** | Tauri v2 + Rust (`8.33 MB` EXE único, `3.48 MB` ZIP) | Electron + JS (`~350 MB` portátil + caché IA opcional de `5.7 GB`) | CLI en Python / TUI opcional (requiere Python + NumPy/SciPy/librosa) | C++ / wxWidgets (instalación de `~120+ MB`) |
 | **Motor DSP** | Rust multihilo (`rustfft` + `rayon`), paso de `11.6 ms` (`hop=512`), modos Auto / Ritmo / Vocal / Ambiente | JS monohilo (`Meyda`), paso de `46.4 ms` (`hop=2048`) | Análisis musical de bucles y ataques en Python (`librosa` / SciPy) | Editor de audio general (búsqueda manual de bucles) |
 | **Búsqueda automática de bucles** | Hasta 8 candidatos (`Melodía`, `Ritmo`, `Sonido`, `Empalme`) + protección vocal + compases `2/4`–`12/8`, tempo libre y sin ritmo | Búsqueda básica de bucles | Sólida detección automática de bucles musicales | Selección manual (sin ranking por matriz de recurrencia) |
 | **Osciloscopio de empalme** | Superposición en vivo + Alineación/Suavidad + ajuste ±1/±10 ms + transición hasta `1200 ms` | Ninguno | Flujo en terminal / CLI (sin editor visual de osciloscopio) | Línea de tiempo de onda (sin superposición de fase en vivo) |
@@ -109,8 +109,8 @@ flowchart LR
 Compilación portátil lista para Windows 10/11 (x64) — sin instalador, sin DLL adicionales y sin entornos externos:
 
 1. Abre **[GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases)**.
-2. Descarga `SeamForge-portable.zip` (`3.47 MB`) y extráelo en cualquier carpeta.
-3. Ejecuta `SeamForge.exe` (ejecutable autónomo de `8.32 MB`).
+2. Descarga `SeamForge-portable.zip` (`3.48 MB`) y extráelo en cualquier carpeta.
+3. Ejecuta `SeamForge.exe` (ejecutable autónomo de `8.33 MB`).
 
 ---
 
