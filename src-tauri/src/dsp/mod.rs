@@ -3,9 +3,10 @@ mod features;
 mod rhythm;
 mod seam;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use rayon::prelude::*;
+use rustfft::FftPlanner;
 use serde::{Deserialize, Serialize};
 
 use crate::audio_io::AudioData;
@@ -174,7 +175,7 @@ pub fn find_musical_loops_with_config(
     check_cancelled(cancel)?;
     on_progress(0.08, "Спектральный анализ (STFT)");
 
-    let feat = features::extract_features(&pre, cancel)?;
+    let feat = features::extract_features_with_progress(&pre, cancel, on_progress)?;
     check_cancelled(cancel)?;
     on_progress(0.30, "Определение темпа и ритмической сетки");
 
@@ -215,13 +216,17 @@ pub fn find_musical_loops_with_config(
     check_cancelled(cancel)?;
     on_progress(0.78, "Фазовая подгонка стереоканалов");
 
+    let total_candidates = raw_pool.len().max(1);
+    let done_candidates = AtomicUsize::new(0);
+    let progress_stride = (total_candidates / 12).max(1);
+
     let evaluated_res: Result<Vec<seam::EvaluatedCandidate>, AppError> = raw_pool
         .par_iter()
-        .map(|raw| {
+        .map_init(FftPlanner::<f64>::new, |fft_planner, raw| {
             if cancel.load(Ordering::Relaxed) {
                 return Err(AppError::Cancelled);
             }
-            Ok(seam::refine_and_score_candidate(
+            let res = seam::refine_and_score_candidate_with_planner(
                 data,
                 &feat,
                 raw,
@@ -230,7 +235,14 @@ pub fn find_musical_loops_with_config(
                 rhythm_res.beats_per_bar,
                 rhythm_res.downbeat_offset,
                 config.max_crossfade_ms,
-            ))
+                fft_planner,
+            );
+            let done = done_candidates.fetch_add(1, Ordering::Relaxed) + 1;
+            if done == total_candidates || done % progress_stride == 0 {
+                let frac = (done as f32 / total_candidates as f32).clamp(0.0, 1.0);
+                on_progress(0.78 + 0.16 * frac, "Фазовая подгонка стереоканалов");
+            }
+            Ok(res)
         })
         .collect();
 

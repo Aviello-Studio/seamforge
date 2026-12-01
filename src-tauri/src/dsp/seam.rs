@@ -965,6 +965,72 @@ pub(crate) fn pearson_and_rms(a: &[f32], b: &[f32]) -> (f64, f64, f64) {
     if n == 0 {
         return (1.0, 0.0, 0.0);
     }
+    let a = &a[..n];
+    let b = &b[..n];
+    let nf = n as f64;
+
+    let mut sum_a = 0.0f64;
+    let mut sum_b = 0.0f64;
+    let mut sq_a = 0.0f64;
+    let mut sq_b = 0.0f64;
+    let mut dot = 0.0f64;
+    for i in 0..n {
+        let va = a[i] as f64;
+        let vb = b[i] as f64;
+        sum_a += va;
+        sum_b += vb;
+        sq_a += va * va;
+        sq_b += vb * vb;
+        dot += va * vb;
+    }
+
+    if !(sum_a.is_finite()
+        && sum_b.is_finite()
+        && sq_a.is_finite()
+        && sq_b.is_finite()
+        && dot.is_finite())
+    {
+        return pearson_and_rms_safe(a, b);
+    }
+
+    let raw_rms_a = (sq_a / nf).sqrt();
+    let raw_rms_b = (sq_b / nf).sqrt();
+    if raw_rms_a < 1e-6 && raw_rms_b < 1e-6 {
+        return (1.0, raw_rms_a, raw_rms_b);
+    }
+    if raw_rms_a < 1e-6 || raw_rms_b < 1e-6 {
+        return (0.0, raw_rms_a, raw_rms_b);
+    }
+
+    let mean_a = sum_a / nf;
+    let mean_b = sum_b / nf;
+    let den_a = sq_a - nf * mean_a * mean_a;
+    let den_b = sq_b - nf * mean_b * mean_b;
+    if den_a <= 1e-8 * sq_a || den_b <= 1e-8 * sq_b {
+        return pearson_and_rms_safe(a, b);
+    }
+
+    let num = dot - nf * mean_a * mean_b;
+    let ac_rms_a = (den_a / nf).sqrt();
+    let ac_rms_b = (den_b / nf).sqrt();
+    let denom = (den_a * den_b).sqrt();
+    if denom > 1e-12 {
+        ((num / denom).clamp(-1.0, 1.0), ac_rms_a, ac_rms_b)
+    } else if (mean_a - mean_b).abs() < 1e-5 {
+        (1.0, raw_rms_a, raw_rms_b)
+    } else if mean_a * mean_b > 0.0 {
+        (0.8, raw_rms_a, raw_rms_b)
+    } else {
+        (-0.5, raw_rms_a, raw_rms_b)
+    }
+}
+
+#[cold]
+fn pearson_and_rms_safe(a: &[f32], b: &[f32]) -> (f64, f64, f64) {
+    let n = a.len().min(b.len());
+    if n == 0 {
+        return (1.0, 0.0, 0.0);
+    }
     let nf = n as f64;
     let mut sum_a = 0.0f64;
     let mut sum_b = 0.0f64;
@@ -1147,6 +1213,7 @@ pub fn snap_to_zero_crossing(channels: &[Vec<f32>], sample_rate: u32, time_sec: 
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(dead_code)]
 pub(crate) fn refine_and_score_candidate(
     data: &AudioData,
     feat: &ExtractedFeatures,
@@ -1156,6 +1223,32 @@ pub(crate) fn refine_and_score_candidate(
     beats_per_bar: u32,
     downbeat_offset: usize,
     max_crossfade_ms: Option<u32>,
+) -> EvaluatedCandidate {
+    let mut fft_planner = FftPlanner::<f64>::new();
+    refine_and_score_candidate_with_planner(
+        data,
+        feat,
+        raw,
+        beat_times,
+        bpm,
+        beats_per_bar,
+        downbeat_offset,
+        max_crossfade_ms,
+        &mut fft_planner,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn refine_and_score_candidate_with_planner(
+    data: &AudioData,
+    feat: &ExtractedFeatures,
+    raw: &RawCandidate,
+    beat_times: &[f64],
+    bpm: f64,
+    beats_per_bar: u32,
+    downbeat_offset: usize,
+    max_crossfade_ms: Option<u32>,
+    fft_planner: &mut FftPlanner<f64>,
 ) -> EvaluatedCandidate {
     let sr = data.sample_rate as f64;
     let total_frames = data.frame_count();
@@ -1957,7 +2050,6 @@ pub(crate) fn refine_and_score_candidate(
                 }
                 (s.iter().map(|&x| x * x).sum::<f64>() / s.len() as f64).sqrt()
             };
-            let mut fft_planner = FftPlanner::<f64>::new();
             let mut eval_rendered_seam =
                 |ns: usize, ne: usize| -> Option<(f64, f64, f64, f64, f64, usize, f64)> {
                     if ne <= ns + 32 || ne > total_frames {
@@ -2075,7 +2167,7 @@ pub(crate) fn refine_and_score_candidate(
                     head_ch.push(h_vec);
                 }
 
-                let wrap_coh = seam_analytic_wrap_coh(&tail_ch, &head_ch, sr, &mut fft_planner);
+                let wrap_coh = seam_analytic_wrap_coh(&tail_ch, &head_ch, sr, fft_planner);
 
                 let inv_ch = 1.0 / tail_ch.len().max(1) as f64;
                 let t_len = tail_ch[0].len();

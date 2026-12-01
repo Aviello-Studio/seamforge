@@ -1,5 +1,5 @@
 use std::f64::consts::PI;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use rayon::prelude::*;
 use rustfft::{Fft, FftPlanner, num_complex::Complex};
@@ -198,6 +198,206 @@ impl RealFftWorker {
     }
 }
 
+struct AcfFftWorker {
+    fft: RealFftWorker,
+    n_fft: usize,
+    padded: Vec<f32>,
+    pwr: Vec<f32>,
+    prefix_sq: Vec<f64>,
+}
+
+impl AcfFftWorker {
+    fn new(planner: &mut FftPlanner<f32>, dec_win: usize, eff_tau_max: usize) -> Self {
+        let n_fft = (dec_win + eff_tau_max + 2).next_power_of_two().max(64);
+        let fft = RealFftWorker::new(planner, n_fft);
+        Self {
+            fft,
+            n_fft,
+            padded: vec![0.0f32; n_fft],
+            pwr: vec![0.0f32; n_fft],
+            prefix_sq: vec![0.0f64; dec_win + 1],
+        }
+    }
+
+    fn compute_hnr(
+        &mut self,
+        mono: &[f32],
+        sr: f64,
+        center: usize,
+        win: usize,
+        tau_min: usize,
+        tau_max: usize,
+    ) -> (f32, f32, f32) {
+        let total = mono.len();
+        if total < win || tau_max <= tau_min {
+            return (0.0, 0.0, 0.0);
+        }
+        let half = win / 2;
+        let start = center.saturating_sub(half).min(total - win);
+        let slice = &mono[start..start + win];
+
+        let step = (sr / 48_000.0).floor().max(1.0) as usize;
+        let dec_win = if step > 1 {
+            (win + step - 1) / step
+        } else {
+            win
+        };
+        let eff_sr = sr / step as f64;
+        let eff_tau_min = (tau_min / step).max(2);
+        let eff_tau_max = (tau_max / step).min(dec_win / 2);
+        if dec_win < 16 || eff_tau_max <= eff_tau_min || dec_win + eff_tau_max >= self.n_fft {
+            return (0.0, 0.0, 0.0);
+        }
+
+        let mut mean = 0.0f64;
+        if step == 1 {
+            for &s in &slice[..dec_win] {
+                mean += s as f64;
+            }
+        } else {
+            for i in 0..dec_win {
+                mean += slice[i * step] as f64;
+            }
+        }
+        mean /= dec_win as f64;
+
+        self.prefix_sq[0] = 0.0;
+        if step == 1 {
+            for i in 0..dec_win {
+                let v = slice[i] as f64 - mean;
+                self.prefix_sq[i + 1] = self.prefix_sq[i] + v * v;
+            }
+        } else {
+            for i in 0..dec_win {
+                let v = slice[i * step] as f64 - mean;
+                self.prefix_sq[i + 1] = self.prefix_sq[i] + v * v;
+            }
+        }
+
+        let total_sq = self.prefix_sq[dec_win];
+        if total_sq <= 1e-10 {
+            return (0.0, 0.0, 0.0);
+        }
+
+        // Normalize into O(1) amplitude for maximal f32 FFT dynamic range;
+        // scale factor cancels out exactly in the normalized correlation r(tau).
+        let inv_scale = (dec_win as f64 / total_sq).sqrt();
+        if step == 1 {
+            for i in 0..dec_win {
+                self.padded[i] = ((slice[i] as f64 - mean) * inv_scale) as f32;
+            }
+        } else {
+            for i in 0..dec_win {
+                self.padded[i] = ((slice[i * step] as f64 - mean) * inv_scale) as f32;
+            }
+        }
+        self.padded[dec_win..self.n_fft].fill(0.0);
+
+        let n_half = self.n_fft / 2;
+        {
+            let spec = self.fft.forward(&self.padded);
+            self.pwr[0] = spec[0].norm_sqr();
+            self.pwr[n_half] = spec[n_half].norm_sqr();
+            for k in 1..n_half {
+                let p = spec[k].norm_sqr();
+                self.pwr[k] = p;
+                self.pwr[self.n_fft - k] = p;
+            }
+        }
+
+        let acf_spec = self.fft.forward(&self.pwr);
+        let dot_scale = total_sq / (dec_win as f64 * self.n_fft as f64);
+
+        let prefix_sq = &self.prefix_sq;
+        let eval_tau = |tau: usize| -> f64 {
+            let len = dec_win - tau;
+            if len < 8 {
+                return 0.0;
+            }
+            let dot = acf_spec[tau].re as f64 * dot_scale;
+            let e0 = prefix_sq[len];
+            let e1 = total_sq - prefix_sq[tau];
+            let denom = (e0 * e1).sqrt();
+            if denom > 1e-12 {
+                (dot / denom).clamp(-1.0, 1.0)
+            } else {
+                0.0
+            }
+        };
+
+        let mut best_tau = eff_tau_min;
+        let mut best_r = f64::NEG_INFINITY;
+        let mut tau = eff_tau_min;
+        while tau <= eff_tau_max {
+            let r = eval_tau(tau);
+            if r > best_r {
+                best_r = r;
+                best_tau = tau;
+            }
+            tau += 2;
+        }
+
+        let lo = best_tau.saturating_sub(2).max(eff_tau_min);
+        let hi = (best_tau + 2).min(eff_tau_max);
+        let mut refined_tau = best_tau;
+        for t in lo..=hi {
+            let r = eval_tau(t);
+            if r > best_r {
+                best_r = r;
+                refined_tau = t;
+            }
+        }
+
+        let mut f0_tau = refined_tau;
+        if best_r >= 0.44 {
+            let thresh = 0.94 * best_r;
+            for div in [3usize, 2] {
+                let sub = (refined_tau as f64 / div as f64).round() as usize;
+                if sub >= eff_tau_min {
+                    let s_lo = sub.saturating_sub(2).max(eff_tau_min);
+                    let s_hi = (sub + 2).min(eff_tau_max);
+                    let mut sub_best_t = s_lo;
+                    let mut sub_best_r = f64::NEG_INFINITY;
+                    for t in s_lo..=s_hi {
+                        let r = eval_tau(t);
+                        if r > sub_best_r {
+                            sub_best_r = r;
+                            sub_best_t = t;
+                        }
+                    }
+                    if sub_best_r >= thresh {
+                        f0_tau = sub_best_t;
+                        break;
+                    }
+                }
+            }
+        }
+
+        let tau_f64 = if f0_tau > eff_tau_min && f0_tau < eff_tau_max {
+            let y_prev = eval_tau(f0_tau - 1);
+            let y_curr = eval_tau(f0_tau);
+            let y_next = eval_tau(f0_tau + 1);
+            let denom = y_prev - 2.0 * y_curr + y_next;
+            if denom < -1e-12 {
+                f0_tau as f64 + (0.5 * (y_prev - y_next) / denom).clamp(-0.5, 0.5)
+            } else {
+                f0_tau as f64
+            }
+        } else {
+            f0_tau as f64
+        };
+
+        let r_max = best_r.clamp(0.0, 1.0) as f32;
+        let c_hnr = ((r_max - 0.48) / 0.36).clamp(0.0, 1.0);
+        let f0_hz = if r_max >= 0.44 && tau_f64 > 0.0 {
+            (eff_sr / tau_f64) as f32
+        } else {
+            0.0
+        };
+        (r_max, c_hnr, f0_hz)
+    }
+}
+
 pub(crate) fn precondition_audio(channels: &[Vec<f32>], sample_rate: u32) -> PreconditionedAudio {
     let total_frames = channels.iter().map(Vec::len).min().unwrap_or(0);
     let sr = sample_rate as f64;
@@ -358,9 +558,18 @@ pub(crate) fn main_frame_size(sample_rate: u32) -> usize {
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn extract_features(
     pre: &PreconditionedAudio,
     cancel: &AtomicBool,
+) -> Result<ExtractedFeatures, AppError> {
+    extract_features_with_progress(pre, cancel, &|_, _| {})
+}
+
+pub(crate) fn extract_features_with_progress(
+    pre: &PreconditionedAudio,
+    cancel: &AtomicBool,
+    on_progress: &(dyn Fn(f32, &str) + Sync),
 ) -> Result<ExtractedFeatures, AppError> {
     let total_frames = pre.mono.len();
     let sr = pre.sample_rate as f64;
@@ -421,6 +630,55 @@ pub(crate) fn extract_features(
     let acf_win = frame_size_main.min((0.036 * sr).round() as usize).max(64);
     let acf_tau_min = (sr / 500.0).floor().max(2.0) as usize;
     let acf_tau_max = ((sr / 80.0).ceil() as usize).min(acf_win / 2);
+    let acf_step = (sr / 48_000.0).floor().max(1.0) as usize;
+    let acf_dec_win = if acf_step > 1 {
+        (acf_win + acf_step - 1) / acf_step
+    } else {
+        acf_win
+    };
+    let acf_eff_tau_max = (acf_tau_max / acf_step).min(acf_dec_win / 2);
+
+    let bin_range_half_open = |bin_freq: &[f64], f_lo: f64, f_hi: f64| -> (usize, usize) {
+        let mut lo = bin_freq.len();
+        let mut hi = 1usize;
+        for (k, &f) in bin_freq.iter().enumerate().skip(1) {
+            if f >= f_lo && f < f_hi {
+                if lo == bin_freq.len() {
+                    lo = k;
+                }
+                hi = k + 1;
+            }
+        }
+        if lo == bin_freq.len() { (1, 1) } else { (lo, hi) }
+    };
+
+    let band_bin_ranges: [(bool, usize, usize); NUM_BANDS] = std::array::from_fn(|b| {
+        let lo = band_edges[b];
+        let hi = band_edges[b + 1];
+        if hi <= 250.0 {
+            let (k_lo, k_hi) = bin_range_half_open(&bin_freq_long, lo, hi);
+            (true, k_lo, k_hi)
+        } else {
+            let (k_lo, k_hi) = bin_range_half_open(&bin_freq_main, lo, hi);
+            (false, k_lo, k_hi)
+        }
+    });
+
+    let contrast_range_0 = bin_range_half_open(&bin_freq_long, 50.0, 200.0);
+    let contrast_ranges_main_bins: [(usize, usize); 5] = std::array::from_fn(|b| {
+        let (f_lo, f_hi) = contrast_ranges_main[b];
+        bin_range_half_open(&bin_freq_main, f_lo, f_hi)
+    });
+
+    let long_400_end = (1..half_long)
+        .rfind(|&k| bin_freq_long[k] <= 400.0)
+        .map_or(1, |k| k + 1);
+    let tuning_bin_lo = (2..half_long.saturating_sub(1))
+        .find(|&k| bin_freq_long[k] >= 55.0)
+        .unwrap_or(half_long);
+    let tuning_bin_hi = (2..half_long.saturating_sub(1))
+        .rfind(|&k| bin_freq_long[k] <= 3520.0)
+        .map_or(0, |k| k + 1);
 
     let complex_max_bin = (1..half_main)
         .rfind(|&k| bin_freq_main[k] <= (0.48 * sr).min(8000.0))
@@ -468,9 +726,12 @@ pub(crate) fn extract_features(
         hf_zcr: f32,
         high_to_voc_ratio: f32,
         odf_complex: f64,
-        hpss_row: Vec<f32>,
+        hpss_row: [f32; HPSS_BINS],
         tuning_hist: [f64; 25],
     }
+
+    let total_chunks = chunk_ranges.len().max(1);
+    let completed_chunks = AtomicUsize::new(0);
 
     let chunk_results: Result<Vec<Vec<FrameIntermediate>>, AppError> = chunk_ranges
         .par_iter()
@@ -479,24 +740,28 @@ pub(crate) fn extract_features(
                 let mut planner = FftPlanner::<f32>::new();
                 let fft_main = RealFftWorker::new(&mut planner, frame_size_main);
                 let fft_long = RealFftWorker::new(&mut planner, frame_size_long);
+                let acf_worker = AcfFftWorker::new(&mut planner, acf_dec_win, acf_eff_tau_max);
                 let win_main = vec![0.0f32; frame_size_main];
                 let win_long = vec![0.0f32; frame_size_long];
                 let win_side = vec![0.0f32; frame_size_main];
                 let prev1 = vec![Complex::new(0.0f32, 0.0f32); complex_max_bin + 1];
                 let prev2 = vec![Complex::new(0.0f32, 0.0f32); complex_max_bin + 1];
                 let pwr_main = vec![0.0f64; half_main];
+                let mag_main = vec![0.0f64; half_main];
                 let pwr_long = vec![0.0f64; half_long];
                 let pwr_side_main = vec![0.0f64; half_main];
                 let mag_buf = Vec::<f64>::with_capacity(half_main);
                 (
                     fft_main,
                     fft_long,
+                    acf_worker,
                     win_main,
                     win_long,
                     win_side,
                     prev1,
                     prev2,
                     pwr_main,
+                    mag_main,
                     pwr_long,
                     pwr_side_main,
                     mag_buf,
@@ -505,12 +770,14 @@ pub(crate) fn extract_features(
             |(
                 fft_main,
                 fft_long,
+                acf_worker,
                 win_main,
                 win_long,
                 win_side,
                 prev1,
                 prev2,
                 pwr_main,
+                mag_main,
                 pwr_long,
                 pwr_side_main,
                 mag_buf,
@@ -588,7 +855,7 @@ pub(crate) fn extract_features(
                                 hf_zcr: 0.0,
                                 high_to_voc_ratio: 0.0,
                                 odf_complex: 0.0,
-                                hpss_row: vec![0.0; HPSS_BINS],
+                                hpss_row: [0.0; HPSS_BINS],
                                 tuning_hist: [0.0; 25],
                             });
                         }
@@ -667,7 +934,7 @@ pub(crate) fn extract_features(
                     let mut p_low_mid = 0.0f64;
                     let mut p_low_mid_svad = 0.0f64;
                     let mut low_mag_long = 0.0f64;
-                    for k in 1..half_long {
+                    for k in 1..long_400_end {
                         let f = bin_freq_long[k];
                         let p = pwr_long[k];
                         if (20.0..=120.0).contains(&f) {
@@ -698,14 +965,17 @@ pub(crate) fn extract_features(
                     let mut active_bins = 0usize;
 
                     let high_max_hz = (0.48 * sr).min(16_000.0);
+                    mag_main[0] = pwr_main[0].sqrt();
                     for k in 1..half_main {
                         let f = bin_freq_main[k];
                         let p = pwr_main[k];
                         let m = p.sqrt();
+                        mag_main[k] = m;
+                        let lp = (p + 1e-12).ln();
                         total_power += p;
                         mag_sum += m;
                         weighted_freq += m * f;
-                        log_power_sum += (p + 1e-12).ln();
+                        log_power_sum += lp;
                         active_bins += 1;
 
                         if f < 250.0 {
@@ -713,7 +983,7 @@ pub(crate) fn extract_features(
                         }
                         if (300.0..=3400.0).contains(&f) {
                             p_voc += p;
-                            voc_log_sum += (p + 1e-12).ln();
+                            voc_log_sum += lp;
                             voc_bins += 1;
                             if p > peak_voc_p {
                                 peak_voc_p = p;
@@ -792,34 +1062,38 @@ pub(crate) fn extract_features(
                         0.0
                     };
 
-                    let (hnr_mono, _, f0_mono) = compute_autocorr_hnr(
-                        &pre.mono_vocal_bp,
-                        sr,
-                        center,
-                        acf_win,
-                        acf_tau_min,
-                        acf_tau_max,
-                    );
-                    let (hnr_pitch, f0_hz, hnr_side) = if pre.is_stereo {
-                        let (hnr_side, _, f0_side) = compute_autocorr_hnr(
-                            &pre.side_vocal_bp,
+                    let (hnr_pitch, f0_hz, hnr_side) = if b_voc_stereo_db <= -62.0 {
+                        (0.0, 0.0, 0.0)
+                    } else {
+                        let (hnr_mono, _, f0_mono) = acf_worker.compute_hnr(
+                            &pre.mono_vocal_bp,
                             sr,
                             center,
                             acf_win,
                             acf_tau_min,
                             acf_tau_max,
                         );
-                        let hnr = hnr_mono.max(hnr_side);
-                        let f0 = if hnr_side > hnr_mono + 0.03 && f0_side > 0.0 {
-                            f0_side
-                        } else if f0_mono > 0.0 {
-                            f0_mono
+                        if pre.is_stereo && p_side_voc_norm > 1e-10 {
+                            let (hnr_side, _, f0_side) = acf_worker.compute_hnr(
+                                &pre.side_vocal_bp,
+                                sr,
+                                center,
+                                acf_win,
+                                acf_tau_min,
+                                acf_tau_max,
+                            );
+                            let hnr = hnr_mono.max(hnr_side);
+                            let f0 = if hnr_side > hnr_mono + 0.03 && f0_side > 0.0 {
+                                f0_side
+                            } else if f0_mono > 0.0 {
+                                f0_mono
+                            } else {
+                                f0_side
+                            };
+                            (hnr, f0, hnr_side)
                         } else {
-                            f0_side
-                        };
-                        (hnr, f0, hnr_side)
-                    } else {
-                        (hnr_mono, f0_mono, 0.0)
+                            (hnr_mono, f0_mono, 0.0)
+                        }
                     };
                     let c_hnr = ((hnr_pitch - 0.50) / 0.30).clamp(0.0, 1.0);
 
@@ -878,21 +1152,19 @@ pub(crate) fn extract_features(
                     }
 
                     let mut contrast = [0.0f32; NUM_CONTRAST];
-                    contrast[0] = band_spectral_contrast(
+                    contrast[0] = band_spectral_contrast_range(
                         &pwr_long,
-                        &bin_freq_long,
                         norm_long,
-                        50.0,
-                        200.0,
+                        contrast_range_0.0,
+                        contrast_range_0.1,
                         mag_buf,
                     );
-                    for (b, &(f_lo, f_hi)) in contrast_ranges_main.iter().enumerate() {
-                        contrast[b + 1] = band_spectral_contrast(
+                    for (b, &(k_lo, k_hi)) in contrast_ranges_main_bins.iter().enumerate() {
+                        contrast[b + 1] = band_spectral_contrast_range(
                             &pwr_main,
-                            &bin_freq_main,
                             norm_main,
-                            f_lo,
-                            f_hi,
+                            k_lo,
+                            k_hi,
                             mag_buf,
                         );
                     }
@@ -900,25 +1172,17 @@ pub(crate) fn extract_features(
                     let mut band_mag = [0.0f64; NUM_BANDS];
                     let mag_scale_long_to_main =
                         frame_size_main as f64 / frame_size_long as f64;
-                    for b in 0..NUM_BANDS {
-                        let lo = band_edges[b];
-                        let hi = band_edges[b + 1];
-                        if hi <= 250.0 {
+                    for (b, &(use_long, k_lo, k_hi)) in band_bin_ranges.iter().enumerate() {
+                        if use_long {
                             let mut s = 0.0f64;
-                            for k in 1..half_long {
-                                let f = bin_freq_long[k];
-                                if f >= lo && f < hi {
-                                    s += pwr_long[k].sqrt() * mag_scale_long_to_main;
-                                }
+                            for k in k_lo..k_hi {
+                                s += pwr_long[k].sqrt();
                             }
-                            band_mag[b] = s;
+                            band_mag[b] = s * mag_scale_long_to_main;
                         } else {
                             let mut s = 0.0f64;
-                            for k in 1..half_main {
-                                let f = bin_freq_main[k];
-                                if f >= lo && f < hi {
-                                    s += pwr_main[k].sqrt();
-                                }
+                            for k in k_lo..k_hi {
+                                s += mag_main[k];
                             }
                             band_mag[b] = s;
                         }
@@ -928,28 +1192,26 @@ pub(crate) fn extract_features(
                         log_bands[b] = (1.0 + band_mag[b]).ln() as f32;
                     }
 
-                    let mut hpss_row = vec![0.0f32; HPSS_BINS];
+                    let mut hpss_row = [0.0f32; HPSS_BINS];
                     for (m, proj) in hpss_proj.iter().enumerate() {
                         let mut p_sum = 0.0f64;
                         if proj.use_long {
                             for &(k, w) in &proj.weights {
-                                p_sum += w * pwr_long[k] * norm_long;
+                                p_sum += w * pwr_long[k];
                             }
+                            hpss_row[m] = (2.0 * p_sum * norm_long) as f32;
                         } else {
                             for &(k, w) in &proj.weights {
-                                p_sum += w * pwr_main[k] * norm_main;
+                                p_sum += w * pwr_main[k];
                             }
+                            hpss_row[m] = (2.0 * p_sum * norm_main) as f32;
                         }
-                        hpss_row[m] = (2.0 * p_sum) as f32;
                     }
 
                     let mut tuning_hist = [0.0f64; 25];
-                    if rms_db > -60.0 {
-                        for k in 2..half_long.saturating_sub(1) {
-                            let f = bin_freq_long[k];
-                            if !(55.0..=3520.0).contains(&f) {
-                                continue;
-                            }
+                    if rms_db > -60.0 && tuning_bin_lo < tuning_bin_hi {
+                        let df_long = sr / frame_size_long as f64;
+                        for k in tuning_bin_lo..tuning_bin_hi {
                             if pwr_long[k] > pwr_long[k - 1] && pwr_long[k] >= pwr_long[k + 1] {
                                 let y0 = (pwr_long[k - 1] + 1e-18).ln();
                                 let y1 = (pwr_long[k] + 1e-18).ln();
@@ -960,7 +1222,7 @@ pub(crate) fn extract_features(
                                 } else {
                                     0.0
                                 };
-                                let f_peak = (k as f64 + delta) * (sr / frame_size_long as f64);
+                                let f_peak = (k as f64 + delta) * df_long;
                                 let cents = 1200.0 * (f_peak / 440.0).log2();
                                 let wrapped = (cents + 50.0).rem_euclid(100.0);
                                 let bin = ((wrapped / 4.0).floor() as usize).min(24);
@@ -1019,6 +1281,11 @@ pub(crate) fn extract_features(
                         tuning_hist,
                     });
                 }
+                let done = completed_chunks.fetch_add(1, Ordering::Relaxed) + 1;
+                if done == total_chunks || done % 2 == 0 {
+                    let frac = (done as f32 / total_chunks as f32).clamp(0.0, 1.0);
+                    on_progress(0.08 + 0.14 * frac, "Спектральный анализ (STFT)");
+                }
                 Ok(out)
             },
         )
@@ -1026,6 +1293,7 @@ pub(crate) fn extract_features(
 
     let inter: Vec<FrameIntermediate> = chunk_results?.into_iter().flatten().collect();
     check_cancelled(cancel)?;
+    on_progress(0.23, "Разделение гармоник и перкуссии");
 
     let mut s_harm = vec![0.0f32; num_frames * HPSS_BINS];
     for (t, f) in inter.iter().enumerate() {
@@ -1037,6 +1305,7 @@ pub(crate) fn extract_features(
     let l_p = 25usize;
     let h_comp = compute_hpss_harmonic(&s_harm, num_frames, l_h, l_p);
     check_cancelled(cancel)?;
+    on_progress(0.27, "Анализ хромы и вокальной активности");
 
     let mut tuning_accum = [0.0f64; 25];
     for (t, f) in inter.iter().enumerate() {
@@ -1525,8 +1794,11 @@ fn extract_formant_invariants(
         (2750.0, 3500.0),
     ];
 
+    let df_main_local = sr / frame_size_main as f64;
+    let voc_k_lo = ((280.0 / df_main_local).floor() as usize).max(1);
+    let voc_k_hi = ((3500.0 / df_main_local).ceil() as usize + 1).min(bin_freq_main.len());
     let mut b_sums = [0.0f64; 6];
-    for k in 1..bin_freq_main.len() {
+    for k in voc_k_lo..voc_k_hi {
         let f = bin_freq_main[k];
         if (280.0..=3500.0).contains(&f) {
             let p = (pwr_main[k] + pwr_side_main.map_or(0.0, |ps| ps[k])) * norm_main;
@@ -1675,6 +1947,8 @@ fn extract_formant_invariants(
     (e_freq, h_idx, b_voc)
 }
 
+#[cfg(test)]
+#[allow(dead_code)]
 fn compute_autocorr_hnr(
     mono: &[f32],
     sr: f64,
@@ -1812,19 +2086,17 @@ fn compute_autocorr_hnr(
     (r_max, c_hnr, f0_hz)
 }
 
-fn band_spectral_contrast(
+fn band_spectral_contrast_range(
     pwr: &[f64],
-    bin_freq: &[f64],
     norm: f64,
-    f_lo: f64,
-    f_hi: f64,
+    k_lo: usize,
+    k_hi: usize,
     mag_buf: &mut Vec<f64>,
 ) -> f32 {
     mag_buf.clear();
-    for (k, &f) in bin_freq.iter().enumerate().skip(1) {
-        if f >= f_lo && f < f_hi {
-            mag_buf.push((2.0 * pwr[k] * norm).sqrt());
-        }
+    let scale = 2.0 * norm;
+    for k in k_lo..k_hi {
+        mag_buf.push((pwr[k] * scale).sqrt());
     }
     let kb = mag_buf.len();
     if kb == 0 {
@@ -1963,9 +2235,11 @@ fn make_odd(v: usize) -> usize {
     if v % 2 == 0 { v + 1 } else { v }
 }
 
+#[inline]
 fn median_stack(buf: &mut [f32]) -> f32 {
     let mid = buf.len() / 2;
-    let (_, val, _) = buf.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
+    // HPSS magnitudes are finite and non-negative, where IEEE-754 bit order matches f32 order.
+    let (_, val, _) = buf.select_nth_unstable_by(mid, |a, b| a.to_bits().cmp(&b.to_bits()));
     *val
 }
 
@@ -1980,51 +2254,60 @@ fn compute_hpss_harmonic(
     }
     let h_half = l_h / 2;
     let p_half = l_p / 2;
+    debug_assert!(l_h <= 32 && l_p <= 32);
 
-    let h_med_cols: Vec<Vec<f32>> = (0..HPSS_BINS)
-        .into_par_iter()
-        .map(|m| {
-            let mut col = vec![0.0f32; num_frames];
-            let mut win = vec![0.0f32; l_h];
+    // Flat column-major median buffer [m * num_frames + t] for sequential writes in pass 1
+    let mut h_med = vec![0.0f32; HPSS_BINS * num_frames];
+    h_med
+        .par_chunks_mut(num_frames)
+        .enumerate()
+        .for_each(|(m, col)| {
+            let mut win = [0.0f32; 32];
+            let slice = &mut win[..l_h];
             for t in 0..num_frames {
-                for (j, slot) in win.iter_mut().enumerate() {
-                    let tt = (t as isize + j as isize - h_half as isize)
-                        .clamp(0, num_frames as isize - 1) as usize;
-                    *slot = s_harm[tt * HPSS_BINS + m];
+                if t >= h_half && t + h_half < num_frames {
+                    let t0 = t - h_half;
+                    for j in 0..l_h {
+                        slice[j] = s_harm[(t0 + j) * HPSS_BINS + m];
+                    }
+                } else {
+                    for (j, slot) in slice.iter_mut().enumerate() {
+                        let tt = (t as isize + j as isize - h_half as isize)
+                            .clamp(0, num_frames as isize - 1) as usize;
+                        *slot = s_harm[tt * HPSS_BINS + m];
+                    }
                 }
-                col[t] = median_stack(&mut win);
+                col[t] = median_stack(slice);
             }
-            col
-        })
-        .collect();
+        });
 
-    let h_rows: Vec<Vec<f32>> = (0..num_frames)
-        .into_par_iter()
-        .map(|t| {
-            let mut p_win = vec![0.0f32; l_p];
-            let mut row = vec![0.0f32; HPSS_BINS];
+    let mut out = vec![0.0f32; num_frames * HPSS_BINS];
+    out.par_chunks_mut(HPSS_BINS)
+        .enumerate()
+        .for_each(|(t, row)| {
+            let mut p_win = [0.0f32; 32];
+            let slice = &mut p_win[..l_p];
             let base = t * HPSS_BINS;
+            let src_row = &s_harm[base..base + HPSS_BINS];
             for m in 0..HPSS_BINS {
-                for (j, slot) in p_win.iter_mut().enumerate() {
-                    let mm = (m as isize + j as isize - p_half as isize)
-                        .clamp(0, HPSS_BINS as isize - 1) as usize;
-                    *slot = s_harm[base + mm];
+                if m >= p_half && m + p_half < HPSS_BINS {
+                    slice.copy_from_slice(&src_row[m - p_half..m - p_half + l_p]);
+                } else {
+                    for (j, slot) in slice.iter_mut().enumerate() {
+                        let mm = (m as isize + j as isize - p_half as isize)
+                            .clamp(0, HPSS_BINS as isize - 1) as usize;
+                        *slot = src_row[mm];
+                    }
                 }
-                let p_m = median_stack(&mut p_win);
-                let h_m = h_med_cols[m][t];
+                let p_m = median_stack(slice);
+                let h_m = h_med[m * num_frames + t];
                 let h2 = (h_m as f64) * (h_m as f64);
                 let p2 = (p_m as f64) * (p_m as f64);
                 let mask = h2 / (h2 + p2 + 1e-12);
-                row[m] = (mask * s_harm[base + m] as f64) as f32;
+                row[m] = (mask * src_row[m] as f64) as f32;
             }
-            row
-        })
-        .collect();
+        });
 
-    let mut out = Vec::with_capacity(num_frames * HPSS_BINS);
-    for r in h_rows {
-        out.extend_from_slice(&r);
-    }
     out
 }
 
@@ -2829,5 +3112,67 @@ mod tests {
         let fc = extract_features(&precondition_audio(&[cello], sr), &test_cancel()).unwrap();
         let mean_c = fc.frames.iter().map(|f| f.svad as f64).sum::<f64>() / fc.frames.len() as f64;
         assert!(mean_c < 0.10, "192kHz cello FP: mean={mean_c:.3}");
+    }
+
+    #[test]
+    fn acf_fft_matches_direct_autocorrelation_exactly() {
+        let sr = 44_100.0f64;
+        let n = 44_100usize;
+        let win = 1588usize;
+        let tau_min = (sr / 500.0).floor() as usize;
+        let tau_max = (sr / 80.0).ceil() as usize;
+
+        let mut planner = FftPlanner::<f32>::new();
+        let mut worker = AcfFftWorker::new(&mut planner, win, tau_max);
+
+        // Harmonic vocal-like signal + quiet signal + noisy signal
+        let signals: [Vec<f32>; 3] = [
+            (0..n)
+                .map(|i| {
+                    let t = i as f64 / sr;
+                    (0.45 * (2.0 * PI * 220.0 * t).sin()
+                        + 0.25 * (2.0 * PI * 440.0 * t + 0.4).sin()
+                        + 0.12 * (2.0 * PI * 660.0 * t).sin()) as f32
+                })
+                .collect(),
+            (0..n)
+                .map(|i| {
+                    let t = i as f64 / sr;
+                    (1e-4 * (2.0 * PI * 311.13 * t).sin()) as f32
+                })
+                .collect(),
+            (0..n)
+                .map(|i| {
+                    let t = i as f64 / sr;
+                    let pseudo = ((i as u64).wrapping_mul(6364136223846793005).wrapping_add(1) >> 33)
+                        as f64
+                        / (1u64 << 31) as f64
+                        * 2.0
+                        - 1.0;
+                    (0.3 * (2.0 * PI * 185.0 * t).sin() + 0.18 * pseudo) as f32
+                })
+                .collect(),
+        ];
+
+        for sig in &signals {
+            for &center in &[4096usize, 12_345, 25_000] {
+                let (r_ref, h_ref, f0_ref) =
+                    compute_autocorr_hnr(sig, sr, center, win, tau_min, tau_max);
+                let (r_fft, h_fft, f0_fft) =
+                    worker.compute_hnr(sig, sr, center, win, tau_min, tau_max);
+                assert!(
+                    (r_ref - r_fft).abs() < 1e-4,
+                    "r_max mismatch: ref={r_ref} fft={r_fft}"
+                );
+                assert!(
+                    (h_ref - h_fft).abs() < 1e-4,
+                    "c_hnr mismatch: ref={h_ref} fft={h_fft}"
+                );
+                assert!(
+                    (f0_ref - f0_fft).abs() < 0.05,
+                    "f0 mismatch: ref={f0_ref} fft={f0_fft}"
+                );
+            }
+        }
     }
 }
