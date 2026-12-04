@@ -552,7 +552,7 @@ fn resolve_loop_bounds(
     }
     if !start_sec.is_finite() || !end_sec.is_finite() || !crossfade_ms.is_finite() {
         return Err(AppError::InvalidRange(
-            "Параметры петли должны быть конечными числами".to_string(),
+            "Loop parameters must be finite numbers".to_string(),
         ));
     }
 
@@ -567,7 +567,7 @@ fn resolve_loop_bounds(
 
     if end_idx <= start_idx + 1 {
         return Err(AppError::InvalidRange(
-            "Выбранный фрагмент слишком короткий для петли".to_string(),
+            "Selected region is too short for a loop".to_string(),
         ));
     }
 

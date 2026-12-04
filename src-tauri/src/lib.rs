@@ -64,14 +64,14 @@ async fn load_audio(path: String, state: State<'_, AppState>) -> Result<AudioSum
         decode_audio_file(Path::new(&path_for_decode))
     })
     .await
-    .map_err(|err| AppError::Internal(format!("Поток декодирования прерван: {err}")))??;
+    .map_err(|err| AppError::Internal(format!("Decode worker thread interrupted: {err}")))??;
 
     let decoded = Arc::new(decoded);
     let summary = decoded.summary(DEFAULT_WAVEFORM_BUCKETS);
     *state
         .pending_audio
         .lock()
-        .map_err(|_| AppError::Internal("Не удалось заблокировать pending_audio".to_string()))? =
+        .map_err(|_| AppError::Internal("Failed to lock pending_audio".to_string()))? =
         Some(decoded);
     Ok(summary)
 }
@@ -180,7 +180,7 @@ async fn analyze_loops(
         })
     })
     .await
-    .map_err(|err| AppError::Internal(format!("Поток анализа прерван: {err}")))?
+    .map_err(|err| AppError::Internal(format!("Analysis worker thread interrupted: {err}")))?
 }
 
 #[tauri::command]
@@ -319,7 +319,7 @@ fn play_trim_preview(
 
     if !start_sec.is_finite() || !end_sec.is_finite() || end_sec <= start_sec {
         return Err(AppError::InvalidRange(
-            "Некорректный диапазон предпрослушивания".to_string(),
+            "Invalid preview playback range".to_string(),
         ));
     }
 

@@ -456,7 +456,7 @@ fn create_output_stream(
     }
 
     Err(last_err
-        .unwrap_or_else(|| AppError::AudioDevice("Аудиоустройство вывода не найдено".to_string())))
+        .unwrap_or_else(|| AppError::AudioDevice("No audio output device found".to_string())))
 }
 
 fn open_device_stream(
@@ -480,7 +480,7 @@ fn open_device_stream(
     }
 
     Err(last_err.unwrap_or_else(|| {
-        AppError::AudioDevice("Не удалось подобрать конфигурацию аудиовыхода".to_string())
+        AppError::AudioDevice("Failed to select a supported audio output configuration".to_string())
     }))
 }
 
@@ -553,7 +553,7 @@ fn open_stream_with_config(
         SampleFormat::U64 => build_typed_stream::<u64>(device, config, cb_rx, atomics)?,
         other => {
             return Err(AppError::AudioDevice(format!(
-                "Неподдерживаемый формат вывода: {other:?}"
+                "Unsupported output sample format: {other:?}"
             )));
         }
     };

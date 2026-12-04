@@ -15,7 +15,7 @@
 
 **English** · [Русский](docs/README.ru.md) · [简体中文](docs/README.zh-CN.md) · [日本語](docs/README.ja.md) · [Español](docs/README.es.md) · [Deutsch](docs/README.de.md)
 
-Offline multi-threaded Rust DSP · Game-ready WAV loop tags & Intro+Loop export · Windows, macOS & Linux · 8.33 MB Windows portable EXE
+Offline multi-threaded Rust DSP · Game-ready WAV loop tags & Intro+Loop export · Windows, macOS & Linux · 8.35 MiB Windows portable EXE (uses OS WebView2)
 
 <br/>
 
@@ -27,15 +27,9 @@ Offline multi-threaded Rust DSP · Game-ready WAV loop tags & Intro+Loop export 
 
 ## Overview
 
-**SeamForge v2.2** automatically discovers musically coherent loop boundaries in audio and video files across rhythmic, vocal, orchestral, and ambient material, aligns stereo phase at the splice point, renders a real-time seam oscilloscope, and exports clean WAV files with game-engine loop markers (`smpl` + `LOOPSTART`/`LOOPLENGTH`) or split `Intro + Loop` tracks at the exact original sample rate — 100% offline across **Windows, macOS, and Linux**, with 6 built-in UI languages.
+**SeamForge v2.2** automatically discovers musically coherent loop boundaries in audio and video files across rhythmic, vocal, orchestral, and ambient material, aligns stereo phase at the splice point, renders a real-time seam oscilloscope, and exports clean WAV files with game-engine loop markers (`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`) or split `Intro + Loop` tracks at the exact original sample rate — 100% offline across **Windows, macOS, and Linux**, with 6 built-in UI languages.
 
-Rewritten from Electron to **Tauri v2 + Rust**, v2 shrinks the portable Windows footprint from **~350 MB to 8.33 MB** (**~42× smaller**, `3.48 MB` zipped) while quadrupling STFT temporal resolution from **46.4 ms to 11.6 ms** (**4× finer**).
-
-<div align="center">
-
-![SeamForge v2 Architecture & Size Comparison](docs/comparison-chart.svg)
-
-</div>
+Built on **Tauri v2 + Rust** (relying on the OS WebView2/WebKit runtime instead of bundling Chromium or a Python/ML runtime), the portable Windows build is **8.35 MiB** (`3.50 MiB` zipped) and runs a multi-threaded Rust STFT pipeline at `hop = 512` (`11.6 ms` at 44.1 kHz).
 
 ---
 
@@ -43,7 +37,7 @@ Rewritten from Electron to **Tauri v2 + Rust**, v2 shrinks the portable Windows 
 
 | Capability | **SeamForge v2.2** | SeamForge v1 (Legacy) | PyMusicLooper | Audacity |
 | :--- | :--- | :--- | :--- | :--- |
-| **Stack & Footprint** | Tauri v2 + Rust (`8.33 MB` Windows EXE, `3.48 MB` ZIP; macOS & Linux builds) | Electron + JS (`~350 MB` portable + optional `5.7 GB` AI cache) | Python CLI / optional TUI (requires Python + NumPy/SciPy/librosa) | C++ / wxWidgets (`~120+ MB` desktop install) |
+| **Stack & Footprint** | Tauri v2 + Rust (`8.35 MiB` Windows EXE, `3.50 MiB` ZIP; uses OS WebView2; macOS & Linux builds) | Electron + JS (bundled Chromium + optional AI stem cache) | Python CLI / optional TUI (requires Python + NumPy/SciPy/librosa) | C++ / wxWidgets (`~120+ MiB` desktop install) |
 | **DSP Analysis Engine** | Multi-threaded Rust (`rustfft` + `rayon`), `11.6 ms` hop (`hop=512`), multi-genre Auto / Rhythm / Vocal / Ambient engine | Single-threaded JS (`Meyda`), `46.4 ms` hop (`hop=2048`) | Python music loop & onset analysis (`librosa` / SciPy) | General-purpose audio editing (manual loop hunting) |
 | **Auto Musical Loop Finder** | Up to 8 ranked candidates (`Melody`, `Rhythm`, `Sound`, `Seam`) + vocal cut protection + odd meters (`2/4`–`12/8`) & rubato/beatless support | Basic loop search | Strong automated musical loop discovery | Manual selection (no beat/chroma recurrence loop ranking) |
 | **Visual Seam Oscilloscope** | Live end/start/blended waveform overlay, Match & Smoothness readouts, ±1/±10 ms nudge, up to `1200 ms` fade | None | Terminal / CLI workflow (no oscilloscope seam editor) | Waveform timeline (no live seam phase overlay) |
@@ -88,7 +82,10 @@ flowchart LR
   - Global `Space` play/pause, instant seam audition (`S` jumps 2.5 s before the splice), smooth monitoring volume, and Mute (`M`).
 - **Studio WAV Export (`hound`) with Game-Engine Loop Metadata**
   - **16-bit PCM** (deterministic TPDF dithering), **24-bit PCM**, and **32-bit IEEE float** at the exact original sample rate.
-  - 3 export modes with plain-language guidance: **Loop only** (with `smpl` + `LOOPSTART`/`LOOPLENGTH` tags), **Intro + Loop (1 tagged file)** for Unity, Godot, FMOD, and RPG Maker, and **Intro + Loop (2 separate files)** (`-intro.wav` + `-loop.wav`).
+  - 3 export modes matched to engine requirements:
+    - **Loop only**: single seamless WAV with RIFF `smpl` + `LIST/INFO ICMT` (`LOOPSTART`/`LOOPLENGTH`).
+    - **Intro + Loop (1 tagged file)**: embeds RIFF `smpl` loop points (supported by Godot `AudioStreamWAV` with `Detect From WAV`, FMOD Core API / Studio 2.04+, Wwise `Sound SFX`/Actor-Mixer, and undocumented Unity uncompressed PCM) plus `LIST/INFO ICMT` metadata for build scripts and OGG transcoding.
+    - **Intro + Loop (2 separate files)** (`-intro.wav` + `-loop.wav`): recommended for Unreal Engine basic `SoundWave`, Wwise Interactive Music, compressed Unity clips, and RPG Maker OGG workflows.
 - **Cross-Platform Desktop Support (Windows, macOS & Linux)**
   - Native WASAPI / CoreAudio / ALSA audio output, macOS CoreAudio `afconvert` fallback, and automated 3-OS CI & release builds (see [docs/CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md)).
 - **6 Built-in UI Languages**
@@ -110,7 +107,7 @@ flowchart LR
 
 Ready-to-run builds for **Windows**, **macOS**, and **Linux** are published on **[GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases)**:
 
-- **Windows 10/11 (x64 Portable):** download `SeamForge-portable.zip` (`3.48 MB`) or standalone `SeamForge.exe` (`8.33 MB`) — no installer, no extra DLLs.
+- **Windows 10/11 (x64 Portable):** download `SeamForge-portable.zip` (`3.50 MiB`) or standalone `SeamForge.exe` (`8.35 MiB`) — portable executable with no installer; uses the built-in Windows WebView2 runtime.
 - **macOS & Linux:** download `.dmg` / `.app.tar.gz` (macOS) or `.AppImage` / `.deb` / `.tar.gz` (Linux) — see [docs/CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md) for platform notes and build instructions.
 
 ---
@@ -141,6 +138,11 @@ src-tauri/src/
 ├── error.rs            # Typed application errors
 ├── lib.rs              # Tauri v2 IPC commands, analysis cancellation, graceful shutdown
 └── main.rs             # Desktop entry point
+
+src-wasm/
+├── Cargo.toml          # WebAssembly target (wasm-bindgen + rustfft wasm_simd + rayon-shim)
+├── rayon-shim/         # Single-threaded drop-in Rayon API shim for wasm32 Web Worker execution
+└── src/                # WASM engine bindings & in-memory WAV encoder (reuses src-tauri/src/dsp)
 
 src/
 ├── api/          # Typed Tauri IPC bridge and native file dialogs

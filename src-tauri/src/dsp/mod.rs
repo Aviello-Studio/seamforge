@@ -1057,4 +1057,108 @@ mod tests {
             best.end
         );
     }
+
+    #[test]
+    #[ignore = "Reproducible 180s 44.1kHz stereo wall-clock benchmark; run with --release -- --ignored --nocapture"]
+    fn bench_180s_stereo_44k1_wall_clock() {
+        let sr = 44_100u32;
+        let duration_sec = 180.0f64;
+        let total = (duration_sec * sr as f64).round() as usize;
+        let bpm = 124.0f64;
+        let beat_sec = 60.0 / bpm;
+        let bar_sec = beat_sec * 4.0;
+        let phrase_sec = bar_sec * 4.0;
+        let chords: [[f64; 3]; 4] = [
+            [220.0, 261.63, 329.63],
+            [174.61, 220.0, 261.63],
+            [261.63, 329.63, 392.0],
+            [196.0, 246.94, 293.66],
+        ];
+        let mut left = vec![0.0f32; total];
+        let mut right = vec![0.0f32; total];
+        let mut lcg = 0x1234_5678u64;
+        let two_pi = 2.0 * PI;
+
+        for i in 0..total {
+            let t = i as f64 / sr as f64;
+            let t_phrase = t % phrase_sec;
+            let beat_idx = (t_phrase / beat_sec).floor() as usize;
+            let in_beat = t_phrase - beat_idx as f64 * beat_sec;
+            let bar_idx = (beat_idx / 4) % 4;
+            let bib = beat_idx % 4;
+
+            let kick_amp = if bib == 0 { 0.52 } else { 0.32 };
+            let kick_env = (-in_beat * 28.0).exp();
+            let kick_freq = 55.0 + 110.0 * (-in_beat * 45.0).exp();
+            let kick = (two_pi * kick_freq * in_beat).sin() * kick_env * kick_amp;
+            let sub = (two_pi * 55.0 * t_phrase).sin() * 0.22;
+
+            let chord_env = 0.35 + 0.65 * (-in_beat * 4.0).exp();
+            let chord = chords[bar_idx];
+            let mut pad_l = 0.0;
+            let mut pad_r = 0.0;
+            for (k, &freq) in chord.iter().enumerate() {
+                let ph = two_pi * freq * t_phrase;
+                let w = 0.12 - k as f64 * 0.015;
+                pad_l += ph.sin() * w;
+                pad_r += (ph + 0.28 * (k + 1) as f64).sin() * w;
+            }
+
+            let vocal = if t_phrase >= 0.3 && t_phrase <= phrase_sec - 0.4 {
+                let a = ((t_phrase - 0.3) / 0.08).min(1.0);
+                let r = ((phrase_sec - 0.4 - t_phrase) / 0.08).min(1.0);
+                let f0 = 330.0
+                    + 35.0 * (two_pi * 0.35 * t_phrase).sin()
+                    + 4.0 * (two_pi * 5.5 * t).sin();
+                a * r
+                    * 0.24
+                    * (0.5 * (two_pi * f0 * t_phrase).sin()
+                        + 0.32 * (two_pi * 2.0 * f0 * t_phrase).sin()
+                        + 0.18 * (two_pi * 3.0 * f0 * t_phrase).sin())
+            } else {
+                0.0
+            };
+
+            lcg = lcg
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let noise = ((lcg >> 33) as f64 / (u32::MAX as f64 / 2.0)) - 1.0;
+            let hat_env = (-((t_phrase % (beat_sec * 0.5)) * 80.0)).exp();
+            let hat = noise * hat_env * 0.08;
+
+            left[i] = (kick + sub + pad_l * chord_env + vocal + hat).clamp(-0.98, 0.98) as f32;
+            right[i] = (kick + sub + pad_r * chord_env + vocal + hat).clamp(-0.98, 0.98) as f32;
+        }
+
+        let audio = make_audio(vec![left, right], sr);
+        let cfg = AnalysisConfig::default();
+        let cancel = AtomicBool::new(false);
+        let threads = rayon::current_num_threads();
+
+        let mut times_ms = Vec::with_capacity(3);
+        let mut last_res = None;
+        for _ in 0..3 {
+            let t0 = std::time::Instant::now();
+            let res = find_musical_loops_with_config(&audio, &cfg, &cancel, &|_, _| {})
+                .expect("benchmark analysis ok");
+            times_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+            last_res = Some(res);
+        }
+        let mut sorted = times_ms.clone();
+        sorted.sort_by(|a, b| a.total_cmp(b));
+        let median_ms = sorted[sorted.len() / 2];
+        let res = last_res.expect("result");
+        let best = &res.candidates[0];
+        println!(
+            "BENCH 180s 44.1kHz stereo | threads={threads} | runs_ms={times_ms:.1?} | median_ms={median_ms:.1} | bpm={:.2} meter={}/4 regime={:?} candidates={} top_conf={} top_dur={:.3}s",
+            res.bpm,
+            res.beats_per_bar,
+            res.regime,
+            res.candidates.len(),
+            best.confidence,
+            best.loop_duration
+        );
+        assert_result_finite(&res);
+        assert!(!res.candidates.is_empty());
+    }
 }

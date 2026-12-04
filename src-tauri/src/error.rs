@@ -3,25 +3,25 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum AppError {
-    #[error("Аудиофайл не загружен")]
+    #[error("No audio file loaded")]
     NoAudioLoaded,
-    #[error("Нет файла в режиме обрезки")]
+    #[error("No audio file pending trim")]
     NoPendingAudio,
-    #[error("Петля ещё не рассчитана")]
+    #[error("Loop has not been rendered yet")]
     NoLoopRendered,
-    #[error("Не удалось открыть файл: {0}")]
+    #[error("Failed to open file: {0}")]
     Io(#[from] std::io::Error),
-    #[error("Не удалось декодировать аудио: {0}")]
+    #[error("Failed to decode audio: {0}")]
     Decode(String),
-    #[error("Не удалось записать WAV: {0}")]
+    #[error("Failed to encode WAV: {0}")]
     Encode(String),
-    #[error("Некорректный диапазон: {0}")]
+    #[error("Invalid range: {0}")]
     InvalidRange(String),
-    #[error("Анализ отменён")]
+    #[error("Analysis cancelled")]
     Cancelled,
-    #[error("Ошибка аудиоустройства: {0}")]
+    #[error("Audio device error: {0}")]
     AudioDevice(String),
-    #[error("Внутренняя ошибка: {0}")]
+    #[error("Internal error: {0}")]
     Internal(String),
 }
 

@@ -84,7 +84,7 @@ pub fn decode_audio_file(path: &Path) -> Result<AudioData, AppError> {
     if !path.exists() {
         return Err(AppError::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
-            "Файл не найден",
+            "File not found",
         )));
     }
 
@@ -95,7 +95,7 @@ pub fn decode_audio_file(path: &Path) -> Result<AudioData, AppError> {
             let fallback_err = match decode_with_media_foundation(path) {
                 Ok(data) => return Ok(data),
                 Err(mf_err) => AppError::Decode(format!(
-                    "Не удалось извлечь аудиодорожку ({symphonia_err}; Media Foundation: {mf_err})"
+                    "Failed to extract audio track ({symphonia_err}; Media Foundation: {mf_err})"
                 )),
             };
             #[cfg(not(windows))]
@@ -154,14 +154,14 @@ fn decode_with_symphonia(path: &Path) -> Result<AudioData, AppError> {
 
     let track = reader
         .default_track(TrackType::Audio)
-        .ok_or_else(|| AppError::Decode("Аудиодорожка не найдена".to_string()))?;
+        .ok_or_else(|| AppError::Decode("No audio track found".to_string()))?;
 
     let track_id = track.id;
     let audio_params = match track.codec_params.as_ref() {
         Some(CodecParameters::Audio(params)) => params.clone(),
         _ => {
             return Err(AppError::Decode(
-                "Отсутствуют параметры аудиокодека".to_string(),
+                "Missing audio codec parameters".to_string(),
             ));
         }
     };
@@ -261,7 +261,7 @@ fn decode_with_symphonia(path: &Path) -> Result<AudioData, AppError> {
 
     if sample_rate == 0 || channels.is_empty() || channels[0].is_empty() {
         return Err(AppError::Decode(
-            "Аудиофайл пуст или не содержит декодируемых сэмплов".to_string(),
+            "Audio file is empty or contains no decodable samples".to_string(),
         ));
     }
 
@@ -368,7 +368,7 @@ fn decode_with_media_foundation(path: &Path) -> Result<AudioData, AppError> {
             false
         } else {
             return Err(AppError::Decode(format!(
-                "Ошибка инициализации COM: {com_hr:?}"
+                "COM initialization failed: {com_hr:?}"
             )));
         };
 
@@ -388,7 +388,7 @@ fn decode_with_media_foundation(path: &Path) -> Result<AudioData, AppError> {
             .collect();
 
         let reader = MFCreateSourceReaderFromURL(PCWSTR(wide_path.as_ptr()), None)
-            .map_err(|err| AppError::Decode(format!("Контейнер не поддерживается: {err}")))?;
+            .map_err(|err| AppError::Decode(format!("Unsupported container: {err}")))?;
 
         let all_streams = MF_SOURCE_READER_ALL_STREAMS.0 as u32;
         let audio_stream = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
@@ -398,7 +398,7 @@ fn decode_with_media_foundation(path: &Path) -> Result<AudioData, AppError> {
             .map_err(|err| AppError::Decode(format!("SetStreamSelection(all): {err}")))?;
         reader
             .SetStreamSelection(audio_stream, true)
-            .map_err(|_| AppError::Decode("Аудиодорожка в файле не найдена".to_string()))?;
+            .map_err(|_| AppError::Decode("No audio track found in file".to_string()))?;
 
         // Prefer 32-bit float; fall back to 16-bit PCM for codecs whose MFT only outputs integer PCM.
         let float_type = MFCreateMediaType()
@@ -425,7 +425,7 @@ fn decode_with_media_foundation(path: &Path) -> Result<AudioData, AppError> {
 
             if let Err(pcm_err) = reader.SetCurrentMediaType(audio_stream, None, &pcm_type) {
                 return Err(AppError::Decode(format!(
-                    "Не удалось декодировать аудиокодек: {float_err} (PCM fallback: {pcm_err})"
+                    "Failed to decode audio codec: {float_err} (PCM fallback: {pcm_err})"
                 )));
             }
         }
@@ -444,12 +444,12 @@ fn decode_with_media_foundation(path: &Path) -> Result<AudioData, AppError> {
                     24 => Ok(MfSampleEncoding::Pcm24),
                     32 => Ok(MfSampleEncoding::Pcm32),
                     other => Err(AppError::Decode(format!(
-                        "Неподдерживаемая разрядность PCM из Media Foundation: {other}"
+                        "Unsupported Media Foundation PCM bit depth: {other}"
                     ))),
                 };
             }
             Err(AppError::Decode(
-                "Media Foundation вернул неподдерживаемый формат сэмплов".to_string(),
+                "Media Foundation returned an unsupported sample format".to_string(),
             ))
         };
 
@@ -467,7 +467,7 @@ fn decode_with_media_foundation(path: &Path) -> Result<AudioData, AppError> {
 
         if sample_rate == 0 || num_channels == 0 {
             return Err(AppError::Decode(
-                "Некорректные параметры аудиодорожки".to_string(),
+                "Invalid audio track parameters".to_string(),
             ));
         }
 
@@ -547,7 +547,7 @@ fn decode_with_media_foundation(path: &Path) -> Result<AudioData, AppError> {
 
         if channels.is_empty() || channels[0].is_empty() {
             return Err(AppError::Decode(
-                "Аудиодорожка пуста или не содержит сэмплов".to_string(),
+                "Audio track is empty or contains no samples".to_string(),
             ));
         }
 
@@ -651,7 +651,7 @@ fn decode_with_system_ffmpeg(path: &Path) -> Result<AudioData, AppError> {
 pub fn trim_audio(data: &AudioData, start_sec: f64, end_sec: f64) -> Result<AudioData, AppError> {
     if !start_sec.is_finite() || !end_sec.is_finite() {
         return Err(AppError::InvalidRange(
-            "Границы обрезки должны быть конечными числами".to_string(),
+            "Trim boundaries must be finite numbers".to_string(),
         ));
     }
 
@@ -669,7 +669,7 @@ pub fn trim_audio(data: &AudioData, start_sec: f64, end_sec: f64) -> Result<Audi
 
     if end_idx <= start_idx {
         return Err(AppError::InvalidRange(
-            "Конец обрезки должен быть позже начала".to_string(),
+            "Trim end must be greater than start".to_string(),
         ));
     }
 
@@ -740,17 +740,13 @@ pub fn export_wav(
     format: WavFormat,
 ) -> Result<(), AppError> {
     if channels.is_empty() || channels[0].is_empty() || sample_rate == 0 {
-        return Err(AppError::Encode(
-            "Нет аудиоданных для экспорта".to_string(),
-        ));
+        return Err(AppError::Encode("No audio data to export".to_string()));
     }
 
     let num_channels = channels.len();
     let num_frames = channels[0].len();
     if channels.iter().any(|ch| ch.len() != num_frames) {
-        return Err(AppError::Encode(
-            "Длины каналов не совпадают".to_string(),
-        ));
+        return Err(AppError::Encode("Channel lengths do not match".to_string()));
     }
 
     let (bits_per_sample, sample_format) = match format {
@@ -761,7 +757,7 @@ pub fn export_wav(
 
     let spec = WavSpec {
         channels: u16::try_from(num_channels)
-            .map_err(|_| AppError::Encode("Слишком много аудиоканалов".to_string()))?,
+            .map_err(|_| AppError::Encode("Too many audio channels".to_string()))?,
         sample_rate,
         bits_per_sample,
         sample_format,
@@ -870,33 +866,33 @@ pub fn append_wav_loop_metadata(
 
     if sample_rate == 0 {
         return Err(AppError::Encode(
-            "Частота дискретизации для метаданных петли не может быть 0".to_string(),
+            "Sample rate for WAV loop metadata cannot be 0".to_string(),
         ));
     }
     if loop_length == 0 {
         return Err(AppError::Encode(
-            "Длина петли для метаданных WAV не может быть 0".to_string(),
+            "Loop length for WAV metadata cannot be 0".to_string(),
         ));
     }
 
     let loop_end_u64 = loop_start
         .checked_add(loop_length - 1)
-        .ok_or_else(|| AppError::Encode("Переполнение позиции конца петли".to_string()))?;
+        .ok_or_else(|| AppError::Encode("Loop end position overflow".to_string()))?;
     let dw_start = u32::try_from(loop_start).map_err(|_| {
-        AppError::Encode("Позиция начала петли превышает лимит RIFF WAV (u32)".to_string())
+        AppError::Encode("Loop start position exceeds RIFF WAV u32 limit".to_string())
     })?;
     let dw_end = u32::try_from(loop_end_u64).map_err(|_| {
-        AppError::Encode("Позиция конца петли превышает лимит RIFF WAV (u32)".to_string())
+        AppError::Encode("Loop end position exceeds RIFF WAV u32 limit".to_string())
     })?;
 
     let mut file = OpenOptions::new().read(true).write(true).open(path)?;
     let mut header = [0u8; 12];
     file.read_exact(&mut header).map_err(|err| {
-        AppError::Encode(format!("Не удалось прочитать заголовок RIFF WAV: {err}"))
+        AppError::Encode(format!("Failed to read RIFF WAV header: {err}"))
     })?;
     if &header[0..4] != b"RIFF" || &header[8..12] != b"WAVE" {
         return Err(AppError::Encode(
-            "Файл не является корректным контейнером RIFF WAVE".to_string(),
+            "File is not a valid RIFF WAVE container".to_string(),
         ));
     }
 
@@ -927,13 +923,13 @@ pub fn append_wav_loop_metadata(
     let comment = format!("LOOPSTART={loop_start} LOOPLENGTH={loop_length}\0");
     let icmt_bytes = comment.as_bytes();
     let icmt_size = u32::try_from(icmt_bytes.len())
-        .map_err(|_| AppError::Encode("Слишком длинный тег ICMT".to_string()))?;
+        .map_err(|_| AppError::Encode("ICMT tag exceeds u32 length".to_string()))?;
     let icmt_pad = icmt_bytes.len() % 2;
     let list_body_size = 4u32
         .checked_add(8)
         .and_then(|v| v.checked_add(icmt_size))
         .and_then(|v| v.checked_add(icmt_pad as u32))
-        .ok_or_else(|| AppError::Encode("Переполнение размера LIST-чанка".to_string()))?;
+        .ok_or_else(|| AppError::Encode("LIST chunk size overflow".to_string()))?;
 
     let mut list_chunk = Vec::with_capacity(8 + list_body_size as usize);
     list_chunk.extend_from_slice(b"LIST");
@@ -949,10 +945,9 @@ pub fn append_wav_loop_metadata(
     let appended_len = pre_pad as u64 + smpl_chunk.len() as u64 + list_chunk.len() as u64;
     let new_total_len = existing_len
         .checked_add(appended_len)
-        .ok_or_else(|| AppError::Encode("Переполнение размера WAV-файла".to_string()))?;
-    let new_riff_size = u32::try_from(new_total_len - 8).map_err(|_| {
-        AppError::Encode("Размер WAV-файла превышает лимит RIFF (4 ГБ)".to_string())
-    })?;
+        .ok_or_else(|| AppError::Encode("WAV file size overflow".to_string()))?;
+    let new_riff_size = u32::try_from(new_total_len - 8)
+        .map_err(|_| AppError::Encode("WAV file size exceeds RIFF 4 GiB limit".to_string()))?;
 
     if pre_pad == 1 {
         file.write_all(&[0u8])?;
@@ -973,21 +968,19 @@ pub fn read_wav_loop_metadata(path: &Path) -> Result<Option<WavLoopMetadata>, Ap
     let file_len = file.metadata()?.len();
     if file_len < 12 {
         return Err(AppError::Decode(
-            "WAV-файл слишком короткий для заголовка RIFF".to_string(),
+            "WAV file is too short for a RIFF header".to_string(),
         ));
     }
 
     let mut header = [0u8; 12];
     file.read_exact(&mut header)?;
     if &header[0..4] != b"RIFF" || &header[8..12] != b"WAVE" {
-        return Err(AppError::Decode(
-            "Некорректный заголовок RIFF WAVE".to_string(),
-        ));
+        return Err(AppError::Decode("Invalid RIFF WAVE header".to_string()));
     }
     let riff_size = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as u64;
     if riff_size + 8 != file_len {
         return Err(AppError::Decode(format!(
-            "Размер RIFF ({}) не соответствует размеру файла ({})",
+            "RIFF size ({}) does not match file size ({})",
             riff_size + 8,
             file_len
         )));
@@ -1007,10 +1000,10 @@ pub fn read_wav_loop_metadata(path: &Path) -> Result<Option<WavLoopMetadata>, Ap
         let data_start = pos + 8;
         let data_end = data_start
             .checked_add(chunk_size)
-            .ok_or_else(|| AppError::Decode("Переполнение смещения чанка WAV".to_string()))?;
+            .ok_or_else(|| AppError::Decode("WAV chunk offset overflow".to_string()))?;
         if data_end > file_len {
             return Err(AppError::Decode(
-                "Размер чанка WAV выходит за пределы файла".to_string(),
+                "WAV chunk size extends past end of file".to_string(),
             ));
         }
 
@@ -1201,9 +1194,7 @@ pub fn export_loop_audio(
     };
 
     if loop_channels.is_empty() || loop_channels[0].is_empty() || sample_rate == 0 {
-        return Err(AppError::Encode(
-            "Нет аудиоданных для экспорта".to_string(),
-        ));
+        return Err(AppError::Encode("No audio data to export".to_string()));
     }
 
     let loop_len = loop_channels[0].len() as u64;
