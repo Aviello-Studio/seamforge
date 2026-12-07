@@ -2104,7 +2104,9 @@ select:focus-visible {
   .workspace {
     grid-template-columns: minmax(0, 1fr) 264px;
   }
+}
 
+@media (max-width: 960px) {
   .seam-grid {
     grid-template-columns: 1fr;
     overflow-y: auto;
