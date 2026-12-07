@@ -1,7 +1,6 @@
 use std::fs::File;
 use std::path::Path;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use hound::{SampleFormat as HoundSampleFormat, WavSpec, WavWriter};
 use serde::{Deserialize, Serialize};
@@ -80,6 +79,36 @@ impl AudioData {
     }
 }
 
+#[inline]
+fn finite_or_zero(sample: f32) -> f32 {
+    if sample.is_finite() { sample } else { 0.0 }
+}
+
+fn path_metadata(path: &Path, default_name: &str, default_format: &str) -> (String, String, String) {
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(default_name)
+        .to_string();
+    let file_path = path.to_string_lossy().to_string();
+    let format_label = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_uppercase)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| default_format.to_string());
+    (file_name, file_path, format_label)
+}
+
+fn decode_temp_wav_as(tmp_wav: &Path, original_path: &Path) -> Result<AudioData, AppError> {
+    let mut data = decode_with_symphonia(tmp_wav)?;
+    let (file_name, file_path, format_label) = path_metadata(original_path, "media", "MEDIA");
+    data.file_name = file_name;
+    data.file_path = file_path;
+    data.format_label = format_label;
+    Ok(data)
+}
+
 pub fn decode_audio_file(path: &Path) -> Result<AudioData, AppError> {
     if !path.exists() {
         return Err(AppError::Io(std::io::Error::new(
@@ -100,22 +129,8 @@ pub fn decode_audio_file(path: &Path) -> Result<AudioData, AppError> {
             };
             #[cfg(not(windows))]
             let fallback_err = match crate::platform_decode::decode_platform_fallback(path) {
-                Ok(guard) => match decode_with_symphonia(guard.path()) {
-                    Ok(mut data) => {
-                        data.file_name = path
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("media")
-                            .to_string();
-                        data.file_path = path.to_string_lossy().to_string();
-                        data.format_label = path
-                            .extension()
-                            .and_then(|e| e.to_str())
-                            .map(|s| s.to_ascii_uppercase())
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or_else(|| "MEDIA".to_string());
-                        return Ok(data);
-                    }
+                Ok(guard) => match decode_temp_wav_as(guard.path(), path) {
+                    Ok(data) => return Ok(data),
                     Err(err) => err,
                 },
                 Err(_) => symphonia_err,
@@ -246,14 +261,13 @@ fn decode_with_symphonia(path: &Path) -> Result<AudioData, AppError> {
         if decoded_channels == actual_ch {
             for frame in interleaved.chunks_exact(actual_ch) {
                 for (ch, &sample) in channels.iter_mut().zip(frame.iter()) {
-                    ch.push(if sample.is_finite() { sample } else { 0.0 });
+                    ch.push(finite_or_zero(sample));
                 }
             }
         } else {
             for frame in interleaved.chunks_exact(decoded_channels) {
                 for (idx, ch) in channels.iter_mut().enumerate() {
-                    let s = frame[idx % decoded_channels];
-                    ch.push(if s.is_finite() { s } else { 0.0 });
+                    ch.push(finite_or_zero(frame[idx % decoded_channels]));
                 }
             }
         }
@@ -266,17 +280,7 @@ fn decode_with_symphonia(path: &Path) -> Result<AudioData, AppError> {
     }
 
     let duration = channels[0].len() as f64 / sample_rate as f64;
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("audio")
-        .to_string();
-    let file_path = path.to_string_lossy().to_string();
-    let format_label = ext
-        .as_deref()
-        .map(str::to_ascii_uppercase)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "AUDIO".to_string());
+    let (file_name, file_path, format_label) = path_metadata(path, "audio", "AUDIO");
 
     Ok(AudioData {
         channels,
@@ -325,8 +329,7 @@ fn decode_with_media_foundation(path: &Path) -> Result<AudioData, AppError> {
         fn read_sample(self, bytes: &[u8]) -> f32 {
             match self {
                 Self::Float32 => {
-                    let v = f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-                    if v.is_finite() { v } else { 0.0 }
+                    finite_or_zero(f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
                 }
                 Self::Pcm16 => i16::from_le_bytes([bytes[0], bytes[1]]) as f32 / 32768.0,
                 Self::Pcm24 => {
@@ -400,29 +403,27 @@ fn decode_with_media_foundation(path: &Path) -> Result<AudioData, AppError> {
             .SetStreamSelection(audio_stream, true)
             .map_err(|_| AppError::Decode("No audio track found in file".to_string()))?;
 
+        let make_audio_media_type =
+            |subtype: &windows::core::GUID,
+             bits_per_sample: Option<u32>|
+             -> Result<windows::Win32::Media::MediaFoundation::IMFMediaType, AppError> {
+                let mt = MFCreateMediaType()
+                    .map_err(|err| AppError::Decode(format!("MFCreateMediaType: {err}")))?;
+                mt.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)
+                    .map_err(|err| AppError::Decode(format!("SetGUID(major): {err}")))?;
+                mt.SetGUID(&MF_MT_SUBTYPE, subtype)
+                    .map_err(|err| AppError::Decode(format!("SetGUID(sub): {err}")))?;
+                if let Some(bits) = bits_per_sample {
+                    mt.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, bits)
+                        .map_err(|err| AppError::Decode(format!("SetUINT32(bits): {err}")))?;
+                }
+                Ok(mt)
+            };
+
         // Prefer 32-bit float; fall back to 16-bit PCM for codecs whose MFT only outputs integer PCM.
-        let float_type = MFCreateMediaType()
-            .map_err(|err| AppError::Decode(format!("MFCreateMediaType: {err}")))?;
-        float_type
-            .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)
-            .map_err(|err| AppError::Decode(format!("SetGUID(major): {err}")))?;
-        float_type
-            .SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_Float)
-            .map_err(|err| AppError::Decode(format!("SetGUID(sub): {err}")))?;
-
+        let float_type = make_audio_media_type(&MFAudioFormat_Float, None)?;
         if let Err(float_err) = reader.SetCurrentMediaType(audio_stream, None, &float_type) {
-            let pcm_type = MFCreateMediaType()
-                .map_err(|err| AppError::Decode(format!("MFCreateMediaType(pcm): {err}")))?;
-            pcm_type
-                .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)
-                .map_err(|err| AppError::Decode(format!("SetGUID(major): {err}")))?;
-            pcm_type
-                .SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)
-                .map_err(|err| AppError::Decode(format!("SetGUID(pcm): {err}")))?;
-            pcm_type
-                .SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)
-                .map_err(|err| AppError::Decode(format!("SetUINT32(bits): {err}")))?;
-
+            let pcm_type = make_audio_media_type(&MFAudioFormat_PCM, Some(16))?;
             if let Err(pcm_err) = reader.SetCurrentMediaType(audio_stream, None, &pcm_type) {
                 return Err(AppError::Decode(format!(
                     "Failed to decode audio codec: {float_err} (PCM fallback: {pcm_err})"
@@ -552,18 +553,7 @@ fn decode_with_media_foundation(path: &Path) -> Result<AudioData, AppError> {
         }
 
         let duration = channels[0].len() as f64 / sample_rate as f64;
-        let file_name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("media")
-            .to_string();
-        let file_path = path.to_string_lossy().to_string();
-        let format_label = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|s| s.to_ascii_uppercase())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "MEDIA".to_string());
+        let (file_name, file_path, format_label) = path_metadata(path, "media", "MEDIA");
 
         Ok(AudioData {
             channels,
@@ -580,37 +570,18 @@ fn decode_with_media_foundation(path: &Path) -> Result<AudioData, AppError> {
 fn decode_with_system_ffmpeg(path: &Path) -> Result<AudioData, AppError> {
     use std::process::{Command, Stdio};
 
-    static FFMPEG_SEQ: AtomicU64 = AtomicU64::new(1);
-
-    struct TempFileGuard(std::path::PathBuf);
-    impl Drop for TempFileGuard {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
-        }
-    }
-
-    let seq = FFMPEG_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_wav = std::env::temp_dir().join(format!(
-        "seamforge_ffmpeg_{}_{}.wav",
-        std::process::id(),
-        seq
-    ));
-    let _cleanup = TempFileGuard(tmp_wav.clone());
+    let tmp_wav = crate::platform_decode::TempDecodedWav::new(
+        crate::platform_decode::next_temp_wav_path("ffmpeg"),
+    );
 
     let mut cmd = Command::new("ffmpeg");
-    cmd.args([
-        "-v",
-        "error",
-        "-nostdin",
-        "-y",
-        "-i",
-    ])
-    .arg(path)
-    .args(["-vn", "-map", "0:a:0", "-c:a", "pcm_f32le"])
-    .arg(&tmp_wav)
-    .stdin(Stdio::null())
-    .stdout(Stdio::null())
-    .stderr(Stdio::piped());
+    cmd.args(["-v", "error", "-nostdin", "-y", "-i"])
+        .arg(path)
+        .args(["-vn", "-map", "0:a:0", "-c:a", "pcm_f32le"])
+        .arg(tmp_wav.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
 
     #[cfg(windows)]
     {
@@ -632,20 +603,7 @@ fn decode_with_system_ffmpeg(path: &Path) -> Result<AudioData, AppError> {
         )));
     }
 
-    let mut data = decode_with_symphonia(&tmp_wav)?;
-    data.file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("media")
-        .to_string();
-    data.file_path = path.to_string_lossy().to_string();
-    data.format_label = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_uppercase())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "MEDIA".to_string());
-    Ok(data)
+    decode_temp_wav_as(tmp_wav.path(), path)
 }
 
 pub fn trim_audio(data: &AudioData, start_sec: f64, end_sec: f64) -> Result<AudioData, AppError> {
@@ -771,12 +729,7 @@ pub fn export_wav(
             let mut rng: u64 = 0x9E37_79B9_7F4A_7C15;
             for frame_idx in 0..num_frames {
                 for ch in channels {
-                    let s = ch[frame_idx];
-                    let clamped = if s.is_finite() {
-                        s.clamp(-1.0, 1.0) as f64
-                    } else {
-                        0.0
-                    };
+                    let clamped = finite_or_zero(ch[frame_idx]).clamp(-1.0, 1.0) as f64;
                     let r1 = xorshift64_unit(&mut rng);
                     let r2 = xorshift64_unit(&mut rng);
                     let dither = (r1 - r2) / 32_768.0;
@@ -792,12 +745,7 @@ pub fn export_wav(
         WavFormat::Pcm24 => {
             for frame_idx in 0..num_frames {
                 for ch in channels {
-                    let s = ch[frame_idx];
-                    let clamped = if s.is_finite() {
-                        s.clamp(-1.0, 1.0) as f64
-                    } else {
-                        0.0
-                    };
+                    let clamped = finite_or_zero(ch[frame_idx]).clamp(-1.0, 1.0) as f64;
                     let quantized = (clamped * 8_388_607.0)
                         .round()
                         .clamp(-8_388_608.0, 8_388_607.0) as i32;
@@ -810,10 +758,8 @@ pub fn export_wav(
         WavFormat::Float32 => {
             for frame_idx in 0..num_frames {
                 for ch in channels {
-                    let s = ch[frame_idx];
-                    let val = if s.is_finite() { s } else { 0.0 };
                     writer
-                        .write_sample(val)
+                        .write_sample(finite_or_zero(ch[frame_idx]))
                         .map_err(|err| AppError::Encode(err.to_string()))?;
                 }
             }
@@ -902,23 +848,27 @@ pub fn append_wav_loop_metadata(
     let sample_period_ns = 1_000_000_000u32 / sample_rate;
     let mut smpl_chunk = Vec::with_capacity(68);
     smpl_chunk.extend_from_slice(b"smpl");
-    smpl_chunk.extend_from_slice(&60u32.to_le_bytes());
-    smpl_chunk.extend_from_slice(&0u32.to_le_bytes()); // dwManufacturer
-    smpl_chunk.extend_from_slice(&0u32.to_le_bytes()); // dwProduct
-    smpl_chunk.extend_from_slice(&sample_period_ns.to_le_bytes()); // dwSamplePeriod
-    smpl_chunk.extend_from_slice(&60u32.to_le_bytes()); // dwMIDIUnityNote
-    smpl_chunk.extend_from_slice(&0u32.to_le_bytes()); // dwMIDIPitchFraction
-    smpl_chunk.extend_from_slice(&0u32.to_le_bytes()); // dwSMPTEFormat
-    smpl_chunk.extend_from_slice(&0u32.to_le_bytes()); // dwSMPTEOffset
-    smpl_chunk.extend_from_slice(&1u32.to_le_bytes()); // dwNumSampleLoops
-    smpl_chunk.extend_from_slice(&0u32.to_le_bytes()); // dwSamplerData
-    // Sample loop entry #0 (forward infinite loop)
-    smpl_chunk.extend_from_slice(&0u32.to_le_bytes()); // dwIdentifier
-    smpl_chunk.extend_from_slice(&0u32.to_le_bytes()); // dwType = forward
-    smpl_chunk.extend_from_slice(&dw_start.to_le_bytes()); // dwStart
-    smpl_chunk.extend_from_slice(&dw_end.to_le_bytes()); // dwEnd
-    smpl_chunk.extend_from_slice(&0u32.to_le_bytes()); // dwFraction
-    smpl_chunk.extend_from_slice(&0u32.to_le_bytes()); // dwPlayCount = infinite
+    let smpl_fields: [u32; 16] = [
+        60,               // chunk size (36-byte header + 24-byte loop entry)
+        0,                // dwManufacturer
+        0,                // dwProduct
+        sample_period_ns, // dwSamplePeriod
+        60,               // dwMIDIUnityNote
+        0,                // dwMIDIPitchFraction
+        0,                // dwSMPTEFormat
+        0,                // dwSMPTEOffset
+        1,                // dwNumSampleLoops
+        0,                // dwSamplerData
+        0,                // dwIdentifier
+        0,                // dwType (forward)
+        dw_start,         // dwStart
+        dw_end,           // dwEnd
+        0,                // dwFraction
+        0,                // dwPlayCount (infinite)
+    ];
+    for field in smpl_fields {
+        smpl_chunk.extend_from_slice(&field.to_le_bytes());
+    }
 
     let comment = format!("LOOPSTART={loop_start} LOOPLENGTH={loop_length}\0");
     let icmt_bytes = comment.as_bytes();
@@ -1072,20 +1022,14 @@ pub fn derive_split_export_paths(base_path: &Path) -> (std::path::PathBuf, std::
         .and_then(|s| s.to_str())
         .unwrap_or("audio");
 
+    const SUFFIXES: [&str; 4] = ["-seamless", "-loop", "_seamless", "_loop"];
     let mut stem = raw_stem;
-    loop {
-        let lower = stem.to_ascii_lowercase();
-        let next = if lower.ends_with("-seamless") {
-            &stem[..stem.len() - "-seamless".len()]
-        } else if lower.ends_with("-loop") {
-            &stem[..stem.len() - "-loop".len()]
-        } else if lower.ends_with("_seamless") {
-            &stem[..stem.len() - "_seamless".len()]
-        } else if lower.ends_with("_loop") {
-            &stem[..stem.len() - "_loop".len()]
-        } else {
-            break;
-        };
+    while let Some(next) = SUFFIXES.iter().find_map(|suffix| {
+        stem.len()
+            .checked_sub(suffix.len())
+            .filter(|&cut| stem.is_char_boundary(cut) && stem[cut..].eq_ignore_ascii_case(suffix))
+            .map(|cut| &stem[..cut])
+    }) {
         if next.is_empty() {
             break;
         }
@@ -1126,10 +1070,8 @@ fn resolve_export_loop_start_frame(
     if start_idx == 0 {
         return 0;
     }
-    // RenderedLoop[0] begins at `body_start = start_idx + fade_samples` so the crossfade
-    // at the end of the loop blends tail -> [start_idx..start_idx + fade_samples] and wraps
-    // sample-accurately into [start_idx + fade_samples]. Ending the intro at `body_start`
-    // keeps BOTH the Intro -> Loop junction and Loop End -> Loop Start wraparound continuous.
+    // RenderedLoop starts at start_idx + fade_samples so the loop tail blends into the head.
+    // Ending the intro at the same frame keeps both intro-to-loop and wraparound continuous.
     start_idx
         .saturating_add(rendered.fade_samples)
         .min(active_frames)
@@ -1149,15 +1091,11 @@ fn build_intro_channels(
         .map(|(ci, ch)| {
             let mut intro: Vec<f32> = ch[..loop_start_frame]
                 .iter()
-                .map(|&v| if v.is_finite() { v } else { 0.0 })
+                .map(|&v| finite_or_zero(v))
                 .collect();
 
             if loop_start_frame < ch.len() && !rendered.channels[ci].is_empty() {
-                let src_next = if ch[loop_start_frame].is_finite() {
-                    ch[loop_start_frame]
-                } else {
-                    0.0
-                };
+                let src_next = finite_or_zero(ch[loop_start_frame]);
                 let loop_first = rendered.channels[ci][0];
                 let dc_delta = loop_first - src_next;
                 if dc_delta.abs() > 1e-5 {
@@ -1173,6 +1111,24 @@ fn build_intro_channels(
             intro
         })
         .collect()
+}
+
+fn write_tagged_loop(
+    path: &Path,
+    channels: &[Vec<f32>],
+    sample_rate: u32,
+    format: WavFormat,
+    loop_start_sample: u64,
+    loop_length_samples: u64,
+) -> Result<ExportResult, AppError> {
+    export_wav(path, channels, sample_rate, format)?;
+    append_wav_loop_metadata(path, sample_rate, loop_start_sample, loop_length_samples)?;
+    Ok(ExportResult {
+        files: vec![path.to_string_lossy().to_string()],
+        loop_start_sample,
+        loop_length_samples,
+        sample_rate,
+    })
 }
 
 pub fn export_loop_audio(
@@ -1201,53 +1157,33 @@ pub fn export_loop_audio(
 
     match mode {
         ExportMode::LoopOnly => {
-            export_wav(output_path, loop_channels, sample_rate, format)?;
-            append_wav_loop_metadata(output_path, sample_rate, 0, loop_len)?;
-            Ok(ExportResult {
-                files: vec![output_path.to_string_lossy().to_string()],
-                loop_start_sample: 0,
-                loop_length_samples: loop_len,
-                sample_rate,
-            })
+            write_tagged_loop(output_path, loop_channels, sample_rate, format, 0, loop_len)
+        }
+        ExportMode::TaggedWav if loop_start_frame == 0 => {
+            write_tagged_loop(output_path, loop_channels, sample_rate, format, 0, loop_len)
         }
         ExportMode::TaggedWav => {
-            if loop_start_frame == 0 {
-                export_wav(output_path, loop_channels, sample_rate, format)?;
-                append_wav_loop_metadata(output_path, sample_rate, 0, loop_len)?;
-                return Ok(ExportResult {
-                    files: vec![output_path.to_string_lossy().to_string()],
-                    loop_start_sample: 0,
-                    loop_length_samples: loop_len,
-                    sample_rate,
-                });
-            }
-
             let active_audio = active.ok_or(AppError::NoAudioLoaded)?;
             let rendered_loop = rendered.ok_or(AppError::NoLoopRendered)?;
-            let intro_channels = build_intro_channels(active_audio, rendered_loop, loop_start_frame);
-            let combined: Vec<Vec<f32>> = intro_channels
-                .into_iter()
-                .zip(loop_channels.iter())
-                .map(|(mut intro, loop_ch)| {
-                    intro.reserve(loop_ch.len());
-                    intro.extend_from_slice(loop_ch);
-                    intro
-                })
-                .collect();
+            let combined: Vec<Vec<f32>> =
+                build_intro_channels(active_audio, rendered_loop, loop_start_frame)
+                    .into_iter()
+                    .zip(loop_channels.iter())
+                    .map(|(mut intro, loop_ch)| {
+                        intro.reserve(loop_ch.len());
+                        intro.extend_from_slice(loop_ch);
+                        intro
+                    })
+                    .collect();
 
-            export_wav(output_path, &combined, sample_rate, format)?;
-            append_wav_loop_metadata(
+            write_tagged_loop(
                 output_path,
+                &combined,
                 sample_rate,
+                format,
                 loop_start_frame as u64,
                 loop_len,
-            )?;
-            Ok(ExportResult {
-                files: vec![output_path.to_string_lossy().to_string()],
-                loop_start_sample: loop_start_frame as u64,
-                loop_length_samples: loop_len,
-                sample_rate,
-            })
+            )
         }
         ExportMode::SplitIntroLoop => {
             let (intro_path, loop_path) = derive_split_export_paths(output_path);
@@ -1390,7 +1326,6 @@ mod tests {
             );
         }
 
-        // Verify deterministic TPDF dithering for Pcm16
         let p1 = temp_wav_path("pcm16_det_a");
         let p2 = temp_wav_path("pcm16_det_b");
         export_wav(&p1, &channels, sr, WavFormat::Pcm16).expect("export a");
@@ -1435,7 +1370,7 @@ mod tests {
         use symphonia::core::codecs::audio::{AudioCodecParameters, well_known::CODEC_ID_OPUS};
         use symphonia::core::audio::{Channels, Position};
 
-        // Standard RFC 7845 OpusHead header: stereo, pre-skip=312, 48 kHz, gain=0, mapping family 0
+        // RFC 7845 OpusHead header
         let opus_head: Vec<u8> = vec![
             b'O', b'p', b'u', b's', b'H', b'e', b'a', b'd',
             1,    // version
@@ -1504,7 +1439,7 @@ mod tests {
             assert_eq!(decoded.frame_count(), frames);
         }
 
-        // Mono 24-bit with odd frame count (101 * 3 = 303 data bytes) exercises RIFF odd-byte padding.
+        // Odd byte count in the data chunk exercises RIFF word-alignment padding.
         let odd_frames = 101usize;
         let mono: Vec<f32> = (0..odd_frames)
             .map(|i| (2.0 * PI * 440.0 * i as f64 / 44_100.0).sin() as f32 * 0.5)
@@ -1555,8 +1490,8 @@ mod tests {
         use crate::dsp::{CrossfadeCurve, render_seamless_loop};
 
         let sr = 48_000u32;
-        let total_frames = sr as usize; // 1.0s
-        // Choose frequencies whose integer cycles fit cleanly in loop period (22080 / 48000 = 0.46s -> 100 Hz = 46 cycles, 200 Hz = 92 cycles)
+        let total_frames = sr as usize;
+        // Integer cycles over the loop period give an exact analytic discontinuity bound.
         let f_l = 100.0;
         let f_r = 200.0;
         let left: Vec<f32> = (0..total_frames)
@@ -1576,8 +1511,6 @@ mod tests {
             format_label: "WAV".to_string(),
         };
 
-        // start = 0.25s (12000), end = 0.75s (36000), crossfade = 40ms (1920)
-        // body_start = 13920, loop_len = 22080
         let rendered = render_seamless_loop(
             &active.channels,
             sr,
@@ -1590,7 +1523,6 @@ mod tests {
         assert_eq!(rendered.fade_samples, 1920);
         assert_eq!(rendered.channels[0].len(), 22_080);
 
-        // 1. LoopOnly
         let p_loop = temp_wav_path("mode_loop_only");
         let res_loop = export_loop_audio(
             &p_loop,
@@ -1614,7 +1546,6 @@ mod tests {
         let _ = std::fs::remove_file(&p_loop);
         assert_eq!(dec_loop.frame_count(), 22_080);
 
-        // 2. TaggedWav (Intro + Loop)
         let p_tagged = temp_wav_path("mode_tagged");
         let res_tagged = export_loop_audio(
             &p_tagged,
@@ -1638,8 +1569,6 @@ mod tests {
         let _ = std::fs::remove_file(&p_tagged);
         assert_eq!(dec_tagged.frame_count(), 36_000);
 
-        // Verify sample-accurate continuity at Intro -> Loop junction (13919 -> 13920)
-        // AND Loop End -> Loop Start wraparound (35999 -> 13920)
         let expected_step_l = (2.0 * PI * f_l / sr as f64 * 0.6) as f32 + 1e-4;
         let expected_step_r = (2.0 * PI * f_r / sr as f64 * 0.5) as f32 + 1e-4;
         let intro_junc_l = (dec_tagged.channels[0][13_920] - dec_tagged.channels[0][13_919]).abs();
@@ -1664,7 +1593,6 @@ mod tests {
             "LoopEnd->LoopStart R discontinuity: {wrap_junc_r} > {expected_step_r}"
         );
 
-        // 3. SplitIntroLoop
         let base_split = temp_wav_path("mode_split-seamless");
         let res_split = export_loop_audio(
             &base_split,
@@ -1704,7 +1632,6 @@ mod tests {
             "Split Intro->Loop discontinuity: {split_junc_l} > {expected_step_l}"
         );
 
-        // 4. Loop starting at 0.0s (no intro): TaggedWav behaves like LoopOnly; Split skips intro file
         let rendered_zero = render_seamless_loop(
             &active.channels,
             sr,

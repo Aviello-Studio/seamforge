@@ -4,11 +4,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::AppError;
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 static PLATFORM_DECODE_SEQ: AtomicU64 = AtomicU64::new(1);
 
-/// RAII guard for a temporary WAV file created by a platform audio decoder.
-/// Removes the temporary file automatically when dropped.
+/// Temporary WAV file deleted on drop.
 #[derive(Debug)]
 pub struct TempDecodedWav {
     pub path: PathBuf,
@@ -30,8 +28,7 @@ impl Drop for TempDecodedWav {
     }
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn next_temp_wav_path(prefix: &str) -> PathBuf {
+pub(crate) fn next_temp_wav_path(prefix: &str) -> PathBuf {
     let seq = PLATFORM_DECODE_SEQ.fetch_add(1, Ordering::Relaxed);
     std::env::temp_dir().join(format!(
         "seamforge_{prefix}_{}_{}.wav",
@@ -52,13 +49,7 @@ fn build_afconvert_args(input: &Path, output: &Path) -> Vec<OsString> {
     ]
 }
 
-/// Platform-native fallback decoder that transcodes an unsupported container/codec
-/// into a temporary 32-bit IEEE float WAV at the original sample rate.
-///
-/// - On macOS, uses the built-in CoreAudio `afconvert` utility (handles M4A, AAC,
-///   ALAC, CAF, MOV, MP4 without external installs).
-/// - On other non-Windows platforms (e.g. Linux), returns an informative error so
-///   the caller falls through to the system `ffmpeg` fallback.
+/// Transcodes unsupported formats to a temporary 32-bit float WAV via CoreAudio `afconvert`.
 #[cfg(target_os = "macos")]
 pub fn decode_platform_fallback(path: &Path) -> Result<TempDecodedWav, AppError> {
     use std::process::{Command, Stdio};
@@ -96,8 +87,7 @@ pub fn decode_platform_fallback(path: &Path) -> Result<TempDecodedWav, AppError>
     Ok(guard)
 }
 
-/// Non-macOS stub: returns an informative error so the caller proceeds cleanly
-/// to the system `ffmpeg` fallback (Windows handles Media Foundation directly in `audio_io.rs`).
+// Windows uses Media Foundation in audio_io.rs; Linux falls through to ffmpeg.
 #[cfg(not(target_os = "macos"))]
 pub fn decode_platform_fallback(_path: &Path) -> Result<TempDecodedWav, AppError> {
     Err(AppError::Decode(

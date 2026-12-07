@@ -38,6 +38,21 @@ pub struct AppState {
     pub playback: PlaybackController,
 }
 
+fn lock_clone<T: Clone>(mutex: &Mutex<T>) -> Result<T, AppError> {
+    mutex
+        .lock()
+        .map(|guard| guard.clone())
+        .map_err(|_| AppError::Internal("Lock error".to_string()))
+}
+
+fn lock_set<T>(mutex: &Mutex<T>, value: T) -> Result<(), AppError> {
+    let mut guard = mutex
+        .lock()
+        .map_err(|_| AppError::Internal("Lock error".to_string()))?;
+    *guard = value;
+    Ok(())
+}
+
 impl AppState {
     pub fn new() -> Self {
         Self {
@@ -47,6 +62,13 @@ impl AppState {
             analysis_cancel: Arc::new(AtomicBool::new(false)),
             playback: PlaybackController::new(),
         }
+    }
+
+    fn trim_source(&self) -> Result<Arc<AudioData>, AppError> {
+        if let Some(audio) = lock_clone(&self.pending_audio)? {
+            return Ok(audio);
+        }
+        lock_clone(&self.active_audio)?.ok_or(AppError::NoPendingAudio)
     }
 }
 
@@ -59,20 +81,13 @@ impl Default for AppState {
 #[tauri::command]
 async fn load_audio(path: String, state: State<'_, AppState>) -> Result<AudioSummary, AppError> {
     state.playback.pause();
-    let path_for_decode = path.clone();
-    let decoded = tauri::async_runtime::spawn_blocking(move || {
-        decode_audio_file(Path::new(&path_for_decode))
-    })
-    .await
-    .map_err(|err| AppError::Internal(format!("Decode worker thread interrupted: {err}")))??;
+    let decoded = tauri::async_runtime::spawn_blocking(move || decode_audio_file(Path::new(&path)))
+        .await
+        .map_err(|err| AppError::Internal(format!("Decode worker thread interrupted: {err}")))??;
 
     let decoded = Arc::new(decoded);
     let summary = decoded.summary(DEFAULT_WAVEFORM_BUCKETS);
-    *state
-        .pending_audio
-        .lock()
-        .map_err(|_| AppError::Internal("Failed to lock pending_audio".to_string()))? =
-        Some(decoded);
+    lock_set(&state.pending_audio, Some(decoded))?;
     Ok(summary)
 }
 
@@ -84,38 +99,13 @@ fn apply_trim(
 ) -> Result<AudioSummary, AppError> {
     state.playback.reset();
 
-    let source = {
-        let pending = state
-            .pending_audio
-            .lock()
-            .map_err(|_| AppError::Internal("Lock error".to_string()))?
-            .clone();
-        match pending {
-            Some(audio) => audio,
-            None => state
-                .active_audio
-                .lock()
-                .map_err(|_| AppError::Internal("Lock error".to_string()))?
-                .clone()
-                .ok_or(AppError::NoPendingAudio)?,
-        }
-    };
-
+    let source = state.trim_source()?;
     let trimmed = Arc::new(trim_audio(&source, start_sec, end_sec)?);
     let summary = trimmed.summary(DEFAULT_WAVEFORM_BUCKETS);
 
-    *state
-        .active_audio
-        .lock()
-        .map_err(|_| AppError::Internal("Lock error".to_string()))? = Some(trimmed);
-    *state
-        .pending_audio
-        .lock()
-        .map_err(|_| AppError::Internal("Lock error".to_string()))? = None;
-    *state
-        .rendered_loop
-        .lock()
-        .map_err(|_| AppError::Internal("Lock error".to_string()))? = None;
+    lock_set(&state.active_audio, Some(trimmed))?;
+    lock_set(&state.pending_audio, None)?;
+    lock_set(&state.rendered_loop, None)?;
 
     Ok(summary)
 }
@@ -125,10 +115,7 @@ fn cancel_trim(state: State<'_, AppState>) -> Result<(), AppError> {
     if state.playback.get_state().mode == PlaybackMode::Trim {
         state.playback.pause();
     }
-    *state
-        .pending_audio
-        .lock()
-        .map_err(|_| AppError::Internal("Lock error".to_string()))? = None;
+    lock_set(&state.pending_audio, None)?;
     Ok(())
 }
 
@@ -136,18 +123,9 @@ fn cancel_trim(state: State<'_, AppState>) -> Result<(), AppError> {
 fn clear_audio(state: State<'_, AppState>) -> Result<(), AppError> {
     state.analysis_cancel.store(true, Ordering::SeqCst);
     state.playback.reset();
-    *state
-        .pending_audio
-        .lock()
-        .map_err(|_| AppError::Internal("Lock error".to_string()))? = None;
-    *state
-        .active_audio
-        .lock()
-        .map_err(|_| AppError::Internal("Lock error".to_string()))? = None;
-    *state
-        .rendered_loop
-        .lock()
-        .map_err(|_| AppError::Internal("Lock error".to_string()))? = None;
+    lock_set(&state.pending_audio, None)?;
+    lock_set(&state.active_audio, None)?;
+    lock_set(&state.rendered_loop, None)?;
     Ok(())
 }
 
@@ -157,12 +135,7 @@ async fn analyze_loops(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<AnalysisResult, AppError> {
-    let audio = state
-        .active_audio
-        .lock()
-        .map_err(|_| AppError::Internal("Lock error".to_string()))?
-        .clone()
-        .ok_or(AppError::NoAudioLoaded)?;
+    let audio = lock_clone(&state.active_audio)?.ok_or(AppError::NoAudioLoaded)?;
 
     state.analysis_cancel.store(false, Ordering::SeqCst);
     let cancel = Arc::clone(&state.analysis_cancel);
@@ -197,12 +170,7 @@ fn update_loop_params(
     curve: CrossfadeCurve,
     state: State<'_, AppState>,
 ) -> Result<SeamPreviewData, AppError> {
-    let audio = state
-        .active_audio
-        .lock()
-        .map_err(|_| AppError::Internal("Lock error".to_string()))?
-        .clone()
-        .ok_or(AppError::NoAudioLoaded)?;
+    let audio = lock_clone(&state.active_audio)?.ok_or(AppError::NoAudioLoaded)?;
 
     let rendered = Arc::new(render_seamless_loop(
         &audio.channels,
@@ -222,10 +190,7 @@ fn update_loop_params(
         curve,
     )?;
 
-    *state
-        .rendered_loop
-        .lock()
-        .map_err(|_| AppError::Internal("Lock error".to_string()))? = Some(Arc::clone(&rendered));
+    lock_set(&state.rendered_loop, Some(Arc::clone(&rendered)))?;
 
     state.playback.update_loop_buffer(rendered);
     Ok(preview)
@@ -237,21 +202,9 @@ fn snap_to_zero_crossing(
     is_end: bool,
     state: State<'_, AppState>,
 ) -> Result<f64, AppError> {
-    let audio = {
-        let active = state
-            .active_audio
-            .lock()
-            .map_err(|_| AppError::Internal("Lock error".to_string()))?
-            .clone();
-        match active {
-            Some(a) => a,
-            None => state
-                .pending_audio
-                .lock()
-                .map_err(|_| AppError::Internal("Lock error".to_string()))?
-                .clone()
-                .ok_or(AppError::NoAudioLoaded)?,
-        }
+    let audio = match lock_clone(&state.active_audio)? {
+        Some(a) => a,
+        None => lock_clone(&state.pending_audio)?.ok_or(AppError::NoAudioLoaded)?,
     };
 
     let snapped = dsp_snap_to_zero_crossing(&audio.channels, audio.sample_rate, time_sec);
@@ -268,12 +221,7 @@ fn play_loop(
     start_from_sec: Option<f64>,
     state: State<'_, AppState>,
 ) -> Result<PlaybackState, AppError> {
-    let rendered = state
-        .rendered_loop
-        .lock()
-        .map_err(|_| AppError::Internal("Lock error".to_string()))?
-        .clone()
-        .ok_or(AppError::NoLoopRendered)?;
+    let rendered = lock_clone(&state.rendered_loop)?.ok_or(AppError::NoLoopRendered)?;
 
     Ok(state.playback.play_loop(rendered, start_from_sec))
 }
@@ -283,12 +231,7 @@ fn audition_seam(
     lead_seconds: f64,
     state: State<'_, AppState>,
 ) -> Result<PlaybackState, AppError> {
-    let rendered = state
-        .rendered_loop
-        .lock()
-        .map_err(|_| AppError::Internal("Lock error".to_string()))?
-        .clone()
-        .ok_or(AppError::NoLoopRendered)?;
+    let rendered = lock_clone(&state.rendered_loop)?.ok_or(AppError::NoLoopRendered)?;
 
     Ok(state.playback.audition_seam(rendered, lead_seconds))
 }
@@ -300,22 +243,7 @@ fn play_trim_preview(
     from_sec: Option<f64>,
     state: State<'_, AppState>,
 ) -> Result<PlaybackState, AppError> {
-    let audio = {
-        let pending = state
-            .pending_audio
-            .lock()
-            .map_err(|_| AppError::Internal("Lock error".to_string()))?
-            .clone();
-        match pending {
-            Some(a) => a,
-            None => state
-                .active_audio
-                .lock()
-                .map_err(|_| AppError::Internal("Lock error".to_string()))?
-                .clone()
-                .ok_or(AppError::NoPendingAudio)?,
-        }
-    };
+    let audio = state.trim_source()?;
 
     if !start_sec.is_finite() || !end_sec.is_finite() || end_sec <= start_sec {
         return Err(AppError::InvalidRange(
@@ -357,13 +285,7 @@ fn export_wav(
     format: WavFormat,
     state: State<'_, AppState>,
 ) -> Result<String, AppError> {
-    let maybe_loop = state
-        .rendered_loop
-        .lock()
-        .map_err(|_| AppError::Internal("Lock error".to_string()))?
-        .clone();
-
-    if let Some(rendered) = maybe_loop {
+    if let Some(rendered) = lock_clone(&state.rendered_loop)? {
         write_wav_file(
             Path::new(&output_path),
             &rendered.channels,
@@ -373,12 +295,7 @@ fn export_wav(
         return Ok(output_path);
     }
 
-    let active = state
-        .active_audio
-        .lock()
-        .map_err(|_| AppError::Internal("Lock error".to_string()))?
-        .clone()
-        .ok_or(AppError::NoLoopRendered)?;
+    let active = lock_clone(&state.active_audio)?.ok_or(AppError::NoLoopRendered)?;
 
     write_wav_file(
         Path::new(&output_path),
@@ -396,17 +313,8 @@ fn export_loop(
     mode: ExportMode,
     state: State<'_, AppState>,
 ) -> Result<ExportResult, AppError> {
-    let maybe_loop = state
-        .rendered_loop
-        .lock()
-        .map_err(|_| AppError::Internal("Lock error".to_string()))?
-        .clone();
-
-    let maybe_active = state
-        .active_audio
-        .lock()
-        .map_err(|_| AppError::Internal("Lock error".to_string()))?
-        .clone();
+    let maybe_loop = lock_clone(&state.rendered_loop)?;
+    let maybe_active = lock_clone(&state.active_audio)?;
 
     export_loop_audio(
         Path::new(&output_path),

@@ -20,12 +20,25 @@ jobs:
           - os: windows-latest
             label: Windows x64
             artifact_name: seamforge-windows-x64
+            build_cmd: npm run dist:portable
+            artifact_paths: |
+              release/SeamForge-portable/SeamForge.exe
+              release/SeamForge-portable.zip
           - os: macos-latest
             label: macOS Apple Silicon
             artifact_name: seamforge-macos-arm64
+            build_cmd: bash scripts/package-unix.sh
+            artifact_paths: |
+              release/SeamForge-macos-*.dmg
+              release/SeamForge-macos-*.app.tar.gz
           - os: ubuntu-22.04
             label: Linux x64
             artifact_name: seamforge-linux-x64
+            build_cmd: bash scripts/package-unix.sh
+            artifact_paths: |
+              release/SeamForge-linux-*.AppImage
+              release/SeamForge-linux-*.deb
+              release/SeamForge-linux-*.tar.gz
 
     steps:
       - name: Checkout repository
@@ -74,49 +87,16 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Build Windows portable package
-        if: runner.os == 'Windows'
-        run: npm run dist:portable
-
-      - name: Build macOS bundles
-        if: runner.os == 'macOS'
-        run: bash scripts/package-unix.sh
-
-      - name: Build Linux bundles
-        if: runner.os == 'Linux'
+      - name: Build release package
         env:
           APPIMAGE_EXTRACT_AND_RUN: '1'
-        run: bash scripts/package-unix.sh
+        run: ${{ matrix.build_cmd }}
 
-      - name: Upload Windows artifacts
-        if: runner.os == 'Windows'
+      - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact_name }}
-          path: |
-            release/SeamForge-portable/SeamForge.exe
-            release/SeamForge-portable.zip
-          if-no-files-found: error
-
-      - name: Upload macOS artifacts
-        if: runner.os == 'macOS'
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.artifact_name }}
-          path: |
-            release/SeamForge-macos-*.dmg
-            release/SeamForge-macos-*.app.tar.gz
-          if-no-files-found: error
-
-      - name: Upload Linux artifacts
-        if: runner.os == 'Linux'
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.artifact_name }}
-          path: |
-            release/SeamForge-linux-*.AppImage
-            release/SeamForge-linux-*.deb
-            release/SeamForge-linux-*.tar.gz
+          path: ${{ matrix.artifact_paths }}
           if-no-files-found: error
 
   publish:

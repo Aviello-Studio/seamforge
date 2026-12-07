@@ -115,6 +115,10 @@ impl PlaybackAtomics {
         self.loop_duration_bits
             .store(loop_duration_sec.to_bits(), Ordering::Relaxed);
     }
+
+    fn store_idle(&self) {
+        self.store_all(false, PlaybackMode::Idle, 0.0, 0.0, 0.0);
+    }
 }
 
 enum CallbackCommand {
@@ -176,6 +180,10 @@ impl PlaybackController {
         }
     }
 
+    fn send(&self, cmd: CallbackCommand) {
+        let _ = self.tx.send(ControllerCommand::Forward(cmd));
+    }
+
     pub fn get_state(&self) -> PlaybackState {
         self.atomics.snapshot()
     }
@@ -202,10 +210,10 @@ impl PlaybackController {
         let pos_sec = loop_offset_to_source_sec(&buffer, offset);
         self.atomics
             .store_all(true, PlaybackMode::Loop, pos_sec, offset, buffer.duration);
-        let _ = self.tx.send(ControllerCommand::Forward(CallbackCommand::PlayLoop {
+        self.send(CallbackCommand::PlayLoop {
             buffer,
             start_from_sec,
-        }));
+        });
         self.atomics.snapshot()
     }
 
@@ -230,9 +238,7 @@ impl PlaybackController {
                 .loop_duration_bits
                 .store(buffer.duration.to_bits(), Ordering::Relaxed);
         }
-        let _ = self
-            .tx
-            .send(ControllerCommand::Forward(CallbackCommand::UpdateLoopBuffer { buffer }));
+        self.send(CallbackCommand::UpdateLoopBuffer { buffer });
     }
 
     pub fn audition_seam(&self, buffer: Arc<RenderedLoop>, lead_seconds: f64) -> PlaybackState {
@@ -243,12 +249,10 @@ impl PlaybackController {
         let pos = loop_offset_to_source_sec(&buffer, offset);
         self.atomics
             .store_all(true, PlaybackMode::Loop, pos, offset, buffer.duration);
-        let _ = self
-            .tx
-            .send(ControllerCommand::Forward(CallbackCommand::AuditionSeam {
-                buffer,
-                lead_seconds,
-            }));
+        self.send(CallbackCommand::AuditionSeam {
+            buffer,
+            lead_seconds,
+        });
         self.atomics.snapshot()
     }
 
@@ -271,20 +275,18 @@ impl PlaybackController {
         };
         self.atomics
             .store_all(true, PlaybackMode::Trim, pos, (pos - s).max(0.0), dur);
-        let _ = self
-            .tx
-            .send(ControllerCommand::Forward(CallbackCommand::PlayTrim {
-                audio,
-                start_sec: s,
-                end_sec: e,
-                from_sec,
-            }));
+        self.send(CallbackCommand::PlayTrim {
+            audio,
+            start_sec: s,
+            end_sec: e,
+            from_sec,
+        });
         self.atomics.snapshot()
     }
 
     pub fn pause(&self) -> PlaybackState {
         self.atomics.playing.store(false, Ordering::Relaxed);
-        let _ = self.tx.send(ControllerCommand::Forward(CallbackCommand::Pause));
+        self.send(CallbackCommand::Pause);
         self.atomics.snapshot()
     }
 
@@ -297,11 +299,9 @@ impl PlaybackController {
         self.atomics
             .position_bits
             .store(clamped.to_bits(), Ordering::Relaxed);
-        let _ = self
-            .tx
-            .send(ControllerCommand::Forward(CallbackCommand::Seek {
-                position_sec: clamped,
-            }));
+        self.send(CallbackCommand::Seek {
+            position_sec: clamped,
+        });
         self.atomics.snapshot()
     }
 
@@ -310,9 +310,8 @@ impl PlaybackController {
     }
 
     pub fn reset(&self) {
-        self.atomics
-            .store_all(false, PlaybackMode::Idle, 0.0, 0.0, 0.0);
-        let _ = self.tx.send(ControllerCommand::Forward(CallbackCommand::Reset));
+        self.atomics.store_idle();
+        self.send(CallbackCommand::Reset);
     }
 
     pub fn shutdown(&self) {
@@ -371,9 +370,8 @@ pub fn source_sec_to_loop_offset(buffer: &RenderedLoop, position_sec: f64) -> f6
 }
 
 fn perceptual_gain(volume: f32) -> f32 {
-    let v = volume.clamp(0.0, 1.0);
-    // Slight perceptual taper (~x^1.6) so low slider positions have natural studio resolution
-    v.powf(1.6)
+    // Perceptual taper for finer control at low slider positions.
+    volume.clamp(0.0, 1.0).powf(1.6)
 }
 
 fn compute_audition_offset(buffer: &RenderedLoop, lead_seconds: f64) -> f64 {
@@ -652,13 +650,25 @@ impl AudioEngineState {
         self.xfade_remaining = self.fade_len;
     }
 
+    fn begin_playback(&mut self, mode: PlaybackMode) {
+        let was_playing = self.playing && !self.pausing;
+        self.mode = mode;
+        self.playing = true;
+        self.pausing = false;
+        if was_playing {
+            self.trigger_continuity_fade();
+            self.gain_ramp = 1.0;
+        } else {
+            self.gain_ramp = 0.0;
+        }
+    }
+
     fn handle_command(&mut self, cmd: CallbackCommand) {
         match cmd {
             CallbackCommand::PlayLoop {
                 buffer,
                 start_from_sec,
             } => {
-                let was_playing = self.playing && !self.pausing;
                 let loop_frames = buffer.channels.first().map_or(0, Vec::len);
                 if loop_frames == 0 {
                     self.playing = false;
@@ -670,33 +680,21 @@ impl AudioEngineState {
 
                 let target_offset_sec = match start_from_sec {
                     Some(pos) => source_sec_to_loop_offset(&buffer, pos),
-                    None => {
-                        if self.mode == PlaybackMode::Loop {
-                            let cur_sec = self.src_pos / buffer.sample_rate as f64;
-                            if cur_sec.is_finite() && cur_sec < buffer.duration {
-                                cur_sec.max(0.0)
-                            } else {
-                                0.0
-                            }
+                    None if self.mode == PlaybackMode::Loop => {
+                        let cur_sec = self.src_pos / buffer.sample_rate as f64;
+                        if cur_sec.is_finite() && cur_sec < buffer.duration {
+                            cur_sec.max(0.0)
                         } else {
                             0.0
                         }
                     }
+                    None => 0.0,
                 };
 
                 self.src_pos = (target_offset_sec * buffer.sample_rate as f64)
                     .rem_euclid(loop_frames as f64);
                 self.loop_buf = Some(buffer);
-                self.mode = PlaybackMode::Loop;
-                self.playing = true;
-                self.pausing = false;
-
-                if was_playing {
-                    self.trigger_continuity_fade();
-                    self.gain_ramp = 1.0;
-                } else {
-                    self.gain_ramp = 0.0;
-                }
+                self.begin_playback(PlaybackMode::Loop);
                 self.publish_atomics();
             }
             CallbackCommand::UpdateLoopBuffer { buffer } => {
@@ -721,7 +719,6 @@ impl AudioEngineState {
                 buffer,
                 lead_seconds,
             } => {
-                let was_playing = self.playing && !self.pausing;
                 let loop_frames = buffer.channels.first().map_or(0, Vec::len);
                 if loop_frames == 0 {
                     return;
@@ -730,15 +727,7 @@ impl AudioEngineState {
                 self.src_pos =
                     (offset * buffer.sample_rate as f64).rem_euclid(loop_frames as f64);
                 self.loop_buf = Some(buffer);
-                self.mode = PlaybackMode::Loop;
-                self.playing = true;
-                self.pausing = false;
-                if was_playing {
-                    self.trigger_continuity_fade();
-                    self.gain_ramp = 1.0;
-                } else {
-                    self.gain_ramp = 0.0;
-                }
+                self.begin_playback(PlaybackMode::Loop);
                 self.publish_atomics();
             }
             CallbackCommand::PlayTrim {
@@ -757,26 +746,19 @@ impl AudioEngineState {
                 let e_idx =
                     ((end_sec.clamp(0.0, audio.duration) * sr).round() as usize).clamp(s_idx + 1, total);
                 let start_pos = match from_sec {
-                    Some(f) if f >= start_sec && f < end_sec => (f * sr).clamp(s_idx as f64, (e_idx - 1) as f64),
+                    Some(f) if f >= start_sec && f < end_sec => {
+                        (f * sr).clamp(s_idx as f64, (e_idx - 1) as f64)
+                    }
                     _ => s_idx as f64,
                 };
 
-                let was_playing = self.playing && !self.pausing;
                 self.trim_audio = Some(audio);
                 self.trim_start_idx = s_idx;
                 self.trim_end_idx = e_idx;
                 self.trim_start_sec = s_idx as f64 / sr;
                 self.trim_end_sec = e_idx as f64 / sr;
                 self.src_pos = start_pos;
-                self.mode = PlaybackMode::Trim;
-                self.playing = true;
-                self.pausing = false;
-                if was_playing {
-                    self.trigger_continuity_fade();
-                    self.gain_ramp = 1.0;
-                } else {
-                    self.gain_ramp = 0.0;
-                }
+                self.begin_playback(PlaybackMode::Trim);
                 self.publish_atomics();
             }
             CallbackCommand::Pause => {
@@ -835,9 +817,7 @@ impl AudioEngineState {
         T: SizedSample + FromSample<f32>,
     {
         if !self.playing {
-            for sample in output.iter_mut() {
-                *sample = T::from_sample(0.0f32);
-            }
+            fill_silence(output);
             self.prev_out.fill(0.0);
             return;
         }
@@ -845,9 +825,7 @@ impl AudioEngineState {
         let out_ch = self.out_channels;
         for frame in output.chunks_exact_mut(out_ch) {
             if !self.playing {
-                for s in frame.iter_mut() {
-                    *s = T::from_sample(0.0f32);
-                }
+                fill_silence(frame);
                 self.prev_out.fill(0.0);
                 continue;
             }
@@ -857,9 +835,7 @@ impl AudioEngineState {
                 if self.gain_ramp <= 0.0 {
                     self.playing = false;
                     self.pausing = false;
-                    for s in frame.iter_mut() {
-                        *s = T::from_sample(0.0f32);
-                    }
+                    fill_silence(frame);
                     self.prev_out.fill(0.0);
                     continue;
                 }
@@ -885,105 +861,81 @@ impl AudioEngineState {
 
             match self.mode {
                 PlaybackMode::Loop => {
-                    if let Some(ref buf) = self.loop_buf {
-                        let frames = buf.channels.first().map_or(0, Vec::len);
-                        let src_ch = buf.channels.len();
-                        if frames == 0 || src_ch == 0 {
-                            self.playing = false;
-                            for s in frame.iter_mut() {
-                                *s = T::from_sample(0.0f32);
-                            }
-                            continue;
-                        }
-
-                        let idx0 = (self.src_pos.floor() as usize) % frames;
-                        let idx1 = (idx0 + 1) % frames;
-                        let frac = (self.src_pos - self.src_pos.floor()) as f32;
-
-                        for c in 0..out_ch {
-                            let raw = sample_for_output_channel(
-                                &buf.channels,
-                                idx0,
-                                idx1,
-                                frac,
-                                c,
-                                out_ch,
-                            );
-                            let mut sample = raw * gain;
-                            if xfade_alpha > 0.0 {
-                                sample = self.xfade_hold[c] * xfade_alpha
-                                    + sample * (1.0 - xfade_alpha);
-                            }
-                            let clamped = sample.clamp(-1.0, 1.0);
-                            self.prev_out[c] = clamped;
-                            frame[c] = T::from_sample(clamped);
-                        }
-
-                        let ratio = buf.sample_rate as f64 / self.device_sr;
-                        self.src_pos += ratio;
-                        while self.src_pos >= frames as f64 {
-                            self.src_pos -= frames as f64;
-                        }
-                    } else {
+                    let Some(ref buf) = self.loop_buf else {
                         self.playing = false;
-                        for s in frame.iter_mut() {
-                            *s = T::from_sample(0.0f32);
-                        }
+                        fill_silence(frame);
+                        continue;
+                    };
+                    let frames = buf.channels.first().map_or(0, Vec::len);
+                    if frames == 0 || buf.channels.is_empty() {
+                        self.playing = false;
+                        fill_silence(frame);
+                        continue;
+                    }
+
+                    let idx0 = (self.src_pos.floor() as usize) % frames;
+                    let idx1 = (idx0 + 1) % frames;
+                    let frac = (self.src_pos - self.src_pos.floor()) as f32;
+
+                    write_mixed_frame(
+                        &buf.channels,
+                        FrameMix {
+                            idx0,
+                            idx1,
+                            frac,
+                            gain,
+                            xfade_alpha,
+                        },
+                        &self.xfade_hold,
+                        &mut self.prev_out,
+                        frame,
+                    );
+
+                    self.src_pos += buf.sample_rate as f64 / self.device_sr;
+                    while self.src_pos >= frames as f64 {
+                        self.src_pos -= frames as f64;
                     }
                 }
                 PlaybackMode::Trim => {
-                    if let Some(ref audio) = self.trim_audio {
-                        let src_ch = audio.channels.len();
-                        if src_ch == 0 || self.trim_end_idx <= self.trim_start_idx {
-                            self.playing = false;
-                            for s in frame.iter_mut() {
-                                *s = T::from_sample(0.0f32);
-                            }
-                            continue;
-                        }
-
-                        let idx0 = (self.src_pos.floor() as usize)
-                            .clamp(self.trim_start_idx, self.trim_end_idx - 1);
-                        let idx1 = (idx0 + 1).min(self.trim_end_idx - 1);
-                        let frac = (self.src_pos - self.src_pos.floor()) as f32;
-
-                        for c in 0..out_ch {
-                            let raw = sample_for_output_channel(
-                                &audio.channels,
-                                idx0,
-                                idx1,
-                                frac,
-                                c,
-                                out_ch,
-                            );
-                            let mut sample = raw * gain;
-                            if xfade_alpha > 0.0 {
-                                sample = self.xfade_hold[c] * xfade_alpha
-                                    + sample * (1.0 - xfade_alpha);
-                            }
-                            let clamped = sample.clamp(-1.0, 1.0);
-                            self.prev_out[c] = clamped;
-                            frame[c] = T::from_sample(clamped);
-                        }
-
-                        let ratio = audio.sample_rate as f64 / self.device_sr;
-                        self.src_pos += ratio;
-                        if self.src_pos >= self.trim_end_idx as f64 {
-                            self.src_pos = self.trim_end_idx as f64;
-                            self.pausing = true;
-                        }
-                    } else {
+                    let Some(ref audio) = self.trim_audio else {
                         self.playing = false;
-                        for s in frame.iter_mut() {
-                            *s = T::from_sample(0.0f32);
-                        }
+                        fill_silence(frame);
+                        continue;
+                    };
+                    if audio.channels.is_empty() || self.trim_end_idx <= self.trim_start_idx {
+                        self.playing = false;
+                        fill_silence(frame);
+                        continue;
+                    }
+
+                    let idx0 = (self.src_pos.floor() as usize)
+                        .clamp(self.trim_start_idx, self.trim_end_idx - 1);
+                    let idx1 = (idx0 + 1).min(self.trim_end_idx - 1);
+                    let frac = (self.src_pos - self.src_pos.floor()) as f32;
+
+                    write_mixed_frame(
+                        &audio.channels,
+                        FrameMix {
+                            idx0,
+                            idx1,
+                            frac,
+                            gain,
+                            xfade_alpha,
+                        },
+                        &self.xfade_hold,
+                        &mut self.prev_out,
+                        frame,
+                    );
+
+                    self.src_pos += audio.sample_rate as f64 / self.device_sr;
+                    if self.src_pos >= self.trim_end_idx as f64 {
+                        self.src_pos = self.trim_end_idx as f64;
+                        self.pausing = true;
                     }
                 }
                 PlaybackMode::Idle => {
                     self.playing = false;
-                    for s in frame.iter_mut() {
-                        *s = T::from_sample(0.0f32);
-                    }
+                    fill_silence(frame);
                 }
             }
         }
@@ -1007,8 +959,7 @@ impl AudioEngineState {
                         buf.duration,
                     );
                 } else {
-                    self.atomics
-                        .store_all(false, PlaybackMode::Idle, 0.0, 0.0, 0.0);
+                    self.atomics.store_idle();
                 }
             }
             PlaybackMode::Trim => {
@@ -1020,15 +971,50 @@ impl AudioEngineState {
                     self.atomics
                         .store_all(is_playing, PlaybackMode::Trim, pos, offset, dur);
                 } else {
-                    self.atomics
-                        .store_all(false, PlaybackMode::Idle, 0.0, 0.0, 0.0);
+                    self.atomics.store_idle();
                 }
             }
             PlaybackMode::Idle => {
-                self.atomics
-                    .store_all(false, PlaybackMode::Idle, 0.0, 0.0, 0.0);
+                self.atomics.store_idle();
             }
         }
+    }
+}
+
+#[inline]
+fn fill_silence<T: SizedSample + FromSample<f32>>(buf: &mut [T]) {
+    for sample in buf.iter_mut() {
+        *sample = T::from_sample(0.0f32);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct FrameMix {
+    idx0: usize,
+    idx1: usize,
+    frac: f32,
+    gain: f32,
+    xfade_alpha: f32,
+}
+
+#[inline]
+fn write_mixed_frame<T: SizedSample + FromSample<f32>>(
+    channels: &[Vec<f32>],
+    mix: FrameMix,
+    xfade_hold: &[f32],
+    prev_out: &mut [f32],
+    frame: &mut [T],
+) {
+    let out_ch = frame.len();
+    for (c, out_slot) in frame.iter_mut().enumerate() {
+        let raw = sample_for_output_channel(channels, mix.idx0, mix.idx1, mix.frac, c, out_ch);
+        let mut sample = raw * mix.gain;
+        if mix.xfade_alpha > 0.0 {
+            sample = xfade_hold[c] * mix.xfade_alpha + sample * (1.0 - mix.xfade_alpha);
+        }
+        let clamped = sample.clamp(-1.0, 1.0);
+        prev_out[c] = clamped;
+        *out_slot = T::from_sample(clamped);
     }
 }
 
@@ -1075,7 +1061,7 @@ mod tests {
     #[test]
     fn loop_position_mapping_roundtrips_cleanly() {
         let sr = 48_000u32;
-        let fade_samples = 1920; // 40ms
+        let fade_samples = 1920;
         let loop_buf = RenderedLoop {
             channels: vec![vec![0.0; sr as usize * 8]],
             sample_rate: sr,
@@ -1085,17 +1071,14 @@ mod tests {
             fade_samples,
         };
 
-        // Start of body (offset = 0) maps to source_start + fade = 2.04
         let pos0 = loop_offset_to_source_sec(&loop_buf, 0.0);
         assert!((pos0 - 2.04).abs() < 1e-6);
         assert!(source_sec_to_loop_offset(&loop_buf, pos0).abs() < 1e-6);
 
-        // Middle of body
         let pos_mid = loop_offset_to_source_sec(&loop_buf, 4.0);
         assert!((pos_mid - 6.04).abs() < 1e-6);
         assert!((source_sec_to_loop_offset(&loop_buf, pos_mid) - 4.0).abs() < 1e-6);
 
-        // Inside crossfade head (2.02s -> 20ms into crossfade => body_dur 7.96 + 0.02 = 7.98)
         let offset_head = source_sec_to_loop_offset(&loop_buf, 2.02);
         assert!((offset_head - 7.98).abs() < 1e-6);
     }
@@ -1114,17 +1097,14 @@ mod tests {
     #[test]
     fn channel_mapping_handles_mono_downmix_stereo_upmix_and_multichannel_interfaces() {
         let stereo = vec![vec![0.8, 0.8], vec![-0.2, -0.2]];
-        // Stereo -> mono headset downmixes L and R equally
         let mono = sample_for_output_channel(&stereo, 0, 1, 0.0, 0, 1);
         assert!((mono - 0.3).abs() < 1e-6);
 
-        // Stereo -> 6-channel audio interface keeps L/R on 0/1 and silences 2..5
         assert!((sample_for_output_channel(&stereo, 0, 1, 0.0, 0, 6) - 0.8).abs() < 1e-6);
         assert!((sample_for_output_channel(&stereo, 0, 1, 0.0, 1, 6) - (-0.2)).abs() < 1e-6);
         assert_eq!(sample_for_output_channel(&stereo, 0, 1, 0.0, 2, 6), 0.0);
         assert_eq!(sample_for_output_channel(&stereo, 0, 1, 0.0, 5, 6), 0.0);
 
-        // Mono -> 4-channel interface mirrors to front L/R and silences rear channels
         let mono_src = vec![vec![0.5, 0.5]];
         assert!((sample_for_output_channel(&mono_src, 0, 1, 0.0, 0, 4) - 0.5).abs() < 1e-6);
         assert!((sample_for_output_channel(&mono_src, 0, 1, 0.0, 1, 4) - 0.5).abs() < 1e-6);
@@ -1151,7 +1131,7 @@ mod tests {
             start_from_sec: Some(0.0),
         });
 
-        // Render 480 stereo frames (10 ms at 48 kHz) — past the 4 ms fade-in ramp
+        // Render past the fade-in ramp so output reaches steady-state gain.
         let mut out = vec![0.0f32; 480 * 2];
         engine.render(&mut out);
 
