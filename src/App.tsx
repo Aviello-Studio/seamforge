@@ -443,15 +443,16 @@ function App() {
     [applyCandidate, applyPlaybackState, isPlaying],
   )
 
-  const handleAnalyze = async () => {
+  const handleAnalyze = async (modeOverride?: AnalysisMode) => {
     if (!audio || analyzing) return
+    const effectiveMode = modeOverride ?? analysisMode
     const runId = ++analysisRunIdRef.current
     setAnalyzing(true)
     setProgress(0.02)
     setProgressStage(t.statusPreparingAnalysis)
     setStatusText(t.statusAnalyzingAudio)
     try {
-      const result = await analyzeLoops({ mode: analysisMode })
+      const result = await analyzeLoops({ mode: effectiveMode })
       if (runId !== analysisRunIdRef.current) return
       setAnalysis(result)
       if (result.candidates.length > 0) {
@@ -475,6 +476,14 @@ function App() {
         setProgress(0)
         setProgressStage('')
       }
+    }
+  }
+
+  const handleChangeAnalysisMode = (nextMode: AnalysisMode) => {
+    if (nextMode === analysisMode) return
+    setAnalysisMode(nextMode)
+    if (audio && analysis !== null && !analyzing) {
+      void handleAnalyze(nextMode)
     }
   }
 
@@ -761,7 +770,7 @@ function App() {
                 regime={analysis?.regime ?? null}
                 meterConfidence={analysis?.meterConfidence ?? null}
                 bpmConfidence={analysis?.bpmConfidence ?? null}
-                onChangeAnalysisMode={setAnalysisMode}
+                onChangeAnalysisMode={handleChangeAnalysisMode}
                 onAnalyze={() => void handleAnalyze()}
                 onCancelAnalysis={() => void handleCancelAnalysis()}
                 onSelectCandidate={(candidate) => void handleSelectCandidate(candidate)}

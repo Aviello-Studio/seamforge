@@ -181,24 +181,24 @@ export function WaveformCanvas({
     const waveHalfH = Math.max(8, (waveBottom - waveTop) * 0.39)
 
     const wellGrad = ctx.createLinearGradient(0, waveTop, 0, waveBottom)
-    wellGrad.addColorStop(0, '#0b0d11')
-    wellGrad.addColorStop(0.5, '#0f1218')
-    wellGrad.addColorStop(1, '#0b0d11')
+    wellGrad.addColorStop(0, '#080a0f')
+    wellGrad.addColorStop(0.5, '#0d1018')
+    wellGrad.addColorStop(1, '#080a0f')
     ctx.fillStyle = wellGrad
     ctx.fillRect(0, 0, width, height)
 
-    ctx.fillStyle = '#14171e'
+    ctx.fillStyle = '#12151d'
     ctx.fillRect(0, 0, width, TOP_BAR_H)
-    ctx.strokeStyle = '#252a35'
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.06)'
     ctx.lineWidth = 1
     ctx.beginPath()
     ctx.moveTo(0, TOP_BAR_H - 0.5)
     ctx.lineTo(width, TOP_BAR_H - 0.5)
     ctx.stroke()
 
-    ctx.fillStyle = '#11141a'
+    ctx.fillStyle = '#0e1118'
     ctx.fillRect(0, waveBottom, width, height - waveBottom)
-    ctx.strokeStyle = '#232833'
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.055)'
     ctx.beginPath()
     ctx.moveTo(0, waveBottom + 0.5)
     ctx.lineTo(width, waveBottom + 0.5)
@@ -285,7 +285,7 @@ export function WaveformCanvas({
         activeStart: start,
         activeEnd: end,
         activeFill: activeWaveGrad,
-        inactiveFill: '#424956',
+        inactiveFill: '#3b4252',
       })
     }
 
@@ -603,9 +603,19 @@ export function WaveformCanvas({
             >
               <ZoomOut size={14} strokeWidth={1.85} aria-hidden="true" />
             </button>
-            <span className="waveform-zoom-badge" aria-label={t.waveformZoomCurrentAria}>
+            <button
+              type="button"
+              className={`waveform-zoom-badge ${zoom > MIN_ZOOM ? 'is-resettable' : ''}`}
+              onClick={() => {
+                setZoom(1)
+                setViewStart(0)
+              }}
+              disabled={zoom <= MIN_ZOOM}
+              aria-label={zoom > MIN_ZOOM ? t.waveformFitTrackTitle : t.waveformZoomCurrentAria}
+              title={zoom > MIN_ZOOM ? t.waveformFitTrackTitle : undefined}
+            >
               {zoom.toFixed(1)}×
-            </span>
+            </button>
             <button
               type="button"
               className="btn btn--ghost btn--icon"
@@ -618,19 +628,20 @@ export function WaveformCanvas({
             </button>
           </div>
 
-          <button
-            type="button"
-            className="btn btn--ghost"
-            onClick={() => {
-              setZoom(1)
-              setViewStart(0)
-            }}
-            disabled={zoom <= MIN_ZOOM}
-            title={t.waveformFitTrackTitle}
-          >
-            <Maximize2 size={13} strokeWidth={1.85} aria-hidden="true" />
-            <span>{t.waveformFitTrack}</span>
-          </button>
+          {zoom > MIN_ZOOM && (
+            <button
+              type="button"
+              className="btn btn--ghost"
+              onClick={() => {
+                setZoom(1)
+                setViewStart(0)
+              }}
+              title={t.waveformFitTrackTitle}
+            >
+              <Maximize2 size={13} strokeWidth={1.85} aria-hidden="true" />
+              <span>{t.waveformFitTrack}</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -647,7 +658,7 @@ export function WaveformCanvas({
         <div className="waveform-toolbar-controls">
           <button
             type="button"
-            className={`btn btn--ghost ${showBeats && hasBeatGrid ? 'is-active' : ''}`}
+            className={`btn btn--ghost waveform-beats-btn ${showBeats && hasBeatGrid ? 'is-active' : ''}`}
             onClick={onToggleBeats}
             disabled={!hasBeatGrid}
             aria-pressed={showBeats && hasBeatGrid}

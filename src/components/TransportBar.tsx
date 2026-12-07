@@ -124,6 +124,9 @@ export function TransportBar({
       }
       if (scrubberInputRef.current && !isScrubbingRef.current) {
         scrubberInputRef.current.value = pos.toFixed(3)
+        const span = Math.max(0.001, safeEnd - start)
+        const pct = clamp(((pos - start) / span) * 100, 0, 100)
+        scrubberInputRef.current.style.setProperty('--range-progress', `${pct.toFixed(1)}%`)
       }
     }
 
@@ -153,6 +156,7 @@ export function TransportBar({
   const safeMax = Math.max(start + 0.01, end)
   const initialPos = clamp(playheadRef.current, start, safeMax)
   const initialRel = clamp(loopOffsetRef.current, 0, Math.max(0, loopDuration))
+  const initialScrubPct = clamp(((initialPos - start) / Math.max(0.001, safeMax - start)) * 100, 0, 100)
   const hasIntro = start > 0.01
 
   const exportModeOptions: {
@@ -258,6 +262,7 @@ export function TransportBar({
           defaultValue={initialPos.toFixed(3)}
           disabled={disabled}
           aria-label={t.transportPlaybackPositionAria}
+          style={{ '--range-progress': `${initialScrubPct.toFixed(1)}%` } as React.CSSProperties}
           onPointerDown={() => {
             isScrubbingRef.current = true
           }}
@@ -272,6 +277,8 @@ export function TransportBar({
           }}
           onChange={(event) => {
             const nextPos = Number(event.target.value)
+            const pct = clamp(((nextPos - start) / Math.max(0.001, safeMax - start)) * 100, 0, 100)
+            event.currentTarget.style.setProperty('--range-progress', `${pct.toFixed(1)}%`)
             if (currentTimeElRef.current) {
               const rel = clamp(nextPos - start, 0, Math.max(0, loopDuration))
               currentTimeElRef.current.textContent = formatTime(rel)

@@ -85,7 +85,7 @@ export function EmptyDropzone({
           </div>
         </dl>
 
-        <p className="empty-credit">Made by Aviello Studio</p>
+        <p className="empty-credit">Aviello Studio</p>
       </div>
     </section>
   )

@@ -67,6 +67,11 @@ export interface TranslationMap {
   seamLegendBlended: string
   seamMetricAlignment: string
   seamMetricSmoothness: string
+  seamQualitySeamless: string
+  seamQualityGood: string
+  seamQualityRough: string
+  seamFineTune: string
+  seamFineTuneTitle: string
   seamVocalWarning: string
   seamScopeAria: string
   seamStart: string
@@ -105,13 +110,9 @@ export interface TranslationMap {
   sidebarAnalyzingFallback: string
   sidebarCancel: string
   sidebarFindSeams: string
+  sidebarReanalyzeTitle: string
   sidebarEmptyAnalyzing: string
   sidebarEmptyIdle: string
-  sidebarDiagAria: string
-  sidebarDiagMelody: string
-  sidebarDiagRhythm: string
-  sidebarDiagSound: string
-  sidebarDiagSeam: string
 
   transportRegionAria: string
   transportPlay: string
@@ -280,6 +281,11 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     seamLegendBlended: 'Blend',
     seamMetricAlignment: 'Match',
     seamMetricSmoothness: 'Smoothness',
+    seamQualitySeamless: 'Seamless',
+    seamQualityGood: 'Good',
+    seamQualityRough: 'Rough',
+    seamFineTune: 'Fine-tune',
+    seamFineTuneTitle: 'Show or hide millisecond boundary controls',
     seamVocalWarning: 'Cuts vocal',
     seamScopeAria: 'Oscilloscope of loop tail and head alignment',
     seamStart: 'Start',
@@ -318,13 +324,9 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     sidebarAnalyzingFallback: 'Analyzing…',
     sidebarCancel: 'Cancel',
     sidebarFindSeams: 'Find seams',
+    sidebarReanalyzeTitle: 'Re-analyze seams',
     sidebarEmptyAnalyzing: 'Searching for musical loop points…',
     sidebarEmptyIdle: 'Click "Find seams" to auto-detect loop points.',
-    sidebarDiagAria: 'Seam quality',
-    sidebarDiagMelody: 'Melody',
-    sidebarDiagRhythm: 'Rhythm',
-    sidebarDiagSound: 'Sound',
-    sidebarDiagSeam: 'Seam',
 
     transportRegionAria: 'Transport and export',
     transportPlay: 'Play',
@@ -492,6 +494,11 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     seamLegendBlended: 'Склейка',
     seamMetricAlignment: 'Совпадение',
     seamMetricSmoothness: 'Плавность',
+    seamQualitySeamless: 'Бесшовный',
+    seamQualityGood: 'Хороший',
+    seamQualityRough: 'Грубый',
+    seamFineTune: 'Точная настройка',
+    seamFineTuneTitle: 'Показать или скрыть точную подстройку границ',
     seamVocalWarning: 'Задевает вокал',
     seamScopeAria: 'Осциллограмма совмещения конца и начала петли',
     seamStart: 'Начало',
@@ -530,13 +537,9 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     sidebarAnalyzingFallback: 'Анализ…',
     sidebarCancel: 'Отменить',
     sidebarFindSeams: 'Найти стыки',
+    sidebarReanalyzeTitle: 'Найти стыки заново',
     sidebarEmptyAnalyzing: 'Подбор музыкальных точек петли…',
     sidebarEmptyIdle: 'Нажмите «Найти стыки» для автоподбора петли.',
-    sidebarDiagAria: 'Оценка стыка',
-    sidebarDiagMelody: 'Мелодия',
-    sidebarDiagRhythm: 'Ритм',
-    sidebarDiagSound: 'Звучание',
-    sidebarDiagSeam: 'Склейка',
 
     transportRegionAria: 'Транспорт и экспорт',
     transportPlay: 'Играть',
@@ -704,6 +707,11 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     seamLegendBlended: '混合',
     seamMetricAlignment: '对齐度',
     seamMetricSmoothness: '平滑度',
+    seamQualitySeamless: '无缝',
+    seamQualityGood: '良好',
+    seamQualityRough: '较粗糙',
+    seamFineTune: '微调',
+    seamFineTuneTitle: '显示或隐藏毫秒级边界微调',
     seamVocalWarning: '可能切断人声',
     seamScopeAria: '循环首尾对齐示波器',
     seamStart: '起点',
@@ -742,13 +750,9 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     sidebarAnalyzingFallback: '分析中…',
     sidebarCancel: '取消',
     sidebarFindSeams: '查找接缝',
+    sidebarReanalyzeTitle: '重新查找接缝',
     sidebarEmptyAnalyzing: '正在搜索音乐循环点…',
     sidebarEmptyIdle: '点击“查找接缝”以自动匹配循环点。',
-    sidebarDiagAria: '接缝质量',
-    sidebarDiagMelody: '旋律',
-    sidebarDiagRhythm: '节奏',
-    sidebarDiagSound: '音色',
-    sidebarDiagSeam: '衔接',
 
     transportRegionAria: '播放控制与导出',
     transportPlay: '播放',
@@ -916,6 +920,11 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     seamLegendBlended: '合成',
     seamMetricAlignment: '一致度',
     seamMetricSmoothness: '滑らかさ',
+    seamQualitySeamless: 'シームレス',
+    seamQualityGood: '良好',
+    seamQualityRough: '粗い',
+    seamFineTune: '微調整',
+    seamFineTuneTitle: 'ミリ秒単位の境界微調整を表示 / 非表示',
     seamVocalWarning: 'ボーカル切断',
     seamScopeAria: 'ループ終端と先頭の一致オシロスコープ',
     seamStart: '開始',
@@ -954,13 +963,9 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     sidebarAnalyzingFallback: '解析中…',
     sidebarCancel: 'キャンセル',
     sidebarFindSeams: '継ぎ目を検索',
+    sidebarReanalyzeTitle: '継ぎ目を再解析',
     sidebarEmptyAnalyzing: '音楽的なループポイントを探索中…',
     sidebarEmptyIdle: '「継ぎ目を検索」を押してループを自動検出します。',
-    sidebarDiagAria: '継ぎ目品質',
-    sidebarDiagMelody: 'メロディ',
-    sidebarDiagRhythm: 'リズム',
-    sidebarDiagSound: 'サウンド',
-    sidebarDiagSeam: 'つなぎ目',
 
     transportRegionAria: 'トランスポートと書き出し',
     transportPlay: '再生',
@@ -1128,6 +1133,11 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     seamLegendBlended: 'Mezcla',
     seamMetricAlignment: 'Alineación',
     seamMetricSmoothness: 'Suavidad',
+    seamQualitySeamless: 'Sin cortes',
+    seamQualityGood: 'Bueno',
+    seamQualityRough: 'Brusco',
+    seamFineTune: 'Ajuste fino',
+    seamFineTuneTitle: 'Mostrar u ocultar el ajuste fino de límites',
     seamVocalWarning: 'Corta la voz',
     seamScopeAria: 'Osciloscopio de alineación entre final e inicio del bucle',
     seamStart: 'Inicio',
@@ -1166,13 +1176,9 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     sidebarAnalyzingFallback: 'Analizando…',
     sidebarCancel: 'Cancelar',
     sidebarFindSeams: 'Buscar empalmes',
+    sidebarReanalyzeTitle: 'Volver a buscar empalmes',
     sidebarEmptyAnalyzing: 'Buscando puntos musicales de bucle…',
     sidebarEmptyIdle: 'Pulsa «Buscar empalmes» para detectar bucles automáticamente.',
-    sidebarDiagAria: 'Calidad del empalme',
-    sidebarDiagMelody: 'Melodía',
-    sidebarDiagRhythm: 'Ritmo',
-    sidebarDiagSound: 'Sonido',
-    sidebarDiagSeam: 'Empalme',
 
     transportRegionAria: 'Transporte y exportación',
     transportPlay: 'Reproducir',
@@ -1340,6 +1346,11 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     seamLegendBlended: 'Mix',
     seamMetricAlignment: 'Abgleich',
     seamMetricSmoothness: 'Glätte',
+    seamQualitySeamless: 'Nahtlos',
+    seamQualityGood: 'Gut',
+    seamQualityRough: 'Rau',
+    seamFineTune: 'Feinjustierung',
+    seamFineTuneTitle: 'Millisekunden-Feinjustierung ein- oder ausblenden',
     seamVocalWarning: 'Schneidet Gesang',
     seamScopeAria: 'Oszilloskop der Ausrichtung von Loop-Ende und -Anfang',
     seamStart: 'Start',
@@ -1378,13 +1389,9 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     sidebarAnalyzingFallback: 'Analysiere…',
     sidebarCancel: 'Abbrechen',
     sidebarFindSeams: 'Übergänge finden',
+    sidebarReanalyzeTitle: 'Übergänge neu suchen',
     sidebarEmptyAnalyzing: 'Suche nach musikalischen Loop-Punkten…',
     sidebarEmptyIdle: 'Auf „Übergänge finden“ klicken, um Loops automatisch zu erkennen.',
-    sidebarDiagAria: 'Übergangsqualität',
-    sidebarDiagMelody: 'Melodie',
-    sidebarDiagRhythm: 'Rhythmus',
-    sidebarDiagSound: 'Klang',
-    sidebarDiagSeam: 'Übergang',
 
     transportRegionAria: 'Transport und Export',
     transportPlay: 'Abspielen',

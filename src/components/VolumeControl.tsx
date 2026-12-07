@@ -1,3 +1,4 @@
+import type React from 'react'
 import { Volume1, Volume2, VolumeX } from 'lucide-react'
 import { useI18n } from '../lib/i18n'
 
@@ -29,6 +30,8 @@ export function VolumeControl({
   const { t } = useI18n()
   const isSilent = muted || volume === 0
   const effectiveVolume = muted ? 0 : volume
+  const volumePct = Math.round(effectiveVolume * 100)
+  const resolvedSliderTitle = sliderTitle ? `${sliderTitle} · ${volumePct}%` : `${volumePct}%`
 
   return (
     <div className={className} aria-label={regionAriaLabel}>
@@ -57,10 +60,11 @@ export function VolumeControl({
         value={effectiveVolume}
         disabled={disabled}
         aria-label={sliderAriaLabel}
-        title={sliderTitle}
+        aria-valuetext={`${volumePct}%`}
+        title={resolvedSliderTitle}
+        style={{ '--range-progress': `${volumePct}%` } as React.CSSProperties}
         onChange={(event) => onChangeVolume(Number(event.target.value))}
       />
-      <span className="transport-volume-value">{Math.round(effectiveVolume * 100)}%</span>
     </div>
   )
 }

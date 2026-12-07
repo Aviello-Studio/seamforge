@@ -70,6 +70,16 @@ export function TitleBar({
   }
 
   const channelLabel = audio === null ? '' : formatChannelLabel(audio.channels, locale)
+  const specSummary =
+    audio === null
+      ? ''
+      : [
+          formatSampleRateLocalized(audio.sampleRate, locale),
+          audio.bitDepth !== null ? `${audio.bitDepth}-bit` : null,
+          channelLabel,
+        ]
+          .filter(Boolean)
+          .join(' · ')
 
   return (
     <header className="titlebar" data-tauri-drag-region>
@@ -98,18 +108,14 @@ export function TitleBar({
           <>
             <span
               className="titlebar-filename"
-              title={audio.fileName}
+              title={`${audio.fileName} · ${specSummary}`}
               data-tauri-drag-region
             >
               {audio.fileName}
             </span>
-            <div className="titlebar-chips" data-tauri-drag-region>
-              <span className="chip">{formatSampleRateLocalized(audio.sampleRate, locale)}</span>
-              {audio.bitDepth !== null && (
-                <span className="chip">{audio.bitDepth}-bit</span>
-              )}
-              <span className="chip">{channelLabel}</span>
-            </div>
+            <span className="titlebar-specs" title={specSummary} data-tauri-drag-region>
+              {specSummary}
+            </span>
           </>
         )}
       </div>

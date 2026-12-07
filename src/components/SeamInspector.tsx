@@ -1,11 +1,12 @@
-import { useEffect, useRef } from 'react'
-import { AlertTriangle, Magnet } from 'lucide-react'
+import type React from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { AlertTriangle, ChevronDown, Magnet, SlidersHorizontal } from 'lucide-react'
 import type { AnalysisRegime, CrossfadeCurve, SeamMetrics, SeamPreviewData } from '../api/types'
 import { computeMaxCrossfadeMs } from '../lib/analysis'
 import { prepareCanvas2d } from '../lib/canvas'
 import { useElementSize } from '../lib/dom'
 import { clamp, formatTimeDetailed } from '../lib/format'
-import { useI18n } from '../lib/i18n'
+import { type TranslationMap, useI18n } from '../lib/i18n'
 
 export interface SeamInspectorProps {
   preview: SeamPreviewData | null
@@ -17,6 +18,7 @@ export interface SeamInspectorProps {
   crossfadeMs: number
   curve: CrossfadeCurve
   disabled?: boolean
+  defaultFineTuneOpen?: boolean
   onChangeStart: (nextStart: number) => void
   onChangeEnd: (nextEnd: number) => void
   onSnapBoundary: (which: 'start' | 'end') => void
@@ -26,18 +28,36 @@ export interface SeamInspectorProps {
 
 const NUDGE_STEPS_MS = [-10, -1, 1, 10] as const
 
-function formatScorePercent(
-  value: number,
-  goodMin: number,
-  midMin: number,
-): { label: string; tone: 'is-good' | 'is-mid' | 'is-bad' } {
-  if (!Number.isFinite(value)) {
-    return { label: '—', tone: 'is-mid' }
-  }
+function normalizePercent(value: number): number {
+  if (!Number.isFinite(value)) return Number.NaN
   const scaled = Math.abs(value) <= 1.001 ? value * 100 : value
-  const pct = Math.round(clamp(scaled, 0, 100))
-  const tone = pct >= goodMin ? 'is-good' : pct >= midMin ? 'is-mid' : 'is-bad'
-  return { label: `${pct}%`, tone }
+  return clamp(scaled, 0, 100)
+}
+
+function formatSeamQuality(
+  preview: SeamPreviewData | null,
+  t: TranslationMap,
+): { label: string; score: string; tone: 'is-good' | 'is-mid' | 'is-bad' | ''; tooltip?: string } {
+  if (!preview) {
+    return { label: '', score: '—', tone: '' }
+  }
+  const align = normalizePercent(preview.phaseCorrelation)
+  const smooth = normalizePercent(preview.seamContinuity)
+  if (!Number.isFinite(align) && !Number.isFinite(smooth)) {
+    return { label: '', score: '—', tone: '' }
+  }
+  const alignPct = Math.round(Number.isFinite(align) ? align : smooth)
+  const smoothPct = Math.round(Number.isFinite(smooth) ? smooth : align)
+  const combined = Math.round(clamp(alignPct * 0.45 + smoothPct * 0.55, 0, 100))
+  const tone = combined >= 82 ? 'is-good' : combined >= 60 ? 'is-mid' : 'is-bad'
+  const label =
+    tone === 'is-good'
+      ? t.seamQualitySeamless
+      : tone === 'is-mid'
+        ? t.seamQualityGood
+        : t.seamQualityRough
+  const tooltip = `${t.seamMetricAlignment} ${alignPct}% · ${t.seamMetricSmoothness} ${smoothPct}%`
+  return { label, score: `${combined}%`, tone, tooltip }
 }
 
 function drawPolyline(
@@ -84,6 +104,7 @@ export function SeamInspector({
   crossfadeMs,
   curve,
   disabled = false,
+  defaultFineTuneOpen = false,
   onChangeStart,
   onChangeEnd,
   onSnapBoundary,
@@ -94,9 +115,11 @@ export function SeamInspector({
   const scopeWrapRef = useRef<HTMLDivElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const size = useElementSize(scopeWrapRef)
+  const [fineTuneOpen, setFineTuneOpen] = useState(defaultFineTuneOpen)
 
   const maxMs = computeMaxCrossfadeMs(start, end)
   const clampedCrossfade = clamp(Math.round(crossfadeMs), 5, maxMs)
+  const crossfadePct = maxMs > 5 ? clamp(((clampedCrossfade - 5) / (maxMs - 5)) * 100, 0, 100) : 0
 
   useEffect(() => {
     const ctx = prepareCanvas2d(canvasRef.current, size.width, size.height)
@@ -110,9 +133,9 @@ export function SeamInspector({
     const halfH = Math.max(10, midY - padY)
 
     const bgGrad = ctx.createLinearGradient(0, 0, 0, height)
-    bgGrad.addColorStop(0, '#0b0d11')
-    bgGrad.addColorStop(0.5, '#0f1218')
-    bgGrad.addColorStop(1, '#0b0d11')
+    bgGrad.addColorStop(0, '#080a0f')
+    bgGrad.addColorStop(0.5, '#0d1018')
+    bgGrad.addColorStop(1, '#080a0f')
     ctx.fillStyle = bgGrad
     ctx.fillRect(0, 0, width, height)
 
@@ -182,8 +205,7 @@ export function SeamInspector({
     )
   }, [preview, size])
 
-  const alignmentMetric = preview ? formatScorePercent(preview.phaseCorrelation, 70, 35) : null
-  const continuityMetric = preview ? formatScorePercent(preview.seamContinuity, 80, 55) : null
+  const seamQuality = formatSeamQuality(preview, t)
   const showVocalWarning =
     seamMetrics != null &&
     Number.isFinite(seamMetrics.vocalCutRisk) &&
@@ -237,13 +259,10 @@ export function SeamInspector({
               <span>{t.seamVocalWarning}</span>
             </span>
           )}
-          <span className={`seam-metric ${alignmentMetric?.tone ?? ''}`}>
-            <span>{t.seamMetricAlignment}</span>
-            <strong>{alignmentMetric ? alignmentMetric.label : '—'}</strong>
-          </span>
-          <span className={`seam-metric ${continuityMetric?.tone ?? ''}`}>
-            <span>{t.seamMetricSmoothness}</span>
-            <strong>{continuityMetric ? continuityMetric.label : '—'}</strong>
+          <span className={`seam-metric ${seamQuality.tone}`} title={seamQuality.tooltip}>
+            {seamQuality.tone && <i className="quality-dot" aria-hidden="true" />}
+            {seamQuality.label && <span>{seamQuality.label}</span>}
+            <strong>{seamQuality.score}</strong>
           </span>
         </div>
       </div>
@@ -256,46 +275,6 @@ export function SeamInspector({
         </div>
 
         <div className="seam-controls">
-          <div className="seam-control-group">
-            {boundaryRows.map((row) => (
-              <div key={row.which} className="boundary-row">
-                <div className="boundary-row-head">
-                  <span className="boundary-label">
-                    <i className={`boundary-dot ${row.dotClass}`} aria-hidden="true" />
-                    {row.label}
-                  </span>
-                  <output className="boundary-value">{formatTimeDetailed(row.value)}</output>
-                </div>
-                <div className="nudge-group" role="group" aria-label={row.nudgeAria}>
-                  {NUDGE_STEPS_MS.map((step) => (
-                    <button
-                      key={step}
-                      type="button"
-                      className="nudge-btn"
-                      disabled={disabled}
-                      title={`${step > 0 ? `+${step}` : step} ${t.unitMs}`}
-                      onClick={() => row.onNudge(step)}
-                    >
-                      {step > 0 ? `+${step}` : step}
-                    </button>
-                  ))}
-                  <button
-                    type="button"
-                    className="btn btn--secondary btn--icon nudge-snap-btn"
-                    disabled={disabled}
-                    title={t.seamSnapTitle}
-                    aria-label={row.snapAria}
-                    onClick={() => onSnapBoundary(row.which)}
-                  >
-                    <Magnet size={13} strokeWidth={1.85} aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-
-          <div className="seam-divider" aria-hidden="true" />
-
           <div className="seam-control-group">
             <div className="seam-slider-row">
               <div className="boundary-row-head">
@@ -315,6 +294,7 @@ export function SeamInspector({
                 step={1}
                 value={clampedCrossfade}
                 disabled={disabled}
+                style={{ '--range-progress': `${crossfadePct.toFixed(1)}%` } as React.CSSProperties}
                 onChange={(event) => onChangeCrossfade(Number(event.target.value))}
               />
             </div>
@@ -344,6 +324,69 @@ export function SeamInspector({
                 </button>
               </div>
             </div>
+          </div>
+
+          <div className="seam-finetune-section">
+            <button
+              type="button"
+              className={`seam-finetune-toggle ${fineTuneOpen ? 'is-open' : ''}`}
+              aria-expanded={fineTuneOpen}
+              aria-controls="seam-fine-tune-panel"
+              title={t.seamFineTuneTitle}
+              disabled={disabled}
+              onClick={() => setFineTuneOpen((prev) => !prev)}
+            >
+              <span className="seam-finetune-toggle-label">
+                <SlidersHorizontal size={12} strokeWidth={1.9} aria-hidden="true" />
+                <span>{t.seamFineTune}</span>
+              </span>
+              <ChevronDown
+                size={13}
+                strokeWidth={2}
+                className={`seam-finetune-chevron ${fineTuneOpen ? 'is-open' : ''}`}
+                aria-hidden="true"
+              />
+            </button>
+
+            {fineTuneOpen && (
+              <div id="seam-fine-tune-panel" className="seam-finetune-body">
+                {boundaryRows.map((row) => (
+                  <div key={row.which} className="boundary-row">
+                    <div className="boundary-row-head">
+                      <span className="boundary-label">
+                        <i className={`boundary-dot ${row.dotClass}`} aria-hidden="true" />
+                        {row.label}
+                      </span>
+                      <output className="boundary-value">{formatTimeDetailed(row.value)}</output>
+                    </div>
+                    <div className="nudge-group" role="group" aria-label={row.nudgeAria}>
+                      {NUDGE_STEPS_MS.map((step) => (
+                        <button
+                          key={step}
+                          type="button"
+                          className="nudge-btn"
+                          disabled={disabled}
+                          title={`${step > 0 ? `+${step}` : step} ${t.unitMs}`}
+                          onClick={() => row.onNudge(step)}
+                        >
+                          {step > 0 ? `+${step}` : step}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        className="btn btn--secondary btn--icon nudge-snap-btn"
+                        disabled={disabled}
+                        title={t.seamSnapTitle}
+                        aria-label={row.snapAria}
+                        onClick={() => onSnapBoundary(row.which)}
+                      >
+                        <Magnet size={13} strokeWidth={1.85} aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       </div>

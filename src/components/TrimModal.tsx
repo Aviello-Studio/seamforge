@@ -328,6 +328,10 @@ export function TrimModal({
 
   const selectionDuration = Math.max(0, trimEnd - trimStart)
   const channelLabel = formatChannelLabel(pending.channels, locale)
+  const startSliderMax = Math.max(0.001, pending.duration - minGap)
+  const startSliderPct = clamp((trimStart / startSliderMax) * 100, 0, 100)
+  const endSliderSpan = Math.max(0.001, pending.duration - minGap)
+  const endSliderPct = clamp(((trimEnd - minGap) / endSliderSpan) * 100, 0, 100)
 
   return (
     <div
@@ -394,6 +398,7 @@ export function TrimModal({
                 max={Math.max(0, pending.duration - minGap)}
                 step={0.01}
                 value={trimStart}
+                style={{ '--range-progress': `${startSliderPct.toFixed(1)}%` } as React.CSSProperties}
                 onChange={(event) => updateTrimStart(Number(event.target.value))}
               />
             </label>
@@ -410,6 +415,7 @@ export function TrimModal({
                 max={pending.duration}
                 step={0.01}
                 value={trimEnd}
+                style={{ '--range-progress': `${endSliderPct.toFixed(1)}%` } as React.CSSProperties}
                 onChange={(event) => updateTrimEnd(Number(event.target.value))}
               />
             </label>

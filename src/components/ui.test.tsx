@@ -1,12 +1,27 @@
 import { useRef } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import type { ExportMode, LoopCandidate } from '../api/types'
+import type { AudioSummary, ExportMode, LoopCandidate } from '../api/types'
 import { I18nProvider } from '../lib/i18n'
 import { CandidateSidebar } from './CandidateSidebar'
 import { SeamInspector } from './SeamInspector'
+import { TitleBar } from './TitleBar'
 import { TransportBar } from './TransportBar'
 import { WaveformCanvas } from './WaveformCanvas'
+
+const SAMPLE_AUDIO: AudioSummary = {
+  fileName: 'midnight-pulse.wav',
+  filePath: 'C:/audio/midnight-pulse.wav',
+  sampleRate: 44100,
+  channels: 2,
+  duration: 24.0,
+  bitDepth: 24,
+  formatLabel: 'WAV',
+  peaks: [
+    [-0.5, 0.5],
+    [-0.4, 0.4],
+  ],
+}
 
 const SAMPLE_CANDIDATE: LoopCandidate = {
   id: 1,
@@ -35,8 +50,23 @@ const SAMPLE_CANDIDATE: LoopCandidate = {
   barPhase: 2,
 }
 
+describe('TitleBar SSR smoke', () => {
+  it('renders audio specs as a single quiet caption instead of boxed chips', () => {
+    const html = renderToStaticMarkup(
+      <I18nProvider initialLocale="en">
+        <TitleBar audio={SAMPLE_AUDIO} onOpenFile={vi.fn()} onClearFile={vi.fn()} />
+      </I18nProvider>,
+    )
+
+    expect(html).toContain('midnight-pulse.wav')
+    expect(html).toContain('44.1 kHz · 24-bit · Stereo')
+    expect(html).toContain('class="titlebar-specs"')
+    expect(html).not.toContain('titlebar-chips')
+  })
+})
+
 describe('CandidateSidebar SSR smoke', () => {
-  it('renders AnalysisMode buttons, odd-meter 7/8, 4 core musical metrics, and vocal warning', () => {
+  it('renders AnalysisMode buttons, odd-meter 7/8, compact quality badge, vocal warning, and inline refresh when results exist', () => {
     const html = renderToStaticMarkup(
       <I18nProvider initialLocale="en">
         <CandidateSidebar
@@ -65,13 +95,41 @@ describe('CandidateSidebar SSR smoke', () => {
     expect(html).toContain('Vocal')
     expect(html).toContain('Ambient')
     expect(html).toContain('134.5 BPM · 7/8')
-    expect(html).toContain('Melody')
-    expect(html).toContain('Sound')
-    expect(html).toContain('Seam')
-    expect(html).toContain('87%')
+    expect(html).toContain('92%')
+    expect(html).toContain('4 bars')
+    expect(html).toContain('1150 ms')
     expect(html).toContain('Cuts vocal')
-    expect(html).not.toContain('Phrase')
-    expect(html).not.toContain('Bar phase')
+    expect(html).toContain('aria-label="Re-analyze seams"')
+    expect(html).not.toContain('Find seams')
+    expect(html).not.toContain('diag-grid')
+    expect(html).not.toContain('Melody')
+    expect(html).not.toContain('Sound')
+  })
+
+  it('shows primary Find seams CTA when no candidates exist yet', () => {
+    const html = renderToStaticMarkup(
+      <I18nProvider initialLocale="en">
+        <CandidateSidebar
+          candidates={[]}
+          selectedId={null}
+          analyzing={false}
+          progress={0}
+          progressStage=""
+          bpm={null}
+          beatsPerBar={null}
+          hasAudio={true}
+          analysisMode="auto"
+          regime={null}
+          onChangeAnalysisMode={vi.fn()}
+          onAnalyze={vi.fn()}
+          onCancelAnalysis={vi.fn()}
+          onSelectCandidate={vi.fn()}
+        />
+      </I18nProvider>,
+    )
+
+    expect(html).toContain('Find seams')
+    expect(html).not.toContain('aria-label="Re-analyze seams"')
   })
 
   it('hides BPM and meter on beatlessContinuous regime', () => {
@@ -103,7 +161,7 @@ describe('CandidateSidebar SSR smoke', () => {
 })
 
 describe('SeamInspector SSR smoke', () => {
-  it('allows crossfade slider up to 1200 ms, shows localized blend controls, and hides noisy DSP telemetry', () => {
+  it('shows single human-friendly quality pill, crossfade/blend controls, and keeps fine-tune collapsed by default', () => {
     const html = renderToStaticMarkup(
       <I18nProvider initialLocale="en">
         <SeamInspector
@@ -135,30 +193,31 @@ describe('SeamInspector SSR smoke', () => {
 
     expect(html).toContain('max="1200"')
     expect(html).toContain('1150 ms')
-    expect(html).toContain('Match')
-    expect(html).toContain('91%')
-    expect(html).toContain('Smoothness')
-    expect(html).toContain('88%')
+    expect(html).toContain('Seamless')
+    expect(html).toContain('89%')
+    expect(html).toContain('title="Match 91% · Smoothness 88%"')
     expect(html).toContain('Cuts vocal')
     expect(html).toContain('Linear')
     expect(html).toContain('Smooth')
-    expect(html).not.toContain('Sub-bass')
-    expect(html).not.toContain('Energy')
-    expect(html).not.toContain('Beat jitter')
+    expect(html).toContain('Fine-tune')
+    expect(html).toContain('aria-expanded="false"')
+    expect(html).not.toContain('id="seam-fine-tune-panel"')
+    expect(html).not.toContain('nudge-group')
   })
 
-  it('hides vocal warning when vocal risk is low and handles null preview safely', () => {
-    const cleanHtml = renderToStaticMarkup(
+  it('reveals Start and End millisecond nudge and snap controls when fine-tune is open', () => {
+    const html = renderToStaticMarkup(
       <I18nProvider initialLocale="en">
         <SeamInspector
           preview={null}
           seamMetrics={{ ...SAMPLE_CANDIDATE.seamMetrics!, vocalCutRisk: 0.05 }}
           regime="beatlessContinuous"
-          start={0}
-          end={1}
+          start={2.0}
+          end={3.0}
           duration={10}
           crossfadeMs={40}
           curve="constantGain"
+          defaultFineTuneOpen={true}
           onChangeStart={vi.fn()}
           onChangeEnd={vi.fn()}
           onSnapBoundary={vi.fn()}
@@ -168,9 +227,16 @@ describe('SeamInspector SSR smoke', () => {
       </I18nProvider>,
     )
 
-    expect(cleanHtml).toContain('max="450"')
-    expect(cleanHtml).toContain('—')
-    expect(cleanHtml).not.toContain('Cuts vocal')
+    expect(html).toContain('max="450"')
+    expect(html).toContain('—')
+    expect(html).not.toContain('Cuts vocal')
+    expect(html).toContain('aria-expanded="true"')
+    expect(html).toContain('id="seam-fine-tune-panel"')
+    expect(html).toContain('0:02.000')
+    expect(html).toContain('0:03.000')
+    expect(html).toContain('Fine-adjust start')
+    expect(html).toContain('Fine-adjust end')
+    expect(html).toContain('Align start to zero crossing')
   })
 })
 
@@ -203,8 +269,9 @@ describe('WaveformCanvas SSR smoke', () => {
     )
   }
 
-  it('disables Beats toggle on beatlessContinuous even with non-empty beatTimes', () => {
+  it('hides Fit track at 1.0x zoom and disables Beats toggle on beatlessContinuous', () => {
     const beatlessHtml = renderToStaticMarkup(<WaveformHarness regime="beatlessContinuous" />)
+    expect(beatlessHtml).not.toContain('Fit track')
     expect(beatlessHtml).toContain('Beatless / ambient track — rhythmic beat grid hidden')
     expect(beatlessHtml).toMatch(
       /<button[^>]*disabled=""[^>]*aria-pressed="false"[^>]*title="Beatless[^"]*"[^>]*>[\s\S]*<span>Beats<\/span><\/button>/,
@@ -261,11 +328,13 @@ describe('TransportBar SSR smoke', () => {
     )
   }
 
-  it('renders compact export settings trigger and popover with plain-language hints and WAV quality options', () => {
+  it('renders compact export settings trigger and popover with plain-language hints and quiet volume tooltip', () => {
     const closedHtml = renderToStaticMarkup(<TransportHarness exportMode="taggedWav" />)
     expect(closedHtml).toContain('aria-label="Export settings"')
     expect(closedHtml).toContain('1 file + tags')
     expect(closedHtml).toContain('24-bit')
+    expect(closedHtml).toContain('aria-valuetext="85%"')
+    expect(closedHtml).not.toContain('transport-volume-value')
     expect(closedHtml).not.toContain('id="export-options-popover"')
 
     const openHtml = renderToStaticMarkup(

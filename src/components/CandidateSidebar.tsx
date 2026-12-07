@@ -1,4 +1,4 @@
-import { AlertTriangle, Sparkles, X } from 'lucide-react'
+import { AlertTriangle, RefreshCw, Sparkles, X } from 'lucide-react'
 import type { AnalysisMode, AnalysisRegime, LoopCandidate } from '../api/types'
 import { classifyVocalCutRisk, formatTimeSignature } from '../lib/analysis'
 import { clamp, formatTime } from '../lib/format'
@@ -97,6 +97,8 @@ export function CandidateSidebar({
   }
   const bpmTooltip = bpmTooltipParts.join(' · ') || undefined
 
+  const hasResults = candidates.length > 0
+
   return (
     <section className="panel sidebar-panel" aria-label={t.sidebarRegionAria}>
       <div className="panel-header sidebar-header">
@@ -108,7 +110,7 @@ export function CandidateSidebar({
             </span>
           )}
           {bpm !== null && regime !== 'beatlessContinuous' && (
-            <span className="chip chip--accent" title={bpmTooltip}>
+            <span className="sidebar-bpm-meta" title={bpmTooltip}>
               {bpm.toFixed(1)} BPM{timeSignature ? ` · ${timeSignature}` : ''}
             </span>
           )}
@@ -116,20 +118,35 @@ export function CandidateSidebar({
       </div>
 
       <div className="sidebar-action">
-        <div className="mode-toggle" role="group" aria-label={t.sidebarModeAria}>
-          {modeOptions.map((opt) => (
+        <div className="sidebar-mode-row">
+          <div className="mode-toggle" role="group" aria-label={t.sidebarModeAria}>
+            {modeOptions.map((opt) => (
+              <button
+                key={opt.mode}
+                type="button"
+                className={`mode-toggle-btn ${analysisMode === opt.mode ? 'is-active' : ''}`}
+                aria-pressed={analysisMode === opt.mode}
+                disabled={analyzing || !hasAudio}
+                title={opt.title}
+                onClick={() => onChangeAnalysisMode(opt.mode)}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          {hasResults && !analyzing && (
             <button
-              key={opt.mode}
               type="button"
-              className={`mode-toggle-btn ${analysisMode === opt.mode ? 'is-active' : ''}`}
-              aria-pressed={analysisMode === opt.mode}
-              disabled={analyzing || !hasAudio}
-              title={opt.title}
-              onClick={() => onChangeAnalysisMode(opt.mode)}
+              className="btn btn--ghost btn--icon sidebar-refresh-btn"
+              onClick={onAnalyze}
+              disabled={!hasAudio}
+              title={t.sidebarReanalyzeTitle}
+              aria-label={t.sidebarReanalyzeTitle}
             >
-              {opt.label}
+              <RefreshCw size={13} strokeWidth={1.9} aria-hidden="true" />
             </button>
-          ))}
+          )}
         </div>
 
         {analyzing ? (
@@ -156,7 +173,7 @@ export function CandidateSidebar({
               <span>{t.sidebarCancel}</span>
             </button>
           </div>
-        ) : (
+        ) : !hasResults ? (
           <button
             type="button"
             className="btn btn--primary sidebar-action-btn"
@@ -166,10 +183,10 @@ export function CandidateSidebar({
             <Sparkles size={14} strokeWidth={1.85} aria-hidden="true" />
             <span>{t.sidebarFindSeams}</span>
           </button>
-        )}
+        ) : null}
       </div>
 
-      {candidates.length === 0 ? (
+      {!hasResults ? (
         <div className="sidebar-empty">
           <p>{analyzing ? t.sidebarEmptyAnalyzing : t.sidebarEmptyIdle}</p>
         </div>
@@ -184,15 +201,6 @@ export function CandidateSidebar({
             const showVocalRiskCue = metrics !== undefined && toPercent(metrics.vocalCutRisk) >= 25
             const vocalRiskTone = metrics ? classifyVocalCutRisk(metrics.vocalCutRisk) : ''
 
-            const diagRows = isSelected
-              ? [
-                  { label: t.sidebarDiagMelody, value: toPercent(candidate.diagnostics.harmony) },
-                  { label: t.sidebarDiagRhythm, value: toPercent(candidate.diagnostics.rhythm) },
-                  { label: t.sidebarDiagSound, value: toPercent(candidate.diagnostics.timbre) },
-                  { label: t.sidebarDiagSeam, value: toPercent(candidate.diagnostics.phase) },
-                ]
-              : []
-
             return (
               <button
                 key={candidate.id}
@@ -204,12 +212,15 @@ export function CandidateSidebar({
               >
                 <div className="candidate-card-top">
                   <span className="candidate-index">
-                    <kbd className="kbd">{index + 1}</kbd>
+                    <kbd className="kbd candidate-rank">{index + 1}</kbd>
                     <span className="candidate-card-range">
                       {formatTime(candidate.start)} → {formatTime(candidate.end)}
                     </span>
                   </span>
-                  <span className={`candidate-confidence ${confidenceTier(conf)}`}>{conf}%</span>
+                  <span className={`candidate-confidence ${confidenceTier(conf)}`}>
+                    <i className="quality-dot" aria-hidden="true" />
+                    <span>{conf}%</span>
+                  </span>
                 </div>
 
                 <div className="candidate-card-meta">
@@ -222,31 +233,13 @@ export function CandidateSidebar({
                   </span>
                 </div>
 
-                {isSelected && (
-                  <>
-                    <div className="diag-grid" aria-label={t.sidebarDiagAria}>
-                      {diagRows.map((row) => (
-                        <div key={row.label} className="diag-row">
-                          <div className="diag-row-head">
-                            <span className="diag-label">{row.label}</span>
-                            <span className="diag-value">{row.value}%</span>
-                          </div>
-                          <span className="diag-bar" aria-hidden="true">
-                            <span className="diag-bar-fill" style={{ width: `${row.value}%` }} />
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-
-                    {showVocalRiskCue && (
-                      <div className="candidate-cues">
-                        <span className={`candidate-cue ${vocalRiskTone}`}>
-                          <AlertTriangle size={11} strokeWidth={2} aria-hidden="true" />
-                          <span>{t.seamVocalWarning}</span>
-                        </span>
-                      </div>
-                    )}
-                  </>
+                {showVocalRiskCue && (
+                  <div className="candidate-cues">
+                    <span className={`candidate-cue ${vocalRiskTone}`}>
+                      <AlertTriangle size={11} strokeWidth={2} aria-hidden="true" />
+                      <span>{t.seamVocalWarning}</span>
+                    </span>
+                  </div>
                 )}
               </button>
             )
