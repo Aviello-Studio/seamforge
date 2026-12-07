@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, ChevronDown, Magnet, SlidersHorizontal } from 'lucide-react'
 import type { AnalysisRegime, CrossfadeCurve, SeamMetrics, SeamPreviewData } from '../api/types'
 import { computeMaxCrossfadeMs } from '../lib/analysis'
-import { prepareCanvas2d } from '../lib/canvas'
+import { drawRoundedRect, prepareCanvas2d } from '../lib/canvas'
 import { useElementSize } from '../lib/dom'
 import { clamp, formatTimeDetailed } from '../lib/format'
 import { type TranslationMap, useI18n } from '../lib/i18n'
@@ -60,6 +60,33 @@ function formatSeamQuality(
   return { label, score: `${combined}%`, tone, tooltip }
 }
 
+function drawWaveRegionFill(
+  ctx: CanvasRenderingContext2D,
+  samples: number[],
+  padX: number,
+  plotW: number,
+  midY: number,
+  halfH: number,
+  amplitudeScale: number,
+  fillStyle: CanvasGradient | string,
+) {
+  if (samples.length < 2) return
+  ctx.save()
+  ctx.beginPath()
+  const lastIdx = samples.length - 1
+  ctx.moveTo(padX, midY)
+  for (let i = 0; i < samples.length; i += 1) {
+    const x = padX + (i / lastIdx) * plotW
+    const y = midY - clamp(samples[i] * amplitudeScale, -1, 1) * halfH
+    ctx.lineTo(x, y)
+  }
+  ctx.lineTo(padX + plotW, midY)
+  ctx.closePath()
+  ctx.fillStyle = fillStyle
+  ctx.fill()
+  ctx.restore()
+}
+
 function drawPolyline(
   ctx: CanvasRenderingContext2D,
   samples: number[],
@@ -68,7 +95,7 @@ function drawPolyline(
   midY: number,
   halfH: number,
   amplitudeScale: number,
-  strokeStyle: string,
+  strokeStyle: CanvasGradient | string,
   lineWidth: number,
   glowColor?: string,
 ) {
@@ -81,7 +108,7 @@ function drawPolyline(
   ctx.lineCap = 'round'
   if (glowColor) {
     ctx.shadowColor = glowColor
-    ctx.shadowBlur = 6
+    ctx.shadowBlur = 7
   }
 
   const lastIdx = samples.length - 1
@@ -93,6 +120,83 @@ function drawPolyline(
   }
   ctx.stroke()
   ctx.restore()
+}
+
+function drawCrossfadeGuides(
+  ctx: CanvasRenderingContext2D,
+  fadeStartX: number,
+  fadeEndX: number,
+  plotTop: number,
+  plotBottom: number,
+  curve: CrossfadeCurve,
+) {
+  const span = fadeEndX - fadeStartX
+  if (span < 12) return
+  const steps = Math.max(16, Math.min(48, Math.round(span / 4)))
+  const height = plotBottom - plotTop
+
+  const drawCurve = (incoming: boolean, color: string) => {
+    ctx.save()
+    ctx.beginPath()
+    ctx.strokeStyle = color
+    ctx.lineWidth = 1.25
+    ctx.setLineDash([4, 4])
+    for (let i = 0; i <= steps; i += 1) {
+      const u = i / steps
+      const gain =
+        curve === 'equalPower'
+          ? incoming
+            ? Math.sin(u * Math.PI * 0.5)
+            : Math.cos(u * Math.PI * 0.5)
+          : incoming
+            ? u
+            : 1 - u
+      const x = fadeStartX + u * span
+      const y = plotBottom - gain * height
+      if (i === 0) ctx.moveTo(x, y)
+      else ctx.lineTo(x, y)
+    }
+    ctx.stroke()
+    ctx.restore()
+  }
+
+  drawCurve(false, 'rgba(240, 164, 68, 0.34)')
+  drawCurve(true, 'rgba(96, 180, 248, 0.34)')
+}
+
+function drawCanvasPill(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  centerX: number,
+  topY: number,
+  canvasWidth: number,
+  bgColor: string,
+  borderColor: string,
+  textColor: string,
+): { left: number; right: number } {
+  ctx.save()
+  ctx.font = '600 10.5px "Segoe UI", system-ui, -apple-system, sans-serif'
+  const textW = ctx.measureText(text).width
+  const padX = 7
+  const pillW = textW + padX * 2
+  const pillH = 18
+  const minX = 8
+  const maxX = Math.max(minX, canvasWidth - pillW - 8)
+  const x = clamp(centerX - pillW / 2, minX, maxX)
+
+  drawRoundedRect(ctx, x, topY, pillW, pillH, 9)
+  ctx.fillStyle = bgColor
+  ctx.fill()
+  ctx.strokeStyle = borderColor
+  ctx.lineWidth = 1
+  ctx.stroke()
+
+  ctx.fillStyle = textColor
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillText(text, x + pillW / 2, topY + pillH / 2 + 0.5)
+  ctx.restore()
+  return { left: x, right: x + pillW }
 }
 
 export function SeamInspector({
@@ -127,25 +231,28 @@ export function SeamInspector({
 
     const { width, height } = size
     const padX = 14
-    const padY = 14
+    const topBarH = 26
+    const bottomPad = 14
     const plotW = Math.max(1, width - padX * 2)
-    const midY = height / 2
-    const halfH = Math.max(10, midY - padY)
+    const plotTop = topBarH + 4
+    const plotBottom = Math.max(plotTop + 20, height - bottomPad)
+    const midY = (plotTop + plotBottom) / 2
+    const halfH = Math.max(10, (plotBottom - plotTop) / 2 - 4)
 
     const bgGrad = ctx.createLinearGradient(0, 0, 0, height)
     bgGrad.addColorStop(0, '#080a0f')
-    bgGrad.addColorStop(0.5, '#0d1018')
+    bgGrad.addColorStop(0.55, '#0d111a')
     bgGrad.addColorStop(1, '#080a0f')
     ctx.fillStyle = bgGrad
     ctx.fillRect(0, 0, width, height)
 
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.035)'
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.03)'
     ctx.lineWidth = 1
     ctx.beginPath()
-    ctx.moveTo(padX, midY - halfH * 0.5)
-    ctx.lineTo(width - padX, midY - halfH * 0.5)
-    ctx.moveTo(padX, midY + halfH * 0.5)
-    ctx.lineTo(width - padX, midY + halfH * 0.5)
+    ctx.moveTo(padX, midY - halfH * 0.55)
+    ctx.lineTo(width - padX, midY - halfH * 0.55)
+    ctx.moveTo(padX, midY + halfH * 0.55)
+    ctx.lineTo(width - padX, midY + halfH * 0.55)
     ctx.stroke()
 
     ctx.strokeStyle = 'rgba(236, 239, 244, 0.12)'
@@ -156,28 +263,53 @@ export function SeamInspector({
 
     if (!preview || preview.blended.length < 2) return
 
-    const fadeStartX = padX + clamp(preview.crossfadeStartRatio, 0, 1) * plotW
-    const fadeEndX = padX + clamp(preview.crossfadeEndRatio, 0, 1) * plotW
+    const fadeStartRatio = clamp(preview.crossfadeStartRatio, 0, 1)
+    const fadeEndRatio = clamp(preview.crossfadeEndRatio, fadeStartRatio, 1)
+    const fadeStartX = padX + fadeStartRatio * plotW
+    const fadeEndX = padX + fadeEndRatio * plotW
+    const fadeMidX = (fadeStartX + fadeEndX) / 2
+
+    if (fadeStartX > 0) {
+      ctx.fillStyle = 'rgba(240, 164, 68, 0.035)'
+      ctx.fillRect(0, 0, fadeStartX, height)
+    }
+    if (fadeEndX < width) {
+      ctx.fillStyle = 'rgba(96, 180, 248, 0.035)'
+      ctx.fillRect(fadeEndX, 0, width - fadeEndX, height)
+    }
 
     if (fadeEndX > fadeStartX) {
       const fadeGrad = ctx.createLinearGradient(fadeStartX, 0, fadeEndX, 0)
-      fadeGrad.addColorStop(0, 'rgba(229, 154, 60, 0.05)')
-      fadeGrad.addColorStop(0.5, 'rgba(229, 154, 60, 0.11)')
-      fadeGrad.addColorStop(1, 'rgba(93, 163, 224, 0.06)')
+      fadeGrad.addColorStop(0, 'rgba(240, 164, 68, 0.09)')
+      fadeGrad.addColorStop(0.5, 'rgba(241, 244, 249, 0.075)')
+      fadeGrad.addColorStop(1, 'rgba(96, 180, 248, 0.09)')
       ctx.fillStyle = fadeGrad
       ctx.fillRect(fadeStartX, 0, fadeEndX - fadeStartX, height)
 
       ctx.save()
-      ctx.strokeStyle = 'rgba(229, 154, 60, 0.32)'
+      ctx.strokeStyle = 'rgba(240, 164, 68, 0.3)'
       ctx.lineWidth = 1
       ctx.setLineDash([3, 3])
       ctx.beginPath()
-      ctx.moveTo(fadeStartX, 0)
-      ctx.lineTo(fadeStartX, height)
-      ctx.moveTo(fadeEndX, 0)
-      ctx.lineTo(fadeEndX, height)
+      ctx.moveTo(fadeStartX, topBarH)
+      ctx.lineTo(fadeStartX, height - 4)
+      ctx.stroke()
+
+      ctx.strokeStyle = 'rgba(96, 180, 248, 0.3)'
+      ctx.beginPath()
+      ctx.moveTo(fadeEndX, topBarH)
+      ctx.lineTo(fadeEndX, height - 4)
+      ctx.stroke()
+
+      ctx.strokeStyle = 'rgba(241, 244, 249, 0.22)'
+      ctx.setLineDash([2, 4])
+      ctx.beginPath()
+      ctx.moveTo(fadeMidX, topBarH + 2)
+      ctx.lineTo(fadeMidX, height - 4)
       ctx.stroke()
       ctx.restore()
+
+      drawCrossfadeGuides(ctx, fadeStartX, fadeEndX, plotTop + 4, plotBottom - 4, curve)
     }
 
     let peakAbs = 0
@@ -187,10 +319,42 @@ export function SeamInspector({
         if (a > peakAbs) peakAbs = a
       }
     }
-    const amplitudeScale = peakAbs > 0.001 ? Math.min(3.2, 0.9 / peakAbs) : 1
+    const amplitudeScale = peakAbs > 0.001 ? Math.min(3.2, 0.88 / peakAbs) : 1
 
-    drawPolyline(ctx, preview.tail, padX, plotW, midY, halfH, amplitudeScale, 'rgba(229, 154, 60, 0.68)', 1.25)
-    drawPolyline(ctx, preview.head, padX, plotW, midY, halfH, amplitudeScale, 'rgba(93, 163, 224, 0.68)', 1.25)
+    const waveFillGrad = ctx.createLinearGradient(padX, 0, padX + plotW, 0)
+    waveFillGrad.addColorStop(0, 'rgba(240, 164, 68, 0.16)')
+    waveFillGrad.addColorStop(fadeStartRatio, 'rgba(240, 164, 68, 0.13)')
+    waveFillGrad.addColorStop((fadeStartRatio + fadeEndRatio) * 0.5, 'rgba(241, 244, 249, 0.14)')
+    waveFillGrad.addColorStop(fadeEndRatio, 'rgba(96, 180, 248, 0.13)')
+    waveFillGrad.addColorStop(1, 'rgba(96, 180, 248, 0.16)')
+    drawWaveRegionFill(ctx, preview.blended, padX, plotW, midY, halfH, amplitudeScale, waveFillGrad)
+
+    if (fadeEndX > fadeStartX + 4) {
+      ctx.save()
+      ctx.beginPath()
+      ctx.rect(fadeStartX, plotTop - 2, fadeEndX - fadeStartX, plotBottom - plotTop + 4)
+      ctx.clip()
+
+      const tailFade = ctx.createLinearGradient(fadeStartX, 0, fadeEndX, 0)
+      tailFade.addColorStop(0, 'rgba(240, 164, 68, 0.48)')
+      tailFade.addColorStop(1, 'rgba(240, 164, 68, 0.06)')
+      drawPolyline(ctx, preview.tail, padX, plotW, midY, halfH, amplitudeScale, tailFade, 1.15)
+
+      const headFade = ctx.createLinearGradient(fadeStartX, 0, fadeEndX, 0)
+      headFade.addColorStop(0, 'rgba(96, 180, 248, 0.06)')
+      headFade.addColorStop(1, 'rgba(96, 180, 248, 0.48)')
+      drawPolyline(ctx, preview.head, padX, plotW, midY, halfH, amplitudeScale, headFade, 1.15)
+      ctx.restore()
+    }
+
+    const waveStrokeGrad = ctx.createLinearGradient(padX, 0, padX + plotW, 0)
+    waveStrokeGrad.addColorStop(0, '#f0a444')
+    waveStrokeGrad.addColorStop(Math.max(0, fadeStartRatio - 0.02), '#f0a444')
+    waveStrokeGrad.addColorStop(fadeStartRatio, '#f6f8fc')
+    waveStrokeGrad.addColorStop(fadeEndRatio, '#f6f8fc')
+    waveStrokeGrad.addColorStop(Math.min(1, fadeEndRatio + 0.02), '#60b4f8')
+    waveStrokeGrad.addColorStop(1, '#60b4f8')
+
     drawPolyline(
       ctx,
       preview.blended,
@@ -199,11 +363,42 @@ export function SeamInspector({
       midY,
       halfH,
       amplitudeScale,
-      '#f1f4f9',
-      1.8,
-      'rgba(236, 239, 244, 0.28)',
+      waveStrokeGrad,
+      2.1,
+      'rgba(241, 244, 249, 0.24)',
     )
-  }, [preview, size])
+
+    const crossfadePillText = `${t.seamCrossfade} · ${clampedCrossfade} ${t.unitMs}`
+    const pill = drawCanvasPill(
+      ctx,
+      crossfadePillText,
+      fadeMidX,
+      6,
+      width,
+      'rgba(18, 23, 33, 0.88)',
+      'rgba(241, 244, 249, 0.16)',
+      '#e5eaf2',
+    )
+
+    ctx.save()
+    ctx.font = '600 10px "Segoe UI", system-ui, -apple-system, sans-serif'
+    ctx.textBaseline = 'middle'
+
+    const leftW = ctx.measureText(t.seamLegendTail).width
+    if (pill.left > leftW + 18) {
+      ctx.fillStyle = 'rgba(240, 164, 68, 0.88)'
+      ctx.textAlign = 'left'
+      ctx.fillText(t.seamLegendTail, 10, 15)
+    }
+
+    const rightW = ctx.measureText(t.seamLegendHead).width
+    if (width - pill.right > rightW + 18) {
+      ctx.fillStyle = 'rgba(96, 180, 248, 0.88)'
+      ctx.textAlign = 'right'
+      ctx.fillText(t.seamLegendHead, width - 10, 15)
+    }
+    ctx.restore()
+  }, [preview, size, clampedCrossfade, curve, t])
 
   const seamQuality = formatSeamQuality(preview, t)
   const showVocalWarning =
@@ -243,12 +438,12 @@ export function SeamInspector({
               {t.seamLegendTail}
             </span>
             <span className="seam-legend-item">
-              <i className="seam-swatch seam-swatch--head" aria-hidden="true" />
-              {t.seamLegendHead}
-            </span>
-            <span className="seam-legend-item">
               <i className="seam-swatch seam-swatch--blended" aria-hidden="true" />
               {t.seamLegendBlended}
+            </span>
+            <span className="seam-legend-item">
+              <i className="seam-swatch seam-swatch--head" aria-hidden="true" />
+              {t.seamLegendHead}
             </span>
           </div>
         </div>
