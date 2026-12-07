@@ -58,7 +58,9 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             src-tauri/target/
-          key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
+            e2e/target/
+            src-wasm/target/
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ hashFiles('src-tauri/Cargo.lock', 'e2e/Cargo.lock', 'src-wasm/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-cargo-
 
@@ -67,3 +69,19 @@ jobs:
 
       - name: Typecheck, test (TS + Rust), and build frontend
         run: npm run check
+
+      - name: Check Rust targets with warnings denied
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo check --manifest-path src-tauri/Cargo.toml --all-targets
+
+      - name: Run E2E Rust test suite
+        run: cargo test --manifest-path e2e/Cargo.toml
+
+      - name: Check WASM target with warnings denied
+        if: runner.os == 'Linux'
+        env:
+          RUSTFLAGS: -D warnings -C target-feature=+simd128
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo check --manifest-path src-wasm/Cargo.toml --target wasm32-unknown-unknown

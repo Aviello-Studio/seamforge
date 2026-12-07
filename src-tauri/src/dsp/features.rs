@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use rayon::prelude::*;
 use rustfft::{Fft, FftPlanner, num_complex::Complex};
 
+use super::AnalysisStage;
 use crate::error::AppError;
 
 pub(crate) const NUM_BANDS: usize = 24;
@@ -1286,7 +1287,7 @@ pub(crate) fn extract_features_with_progress(
                 let done = completed_chunks.fetch_add(1, Ordering::Relaxed) + 1;
                 if done == total_chunks || done % 2 == 0 {
                     let frac = (done as f32 / total_chunks as f32).clamp(0.0, 1.0);
-                    on_progress(0.08 + 0.14 * frac, "Спектральный анализ (STFT)");
+                    on_progress(0.08 + 0.14 * frac, AnalysisStage::Features.as_key());
                 }
                 Ok(out)
             },
@@ -1295,7 +1296,7 @@ pub(crate) fn extract_features_with_progress(
 
     let inter: Vec<FrameIntermediate> = chunk_results?.into_iter().flatten().collect();
     check_cancelled(cancel)?;
-    on_progress(0.23, "Разделение гармоник и перкуссии");
+    on_progress(0.23, AnalysisStage::Hpss.as_key());
 
     let mut s_harm = vec![0.0f32; num_frames * HPSS_BINS];
     for (t, f) in inter.iter().enumerate() {
@@ -1307,7 +1308,7 @@ pub(crate) fn extract_features_with_progress(
     let l_p = 25usize;
     let h_comp = compute_hpss_harmonic(&s_harm, num_frames, l_h, l_p);
     check_cancelled(cancel)?;
-    on_progress(0.27, "Анализ хромы и вокальной активности");
+    on_progress(0.27, AnalysisStage::ChromaVocal.as_key());
 
     let mut tuning_accum = [0.0f64; 25];
     for (t, f) in inter.iter().enumerate() {

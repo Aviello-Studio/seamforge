@@ -18,6 +18,50 @@ pub use seam::{
 
 pub type SeamPreview = SeamPreviewData;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnalysisStage {
+    Preparing,
+    Features,
+    Hpss,
+    ChromaVocal,
+    Tempo,
+    Candidates,
+    SeamAlign,
+    Ranking,
+    Rendering,
+    Done,
+}
+
+impl AnalysisStage {
+    pub const fn as_key(self) -> &'static str {
+        match self {
+            Self::Preparing => "preparing",
+            Self::Features => "features",
+            Self::Hpss => "hpss",
+            Self::ChromaVocal => "chromaVocal",
+            Self::Tempo => "tempo",
+            Self::Candidates => "candidates",
+            Self::SeamAlign => "seamAlign",
+            Self::Ranking => "ranking",
+            Self::Rendering => "rendering",
+            Self::Done => "done",
+        }
+    }
+}
+
+pub const ANALYSIS_STAGE_KEYS: &[&str] = &[
+    AnalysisStage::Preparing.as_key(),
+    AnalysisStage::Features.as_key(),
+    AnalysisStage::Hpss.as_key(),
+    AnalysisStage::ChromaVocal.as_key(),
+    AnalysisStage::Tempo.as_key(),
+    AnalysisStage::Candidates.as_key(),
+    AnalysisStage::SeamAlign.as_key(),
+    AnalysisStage::Ranking.as_key(),
+    AnalysisStage::Rendering.as_key(),
+    AnalysisStage::Done.as_key(),
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum CrossfadeCurve {
@@ -149,7 +193,7 @@ pub fn find_musical_loops_with_config(
     }
 
     check_cancelled(cancel)?;
-    on_progress(0.03, "Подготовка аудиосигнала");
+    on_progress(0.03, AnalysisStage::Preparing.as_key());
 
     let sr = data.sample_rate as f64;
     let total_frames = data.frame_count();
@@ -158,7 +202,7 @@ pub fn find_musical_loops_with_config(
     let min_frame_size = features::main_frame_size(data.sample_rate);
 
     if total_frames < min_frame_size || duration < 0.6 {
-        on_progress(1.0, "Анализ завершён");
+        on_progress(1.0, AnalysisStage::Done.as_key());
         return Ok(build_fallback_result(
             duration,
             data.sample_rate,
@@ -173,19 +217,19 @@ pub fn find_musical_loops_with_config(
     }
 
     check_cancelled(cancel)?;
-    on_progress(0.08, "Спектральный анализ (STFT)");
+    on_progress(0.08, AnalysisStage::Features.as_key());
 
     let feat = features::extract_features_with_progress(&pre, cancel, on_progress)?;
     check_cancelled(cancel)?;
-    on_progress(0.30, "Определение темпа и ритмической сетки");
+    on_progress(0.30, AnalysisStage::Tempo.as_key());
 
     let rhythm_res = rhythm::analyze_rhythm(&pre, &feat, config.mode, cancel)?;
 
     check_cancelled(cancel)?;
-    on_progress(0.44, "Анализ гармонии и размера такта");
+    on_progress(0.44, AnalysisStage::Tempo.as_key());
 
     check_cancelled(cancel)?;
-    on_progress(0.56, "Построение матрицы музыкальной похожести");
+    on_progress(0.56, AnalysisStage::Candidates.as_key());
 
     let raw_pool = candidates::discover_candidates(
         &feat,
@@ -196,10 +240,10 @@ pub fn find_musical_loops_with_config(
     );
 
     check_cancelled(cancel)?;
-    on_progress(0.68, "Поиск музыкальных петель");
+    on_progress(0.68, AnalysisStage::Candidates.as_key());
 
     if raw_pool.is_empty() {
-        on_progress(1.0, "Анализ завершён");
+        on_progress(1.0, AnalysisStage::Done.as_key());
         return Ok(build_fallback_result(
             duration,
             data.sample_rate,
@@ -214,7 +258,7 @@ pub fn find_musical_loops_with_config(
     }
 
     check_cancelled(cancel)?;
-    on_progress(0.78, "Фазовая подгонка стереоканалов");
+    on_progress(0.78, AnalysisStage::SeamAlign.as_key());
 
     let total_candidates = raw_pool.len().max(1);
     let done_candidates = AtomicUsize::new(0);
@@ -242,7 +286,7 @@ pub fn find_musical_loops_with_config(
             let done = done_candidates.fetch_add(1, Ordering::Relaxed) + 1;
             if done == total_candidates || done % progress_stride == 0 {
                 let frac = (done as f32 / total_candidates as f32).clamp(0.0, 1.0);
-                on_progress(0.78 + 0.16 * frac, "Фазовая подгонка стереоканалов");
+                on_progress(0.78 + 0.16 * frac, AnalysisStage::SeamAlign.as_key());
             }
             Ok(res)
         })
@@ -250,7 +294,7 @@ pub fn find_musical_loops_with_config(
 
     let mut evaluated = evaluated_res?;
     check_cancelled(cancel)?;
-    on_progress(0.95, "Отбор лучших петель");
+    on_progress(0.95, AnalysisStage::Ranking.as_key());
 
     evaluated.sort_by(|a, b| {
         b.raw_score
@@ -297,7 +341,7 @@ pub fn find_musical_loops_with_config(
         }
     }
 
-    on_progress(1.0, "Анализ завершён");
+    on_progress(1.0, AnalysisStage::Done.as_key());
     Ok(AnalysisResult {
         bpm: (rhythm_res.bpm * 10.0).round() / 10.0,
         beats_per_bar: rhythm_res.beats_per_bar,
@@ -1132,5 +1176,79 @@ mod tests {
         );
         assert_result_finite(&res);
         assert!(!res.candidates.is_empty());
+    }
+
+    #[test]
+    fn find_musical_loops_emits_only_canonical_ascii_stage_keys() {
+        use std::collections::HashSet;
+        use std::sync::Mutex;
+
+        assert_eq!(ANALYSIS_STAGE_KEYS.len(), 10);
+        let unique: HashSet<&str> = ANALYSIS_STAGE_KEYS.iter().copied().collect();
+        assert_eq!(unique.len(), 10, "stage keys must be unique");
+        for &key in ANALYSIS_STAGE_KEYS {
+            assert!(key.is_ascii(), "stage key must be ASCII: {key}");
+        }
+
+        let sr = 44_100u32;
+        let beat_sec = 0.5;
+        let total = sr as usize * 10;
+        let mut ch = vec![0.0f32; total];
+        for (i, sample) in ch.iter_mut().enumerate() {
+            let t = i as f64 / sr as f64;
+            let in_beat = t % beat_sec;
+            let kick = (2.0 * PI * 65.0 * in_beat).sin() * (-in_beat * 20.0).exp() * 0.5;
+            let pad = (2.0 * PI * 220.0 * t).sin() * 0.25;
+            *sample = (kick + pad) as f32;
+        }
+        let audio = make_audio(vec![ch.clone(), ch], sr);
+        let cancel = AtomicBool::new(false);
+        let recorded: Mutex<Vec<(f32, String)>> = Mutex::new(Vec::new());
+
+        let res = find_musical_loops(&audio, &cancel, &|progress, stage| {
+            recorded
+                .lock()
+                .expect("record progress")
+                .push((progress, stage.to_string()));
+        })
+        .expect("analysis ok");
+        assert_result_finite(&res);
+
+        let events = recorded.into_inner().expect("recorded events");
+        assert!(!events.is_empty(), "analysis must emit progress events");
+        for (progress, stage) in &events {
+            assert!(
+                progress.is_finite() && (0.0..=1.0).contains(progress),
+                "progress out of bounds: {progress}"
+            );
+            assert!(stage.is_ascii(), "emitted stage must be ASCII: {stage}");
+            assert!(
+                ANALYSIS_STAGE_KEYS.contains(&stage.as_str()),
+                "emitted stage '{stage}' not in ANALYSIS_STAGE_KEYS"
+            );
+        }
+
+        let emitted: HashSet<&str> = events.iter().map(|(_, s)| s.as_str()).collect();
+        for required in [
+            "preparing",
+            "features",
+            "hpss",
+            "chromaVocal",
+            "tempo",
+            "candidates",
+            "seamAlign",
+            "ranking",
+            "done",
+        ] {
+            assert!(
+                emitted.contains(required),
+                "expected analysis to emit stage '{required}', got {emitted:?}"
+            );
+        }
+        assert_eq!(
+            events.last().map(|(_, s)| s.as_str()),
+            Some("done"),
+            "final emitted stage must be 'done'"
+        );
     }
 }

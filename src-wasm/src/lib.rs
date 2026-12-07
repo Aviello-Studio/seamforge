@@ -1,8 +1,10 @@
 mod audio_io;
 
+#[allow(dead_code)]
 #[path = "../../src-tauri/src/error.rs"]
 mod error;
 
+#[allow(dead_code, unused_imports)]
 #[path = "../../src-tauri/src/dsp/mod.rs"]
 mod dsp;
 

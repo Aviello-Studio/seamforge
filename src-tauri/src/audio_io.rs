@@ -109,6 +109,13 @@ fn decode_temp_wav_as(tmp_wav: &Path, original_path: &Path) -> Result<AudioData,
     Ok(data)
 }
 
+fn decode_error_detail(err: &AppError) -> String {
+    match err {
+        AppError::Decode(msg) => msg.clone(),
+        other => other.to_string(),
+    }
+}
+
 pub fn decode_audio_file(path: &Path) -> Result<AudioData, AppError> {
     if !path.exists() {
         return Err(AppError::Io(std::io::Error::new(
@@ -117,32 +124,44 @@ pub fn decode_audio_file(path: &Path) -> Result<AudioData, AppError> {
         )));
     }
 
-    match decode_with_symphonia(path) {
-        Ok(data) => Ok(data),
-        Err(symphonia_err) => {
-            #[cfg(windows)]
-            let fallback_err = match decode_with_media_foundation(path) {
+    let symphonia_err = match decode_with_symphonia(path) {
+        Ok(data) => return Ok(data),
+        Err(err) => err,
+    };
+
+    #[cfg(windows)]
+    let (platform_label, platform_err) = match decode_with_media_foundation(path) {
+        Ok(data) => return Ok(data),
+        Err(err) => ("Media Foundation", err),
+    };
+
+    #[cfg(not(windows))]
+    let (platform_label, platform_err) = {
+        #[cfg(target_os = "macos")]
+        let label = "afconvert";
+        #[cfg(not(target_os = "macos"))]
+        let label = "Platform decoder";
+
+        match crate::platform_decode::decode_platform_fallback(path) {
+            Ok(guard) => match decode_temp_wav_as(guard.path(), path) {
                 Ok(data) => return Ok(data),
-                Err(mf_err) => AppError::Decode(format!(
-                    "Failed to extract audio track ({symphonia_err}; Media Foundation: {mf_err})"
-                )),
-            };
-            #[cfg(not(windows))]
-            let fallback_err = match crate::platform_decode::decode_platform_fallback(path) {
-                Ok(guard) => match decode_temp_wav_as(guard.path(), path) {
-                    Ok(data) => return Ok(data),
-                    Err(err) => err,
-                },
-                Err(_) => symphonia_err,
-            };
-
-            if let Ok(data) = decode_with_system_ffmpeg(path) {
-                return Ok(data);
-            }
-
-            Err(fallback_err)
+                Err(err) => (label, err),
+            },
+            Err(err) => (label, err),
         }
-    }
+    };
+
+    let ffmpeg_err = match decode_with_system_ffmpeg(path) {
+        Ok(data) => return Ok(data),
+        Err(err) => err,
+    };
+
+    Err(AppError::Decode(format!(
+        "All decoders failed (Symphonia: {}; {platform_label}: {}; ffmpeg: {})",
+        decode_error_detail(&symphonia_err),
+        decode_error_detail(&platform_err),
+        decode_error_detail(&ffmpeg_err),
+    )))
 }
 
 fn decode_with_symphonia(path: &Path) -> Result<AudioData, AppError> {
@@ -568,7 +587,7 @@ fn decode_with_media_foundation(path: &Path) -> Result<AudioData, AppError> {
 }
 
 fn decode_with_system_ffmpeg(path: &Path) -> Result<AudioData, AppError> {
-    use std::process::{Command, Stdio};
+    use std::process::Command;
 
     let tmp_wav = crate::platform_decode::TempDecodedWav::new(
         crate::platform_decode::next_temp_wav_path("ffmpeg"),
@@ -578,10 +597,7 @@ fn decode_with_system_ffmpeg(path: &Path) -> Result<AudioData, AppError> {
     cmd.args(["-v", "error", "-nostdin", "-y", "-i"])
         .arg(path)
         .args(["-vn", "-map", "0:a:0", "-c:a", "pcm_f32le"])
-        .arg(tmp_wav.path())
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
+        .arg(tmp_wav.path());
 
     #[cfg(windows)]
     {
@@ -590,9 +606,11 @@ fn decode_with_system_ffmpeg(path: &Path) -> Result<AudioData, AppError> {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    let output = cmd
-        .output()
-        .map_err(|err| AppError::Decode(format!("ffmpeg unavailable: {err}")))?;
+    let output = crate::platform_decode::run_command_with_timeout(
+        &mut cmd,
+        "ffmpeg",
+        crate::platform_decode::DECODE_SUBPROCESS_TIMEOUT,
+    )?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1716,6 +1734,34 @@ mod tests {
         assert!(
             jump < 0.015,
             "DC-biased TaggedWav should transition smoothly at Intro->Loop junction, got jump={jump}"
+        );
+    }
+
+    #[test]
+    fn decode_audio_file_reports_all_attempted_decoders_on_invalid_file() {
+        let path = temp_wav_path("invalid_payload");
+        std::fs::write(&path, b"not a valid audio stream").expect("write invalid test file");
+        let err = decode_audio_file(&path).expect_err("invalid file must fail decoding");
+        let _ = std::fs::remove_file(&path);
+
+        assert!(
+            matches!(err, AppError::Decode(_)),
+            "expected AppError::Decode, got {err:?}"
+        );
+        let msg = err.to_string();
+        assert!(msg.contains("Symphonia"), "missing Symphonia error: {msg}");
+        assert!(msg.contains("ffmpeg"), "missing ffmpeg error: {msg}");
+        #[cfg(windows)]
+        assert!(
+            msg.contains("Media Foundation"),
+            "missing Media Foundation error: {msg}"
+        );
+        #[cfg(target_os = "macos")]
+        assert!(msg.contains("afconvert"), "missing afconvert error: {msg}");
+        #[cfg(not(any(windows, target_os = "macos")))]
+        assert!(
+            msg.contains("Platform decoder"),
+            "missing Platform decoder error: {msg}"
         );
     }
 }
