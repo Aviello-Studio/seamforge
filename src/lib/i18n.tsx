@@ -147,13 +147,10 @@ export interface TranslationMap {
   transportExportIntroTag: string
   transportExportLoopTag: string
   transportWavFormatAria: string
-  transportWav16: string
   transportWav16Short: string
   transportWav16Hint: string
-  transportWav24: string
   transportWav24Short: string
   transportWav24Hint: string
-  transportWav32: string
   transportWav32Short: string
   transportWav32Hint: string
   transportExport: string
@@ -361,13 +358,10 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     transportExportIntroTag: 'Intro',
     transportExportLoopTag: 'Loop',
     transportWavFormatAria: 'WAV format',
-    transportWav16: 'WAV 16-bit',
     transportWav16Short: '16-bit',
     transportWav16Hint: 'Compact CD-quality WAV · keeps original sample rate',
-    transportWav24: 'WAV 24-bit',
     transportWav24Short: '24-bit',
     transportWav24Hint: 'Recommended for games and video editing · keeps original sample rate',
-    transportWav32: 'WAV 32-bit float',
     transportWav32Short: '32-bit float',
     transportWav32Hint: 'Maximum headroom for further DAW mixing · keeps original sample rate',
     transportExport: 'Export WAV',
@@ -574,13 +568,10 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     transportExportIntroTag: 'Интро',
     transportExportLoopTag: 'Петля',
     transportWavFormatAria: 'Формат WAV',
-    transportWav16: 'WAV 16-bit',
     transportWav16Short: '16-bit',
     transportWav16Hint: 'Компактный CD-стандарт · исходная частота сохраняется',
-    transportWav24: 'WAV 24-bit',
     transportWav24Short: '24-bit',
     transportWav24Hint: 'Оптимально для игр, монтажа и студий · исходная частота сохраняется',
-    transportWav32: 'WAV 32-bit float',
     transportWav32Short: '32-bit float',
     transportWav32Hint: 'Максимальный запас для дальнейшей обработки в DAW · исходная частота',
     transportExport: 'Экспорт WAV',
@@ -787,13 +778,10 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     transportExportIntroTag: '前奏',
     transportExportLoopTag: '循环',
     transportWavFormatAria: 'WAV 格式',
-    transportWav16: 'WAV 16-bit',
     transportWav16Short: '16-bit',
     transportWav16Hint: '标准 CD 音质，体积更小 · 保留原始采样率',
-    transportWav24: 'WAV 24-bit',
     transportWav24Short: '24-bit',
     transportWav24Hint: '推荐用于游戏与视频制作 · 保留原始采样率',
-    transportWav32: 'WAV 32-bit float',
     transportWav32Short: '32-bit float',
     transportWav32Hint: '最高动态余量，适合 DAW 二次混音 · 保留原始采样率',
     transportExport: '导出 WAV',
@@ -1000,13 +988,10 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     transportExportIntroTag: 'イントロ',
     transportExportLoopTag: 'ループ',
     transportWavFormatAria: 'WAV 形式',
-    transportWav16: 'WAV 16-bit',
     transportWav16Short: '16-bit',
     transportWav16Hint: '軽量な CD 品質 · 元のサンプルレートを維持',
-    transportWav24: 'WAV 24-bit',
     transportWav24Short: '24-bit',
     transportWav24Hint: 'ゲーム制作・映像編集に最適 · 元のサンプルレートを維持',
-    transportWav32: 'WAV 32-bit float',
     transportWav32Short: '32-bit float',
     transportWav32Hint: 'DAW での後処理に最適な最高精度 · 元のサンプルレートを維持',
     transportExport: 'WAV 書き出し',
@@ -1213,13 +1198,10 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     transportExportIntroTag: 'Intro',
     transportExportLoopTag: 'Bucle',
     transportWavFormatAria: 'Formato WAV',
-    transportWav16: 'WAV 16-bit',
     transportWav16Short: '16-bit',
     transportWav16Hint: 'Calidad CD compacta · conserva la frecuencia original',
-    transportWav24: 'WAV 24-bit',
     transportWav24Short: '24-bit',
     transportWav24Hint: 'Recomendado para juegos y edición · conserva la frecuencia original',
-    transportWav32: 'WAV 32-bit float',
     transportWav32Short: '32-bit float',
     transportWav32Hint: 'Máximo margen para edición en DAW · conserva la frecuencia original',
     transportExport: 'Exportar WAV',
@@ -1426,13 +1408,10 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
     transportExportIntroTag: 'Intro',
     transportExportLoopTag: 'Loop',
     transportWavFormatAria: 'WAV-Format',
-    transportWav16: 'WAV 16-bit',
     transportWav16Short: '16-bit',
     transportWav16Hint: 'Kompakte CD-Qualität · Original-Abtastrate bleibt erhalten',
-    transportWav24: 'WAV 24-bit',
     transportWav24Short: '24-bit',
     transportWav24Hint: 'Empfohlen für Spiele und Videoschnitt · Original-Abtastrate bleibt erhalten',
-    transportWav32: 'WAV 32-bit float',
     transportWav32Short: '32-bit float',
     transportWav32Hint: 'Maximaler Headroom für DAW-Nachbearbeitung · Original-Abtastrate',
     transportExport: 'WAV exportieren',
