@@ -26,12 +26,13 @@ import {
 } from './api/backend'
 import type {
   AnalysisMode,
-  AnalysisRegime,
+  AnalysisResult,
   AudioSummary,
   CrossfadeCurve,
   ExportMode,
   LoopCandidate,
   PlaybackMode,
+  PlaybackState,
   SeamPreviewData,
   WavFormat,
 } from './api/types'
@@ -44,6 +45,7 @@ import { TransportBar } from './components/TransportBar'
 import { TrimModal } from './components/TrimModal'
 import { WaveformCanvas } from './components/WaveformCanvas'
 import { computeMaxCrossfadeMs } from './lib/analysis'
+import { isTextEditableTarget } from './lib/dom'
 import { clamp, defaultExportFileName } from './lib/format'
 import { interpolate, useI18n } from './lib/i18n'
 
@@ -51,20 +53,26 @@ type ConfirmAction =
   | { type: 'clear' }
   | { type: 'replace'; path: string; fileName: string }
 
+const EMPTY_CANDIDATES: LoopCandidate[] = []
+const EMPTY_BEATS: number[] = []
+
 function fileNameFromPath(path: string): string {
   const parts = path.split(/[\\/]/)
   return parts[parts.length - 1] || path
 }
 
-function isTextEditableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false
-  if (target.isContentEditable) return true
-  if (target.tagName === 'TEXTAREA') return true
-  if (target.tagName === 'INPUT') {
-    const type = (target as HTMLInputElement).type.toLowerCase()
-    return !['range', 'button', 'checkbox', 'radio', 'submit', 'reset', 'file', 'color'].includes(type)
+function defaultAuditionPoint(loopStart: number, loopEnd: number): number {
+  return Math.max(loopStart, loopEnd - Math.min(2.5, (loopEnd - loopStart) * 0.35))
+}
+
+function readSavedVolume(): number {
+  try {
+    const saved = window.localStorage.getItem('seamforge.volume')
+    const parsed = saved === null ? Number.NaN : Number(saved)
+    return Number.isFinite(parsed) ? clamp(parsed, 0, 1) : 0.85
+  } catch {
+    return 0.85
   }
-  return false
 }
 
 function App() {
@@ -86,35 +94,42 @@ function App() {
   const [analysisMode, setAnalysisMode] = useState<AnalysisMode>('auto')
   const [progress, setProgress] = useState(0)
   const [progressStage, setProgressStage] = useState('')
-  const [bpm, setBpm] = useState<number | null>(null)
-  const [beatsPerBar, setBeatsPerBar] = useState<number | null>(null)
-  const [beatTimes, setBeatTimes] = useState<number[]>([])
-  const [downbeatOffset, setDownbeatOffset] = useState(0)
-  const [regime, setRegime] = useState<AnalysisRegime | null>(null)
-  const [meterConfidence, setMeterConfidence] = useState<number | null>(null)
-  const [bpmConfidence, setBpmConfidence] = useState<number | null>(null)
+  const [analysis, setAnalysis] = useState<AnalysisResult | null>(null)
   const [showBeats, setShowBeats] = useState(true)
-  const [candidates, setCandidates] = useState<LoopCandidate[]>([])
   const [selectedCandidateId, setSelectedCandidateId] = useState<number | null>(null)
 
   const [isPlaying, setIsPlaying] = useState(false)
   const [playbackMode, setPlaybackMode] = useState<PlaybackMode>('idle')
   const [audioAvailable, setAudioAvailable] = useState(true)
-  const [volume, setVolume] = useState<number>(() => {
-    try {
-      const saved = window.localStorage.getItem('seamforge.volume')
-      const parsed = saved === null ? Number.NaN : Number(saved)
-      return Number.isFinite(parsed) ? clamp(parsed, 0, 1) : 0.85
-    } catch {
-      return 0.85
-    }
-  })
+  const [volume, setVolume] = useState<number>(readSavedVolume)
   const [muted, setMuted] = useState(false)
   const [exportMode, setExportMode] = useState<ExportMode>('loopOnly')
   const [exportFormat, setExportFormat] = useState<WavFormat>('pcm24')
   const [exporting, setExporting] = useState(false)
   const [statusText, setStatusText] = useState('')
+
   const statusTimerRef = useRef<number | null>(null)
+  const playheadRef = useRef(0)
+  const loopOffsetRef = useRef(0)
+  const analysisRunIdRef = useRef(0)
+  const seamUpdateTimerRef = useRef<number | null>(null)
+  const seamRequestIdRef = useRef(0)
+
+  const candidates = analysis?.candidates ?? EMPTY_CANDIDATES
+  const beatTimes = analysis?.beatTimes ?? EMPTY_BEATS
+  const duration = audio?.duration ?? 0
+  const maxCrossfadeMs = computeMaxCrossfadeMs(start, end)
+  const effectiveCrossfadeMs = clamp(crossfadeMs, 5, maxCrossfadeMs)
+  const loopDuration = seamPreview?.loopDuration ?? Math.max(0, end - start - effectiveCrossfadeMs / 1000)
+  const selectedCandidate = candidates.find((c) => c.id === selectedCandidateId) ?? null
+
+  const applyPlaybackState = useCallback((state: PlaybackState) => {
+    setIsPlaying(state.playing)
+    setPlaybackMode(state.mode)
+    setAudioAvailable(state.audioAvailable)
+    playheadRef.current = state.positionSec
+    loopOffsetRef.current = state.loopOffsetSec
+  }, [])
 
   const flashStatus = useCallback((text: string, durationMs = 3500) => {
     if (statusTimerRef.current !== null) {
@@ -129,18 +144,6 @@ function App() {
       }, durationMs)
     }
   }, [])
-
-  const playheadRef = useRef(0)
-  const loopOffsetRef = useRef(0)
-  const analysisRunIdRef = useRef(0)
-  const seamUpdateTimerRef = useRef<number | null>(null)
-  const seamRequestIdRef = useRef(0)
-
-  const duration = audio?.duration ?? 0
-  const maxCrossfadeMs = computeMaxCrossfadeMs(start, end)
-  const effectiveCrossfadeMs = clamp(crossfadeMs, 5, maxCrossfadeMs)
-  const loopDuration = seamPreview?.loopDuration ?? Math.max(0, end - start - effectiveCrossfadeMs / 1000)
-  const selectedCandidate = candidates.find((c) => c.id === selectedCandidateId) ?? null
 
   const syncSeamNow = useCallback(
     async (nextStart: number, nextEnd: number, nextFadeMs: number, nextCurve: CrossfadeCurve) => {
@@ -160,27 +163,41 @@ function App() {
     [t],
   )
 
-  const scheduleSeamSync = useCallback(
-    (nextStart: number, nextEnd: number, nextFadeMs: number, nextCurve: CrossfadeCurve) => {
-      if (seamUpdateTimerRef.current !== null) {
-        window.clearTimeout(seamUpdateTimerRef.current)
-      }
-      seamUpdateTimerRef.current = window.setTimeout(() => {
-        seamUpdateTimerRef.current = null
-        void syncSeamNow(nextStart, nextEnd, nextFadeMs, nextCurve)
-      }, 45)
+  const scheduleSeamSync = (
+    nextStart: number,
+    nextEnd: number,
+    nextFadeMs: number,
+    nextCurve: CrossfadeCurve,
+  ) => {
+    if (seamUpdateTimerRef.current !== null) {
+      window.clearTimeout(seamUpdateTimerRef.current)
+    }
+    seamUpdateTimerRef.current = window.setTimeout(() => {
+      seamUpdateTimerRef.current = null
+      void syncSeamNow(nextStart, nextEnd, nextFadeMs, nextCurve)
+    }, 45)
+  }
+
+  const applyCandidate = useCallback(
+    async (candidate: LoopCandidate) => {
+      setSelectedCandidateId(candidate.id)
+      setStart(candidate.start)
+      setEnd(candidate.end)
+      setCrossfadeMs(candidate.crossfadeMs)
+      setCurve(candidate.curve)
+      await syncSeamNow(candidate.start, candidate.end, candidate.crossfadeMs, candidate.curve)
+      const auditionPoint = defaultAuditionPoint(candidate.start, candidate.end)
+      playheadRef.current = auditionPoint
+      loopOffsetRef.current = Math.max(0, auditionPoint - candidate.start)
+      return auditionPoint
     },
     [syncSeamNow],
   )
 
   useEffect(() => {
     return () => {
-      if (seamUpdateTimerRef.current !== null) {
-        window.clearTimeout(seamUpdateTimerRef.current)
-      }
-      if (statusTimerRef.current !== null) {
-        window.clearTimeout(statusTimerRef.current)
-      }
+      if (seamUpdateTimerRef.current !== null) window.clearTimeout(seamUpdateTimerRef.current)
+      if (statusTimerRef.current !== null) window.clearTimeout(statusTimerRef.current)
     }
   }, [])
 
@@ -188,16 +205,14 @@ function App() {
     void setPlaybackVolume(muted ? 0 : volume).catch(() => undefined)
     try {
       window.localStorage.setItem('seamforge.volume', volume.toFixed(2))
-    } catch {
-      // Ignore storage errors
-    }
+    } catch {}
   }, [muted, volume])
 
-  const handleChangeVolume = useCallback((nextVolume: number) => {
+  const handleChangeVolume = (nextVolume: number) => {
     const clamped = clamp(nextVolume, 0, 1)
     setVolume(clamped)
     if (clamped > 0) setMuted(false)
-  }, [])
+  }
 
   const handleToggleMute = useCallback(() => {
     setMuted((prev) => {
@@ -206,7 +221,6 @@ function App() {
     })
   }, [volume])
 
-  // Subscribe to backend analysis progress events
   useEffect(() => {
     let active = true
     let unlisten: (() => void) | undefined
@@ -224,7 +238,7 @@ function App() {
     }
   }, [])
 
-  // Poll native audio playhead smoothly while playing (updates ref, never re-renders App at 60 FPS)
+  // Poll playhead into refs so playback does not re-render App on every tick.
   useEffect(() => {
     if (!isPlaying || !isTauriRuntime()) return
     let stopped = false
@@ -243,9 +257,7 @@ function App() {
           setPlaybackMode(state.mode)
           return
         }
-      } catch {
-        // Ignore transient poll errors during shutdown
-      }
+      } catch {}
       if (!stopped) {
         timerId = window.setTimeout(() => void poll(), 24)
       }
@@ -311,7 +323,7 @@ function App() {
     }
   }, [isLoadingFile, openPath, t])
 
-  const handleClearProject = useCallback(async () => {
+  const handleClearProject = async () => {
     analysisRunIdRef.current += 1
     seamRequestIdRef.current += 1
     if (seamUpdateTimerRef.current !== null) {
@@ -333,20 +345,13 @@ function App() {
     setEnd(0)
     setCrossfadeMs(40)
     setCurve('constantGain')
-    setBpm(null)
-    setBeatsPerBar(null)
-    setBeatTimes([])
-    setDownbeatOffset(0)
-    setRegime(null)
-    setMeterConfidence(null)
-    setBpmConfidence(null)
-    setCandidates([])
+    setAnalysis(null)
     setSelectedCandidateId(null)
     setLoadError(null)
     setStatusText(t.statusReady)
-  }, [t])
+  }
 
-  const handleConfirmAction = useCallback(async () => {
+  const handleConfirmAction = async () => {
     const action = confirmAction
     if (!action) return
     setConfirmAction(null)
@@ -355,9 +360,8 @@ function App() {
     } else {
       await openPath(action.path)
     }
-  }, [confirmAction, handleClearProject, openPath])
+  }
 
-  // Subscribe to native Tauri OS drag-and-drop
   useEffect(() => {
     let active = true
     let unlisten: (() => void) | undefined
@@ -395,77 +399,51 @@ function App() {
     }
   }, [audio, isLoadingFile, openPath, pendingAudio, t])
 
-  const handleCancelTrim = useCallback(async () => {
+  const handleCancelTrim = async () => {
     await pausePlayback().catch(() => undefined)
     await cancelTrim().catch(() => undefined)
     setIsPlaying(false)
     setPlaybackMode('idle')
     setPendingAudio(null)
     setStatusText(audio ? t.statusTrimCancelled : t.statusReady)
-  }, [audio, t])
+  }
 
-  const handleConfirmTrim = useCallback(
-    async (trimStart: number, trimEnd: number) => {
-      await pausePlayback().catch(() => undefined)
-      setIsPlaying(false)
-      setPlaybackMode('idle')
-      try {
-        const trimmed = await applyTrim(trimStart, trimEnd)
-        setPendingAudio(null)
-        setAudio(trimmed)
-        setStart(0)
-        setEnd(trimmed.duration)
-        setCrossfadeMs(40)
-        setCurve('constantGain')
-        setCandidates([])
-        setSelectedCandidateId(null)
-        setBpm(null)
-        setBeatsPerBar(null)
-        setBeatTimes([])
-        setDownbeatOffset(0)
-        setRegime(null)
-        setMeterConfidence(null)
-        setBpmConfidence(null)
-        playheadRef.current = 0
-        loopOffsetRef.current = 0
-        setStatusText('')
-        await syncSeamNow(0, trimmed.duration, 40, 'constantGain')
-      } catch (error) {
-        setStatusText(`${t.errorTrimPrefix}: ${String(error)}`)
-      }
-    },
-    [syncSeamNow, t],
-  )
+  const handleConfirmTrim = async (trimStart: number, trimEnd: number) => {
+    await pausePlayback().catch(() => undefined)
+    setIsPlaying(false)
+    setPlaybackMode('idle')
+    try {
+      const trimmed = await applyTrim(trimStart, trimEnd)
+      setPendingAudio(null)
+      setAudio(trimmed)
+      setStart(0)
+      setEnd(trimmed.duration)
+      setCrossfadeMs(40)
+      setCurve('constantGain')
+      setAnalysis(null)
+      setSelectedCandidateId(null)
+      playheadRef.current = 0
+      loopOffsetRef.current = 0
+      setStatusText('')
+      await syncSeamNow(0, trimmed.duration, 40, 'constantGain')
+    } catch (error) {
+      setStatusText(`${t.errorTrimPrefix}: ${String(error)}`)
+    }
+  }
 
   const handleSelectCandidate = useCallback(
     async (candidate: LoopCandidate) => {
-      setSelectedCandidateId(candidate.id)
-      setStart(candidate.start)
-      setEnd(candidate.end)
-      setCrossfadeMs(candidate.crossfadeMs)
-      setCurve(candidate.curve)
-      await syncSeamNow(candidate.start, candidate.end, candidate.crossfadeMs, candidate.curve)
-      const auditionPoint = Math.max(
-        candidate.start,
-        candidate.end - Math.min(2.5, (candidate.end - candidate.start) * 0.35),
-      )
-      playheadRef.current = auditionPoint
-      loopOffsetRef.current = Math.max(0, auditionPoint - candidate.start)
+      const auditionPoint = await applyCandidate(candidate)
       if (isPlaying) {
         const state = await playLoop(auditionPoint).catch(() => null)
-        if (state) {
-          setIsPlaying(state.playing)
-          setPlaybackMode(state.mode)
-          playheadRef.current = state.positionSec
-          loopOffsetRef.current = state.loopOffsetSec
-        }
+        if (state) applyPlaybackState(state)
       }
       setStatusText('')
     },
-    [isPlaying, syncSeamNow],
+    [applyCandidate, applyPlaybackState, isPlaying],
   )
 
-  const handleAnalyze = useCallback(async () => {
+  const handleAnalyze = async () => {
     if (!audio || analyzing) return
     const runId = ++analysisRunIdRef.current
     setAnalyzing(true)
@@ -475,24 +453,9 @@ function App() {
     try {
       const result = await analyzeLoops({ mode: analysisMode })
       if (runId !== analysisRunIdRef.current) return
-      setBpm(result.bpm)
-      setBeatsPerBar(result.beatsPerBar)
-      setBeatTimes(result.beatTimes)
-      setDownbeatOffset(result.downbeatOffset ?? 0)
-      setRegime(result.regime ?? null)
-      setMeterConfidence(result.meterConfidence ?? null)
-      setBpmConfidence(result.bpmConfidence ?? null)
-      setCandidates(result.candidates)
+      setAnalysis(result)
       if (result.candidates.length > 0) {
-        const best = result.candidates[0]
-        setSelectedCandidateId(best.id)
-        setStart(best.start)
-        setEnd(best.end)
-        setCrossfadeMs(best.crossfadeMs)
-        setCurve(best.curve)
-        await syncSeamNow(best.start, best.end, best.crossfadeMs, best.curve)
-        playheadRef.current = Math.max(best.start, best.end - Math.min(2.5, (best.end - best.start) * 0.35))
-        loopOffsetRef.current = Math.max(0, playheadRef.current - best.start)
+        await applyCandidate(result.candidates[0])
         setStatusText('')
       } else {
         flashStatus(t.statusNoSeamsFound, 4000)
@@ -513,174 +476,124 @@ function App() {
         setProgressStage('')
       }
     }
-  }, [analysisMode, analyzing, audio, flashStatus, syncSeamNow, t])
+  }
 
-  const handleCancelAnalysis = useCallback(async () => {
+  const handleCancelAnalysis = async () => {
     analysisRunIdRef.current += 1
     setAnalyzing(false)
     setProgress(0)
     setProgressStage('')
     await cancelAnalysis().catch(() => undefined)
     setStatusText(t.statusAnalysisCancelled)
-  }, [t])
+  }
 
-  const handleChangeBounds = useCallback(
-    (nextStart: number, nextEnd: number) => {
-      if (!audio) return
-      const s = clamp(nextStart, 0, Math.max(0, audio.duration - 0.1))
-      const e = clamp(nextEnd, s + 0.1, audio.duration)
-      const nextMaxFade = computeMaxCrossfadeMs(s, e)
-      const nextFade = clamp(crossfadeMs, 5, nextMaxFade)
-      setStart(s)
-      setEnd(e)
-      if (nextFade !== crossfadeMs) setCrossfadeMs(nextFade)
-      setSelectedCandidateId(null)
-      scheduleSeamSync(s, e, nextFade, curve)
-    },
-    [audio, crossfadeMs, curve, scheduleSeamSync],
-  )
+  const handleChangeBounds = (nextStart: number, nextEnd: number) => {
+    if (!audio) return
+    const s = clamp(nextStart, 0, Math.max(0, audio.duration - 0.1))
+    const e = clamp(nextEnd, s + 0.1, audio.duration)
+    const nextFade = clamp(crossfadeMs, 5, computeMaxCrossfadeMs(s, e))
+    setStart(s)
+    setEnd(e)
+    if (nextFade !== crossfadeMs) setCrossfadeMs(nextFade)
+    setSelectedCandidateId(null)
+    scheduleSeamSync(s, e, nextFade, curve)
+  }
 
-  const handleChangeStart = useCallback(
-    (nextStart: number) => {
-      handleChangeBounds(Math.min(nextStart, end - 0.1), end)
-    },
-    [end, handleChangeBounds],
-  )
+  const handleChangeStart = (nextStart: number) => {
+    handleChangeBounds(Math.min(nextStart, end - 0.1), end)
+  }
 
-  const handleChangeEnd = useCallback(
-    (nextEnd: number) => {
-      handleChangeBounds(start, Math.max(nextEnd, start + 0.1))
-    },
-    [handleChangeBounds, start],
-  )
+  const handleChangeEnd = (nextEnd: number) => {
+    handleChangeBounds(start, Math.max(nextEnd, start + 0.1))
+  }
 
-  const handleSnapBoundary = useCallback(
-    async (which: 'start' | 'end') => {
-      if (!audio) return
-      try {
-        const snapped = await snapToZeroCrossing(which === 'start' ? start : end, which === 'end')
-        if (which === 'start') handleChangeStart(snapped)
-        else handleChangeEnd(snapped)
-        flashStatus(t.statusSnappedZeroCrossing, 2200)
-      } catch (error) {
-        flashStatus(`${t.errorSnapPrefix}: ${String(error)}`, 4000)
-      }
-    },
-    [audio, end, flashStatus, handleChangeEnd, handleChangeStart, start, t],
-  )
+  const handleSnapBoundary = async (which: 'start' | 'end') => {
+    if (!audio) return
+    try {
+      const snapped = await snapToZeroCrossing(which === 'start' ? start : end, which === 'end')
+      if (which === 'start') handleChangeStart(snapped)
+      else handleChangeEnd(snapped)
+      flashStatus(t.statusSnappedZeroCrossing, 2200)
+    } catch (error) {
+      flashStatus(`${t.errorSnapPrefix}: ${String(error)}`, 4000)
+    }
+  }
 
-  const handleChangeCrossfade = useCallback(
-    (ms: number) => {
-      const clamped = clamp(ms, 5, maxCrossfadeMs)
-      setCrossfadeMs(clamped)
-      setSelectedCandidateId(null)
-      scheduleSeamSync(start, end, clamped, curve)
-    },
-    [curve, end, maxCrossfadeMs, scheduleSeamSync, start],
-  )
+  const handleChangeCrossfade = (ms: number) => {
+    const clamped = clamp(ms, 5, maxCrossfadeMs)
+    setCrossfadeMs(clamped)
+    setSelectedCandidateId(null)
+    scheduleSeamSync(start, end, clamped, curve)
+  }
 
-  const handleChangeCurve = useCallback(
-    (nextCurve: CrossfadeCurve) => {
-      if (nextCurve === curve) return
-      setCurve(nextCurve)
-      setSelectedCandidateId(null)
-      void syncSeamNow(start, end, effectiveCrossfadeMs, nextCurve)
-    },
-    [curve, effectiveCrossfadeMs, end, start, syncSeamNow],
-  )
+  const handleChangeCurve = (nextCurve: CrossfadeCurve) => {
+    if (nextCurve === curve) return
+    setCurve(nextCurve)
+    setSelectedCandidateId(null)
+    void syncSeamNow(start, end, effectiveCrossfadeMs, nextCurve)
+  }
 
   const handleTogglePlay = useCallback(async () => {
     if (!audio) return
     try {
       if (isPlaying && playbackMode === 'loop') {
-        const state = await pausePlayback()
-        setIsPlaying(state.playing)
-        setPlaybackMode(state.mode)
-        setAudioAvailable(state.audioAvailable)
-        playheadRef.current = state.positionSec
-        loopOffsetRef.current = state.loopOffsetSec
+        applyPlaybackState(await pausePlayback())
       } else {
         const from =
           playheadRef.current >= start && playheadRef.current < end
             ? playheadRef.current
-            : Math.max(start, end - Math.min(2.5, (end - start) * 0.35))
-        const state = await playLoop(from)
-        setIsPlaying(state.playing)
-        setPlaybackMode(state.mode)
-        setAudioAvailable(state.audioAvailable)
-        playheadRef.current = state.positionSec
-        loopOffsetRef.current = state.loopOffsetSec
+            : defaultAuditionPoint(start, end)
+        applyPlaybackState(await playLoop(from))
       }
     } catch (error) {
       setStatusText(`${t.errorPlaybackPrefix}: ${String(error)}`)
     }
-  }, [audio, end, isPlaying, playbackMode, start, t])
+  }, [applyPlaybackState, audio, end, isPlaying, playbackMode, start, t])
 
   const handleAuditionSeam = useCallback(async () => {
     if (!audio) return
     try {
-      const state = await auditionSeam(2.5)
-      setIsPlaying(state.playing)
-      setPlaybackMode(state.mode)
-      setAudioAvailable(state.audioAvailable)
-      playheadRef.current = state.positionSec
-      loopOffsetRef.current = state.loopOffsetSec
+      applyPlaybackState(await auditionSeam(2.5))
       setStatusText('')
     } catch (error) {
       flashStatus(`${t.errorAuditionPrefix}: ${String(error)}`, 4500)
     }
-  }, [audio, flashStatus, t])
+  }, [applyPlaybackState, audio, flashStatus, t])
 
-  const handleSeek = useCallback(
-    async (timeSec: number) => {
-      if (!audio) return
-      const clamped = clamp(timeSec, start, end)
-      playheadRef.current = clamped
-      loopOffsetRef.current = clamp(clamped - start, 0, Math.max(0, loopDuration))
-      if (isPlaying && playbackMode === 'loop') {
-        try {
-          const state = await seekPlayback(clamped)
-          playheadRef.current = state.positionSec
-          loopOffsetRef.current = state.loopOffsetSec
-        } catch {
-          // Ignore seek race
-        }
-      }
-    },
-    [audio, end, isPlaying, loopDuration, playbackMode, start],
-  )
-
-  const handleTrimPlayPreview = useCallback(
-    async (trimStart: number, trimEnd: number, fromSec?: number) => {
+  const handleSeek = async (timeSec: number) => {
+    if (!audio) return
+    const clamped = clamp(timeSec, start, end)
+    playheadRef.current = clamped
+    loopOffsetRef.current = clamp(clamped - start, 0, Math.max(0, loopDuration))
+    if (isPlaying && playbackMode === 'loop') {
       try {
-        const state = await playTrimPreview(trimStart, trimEnd, fromSec ?? trimStart)
-        setIsPlaying(state.playing)
-        setPlaybackMode(state.mode)
-        setAudioAvailable(state.audioAvailable)
+        const state = await seekPlayback(clamped)
         playheadRef.current = state.positionSec
-      } catch (error) {
-        setStatusText(`${t.errorAuditionPrefix}: ${String(error)}`)
-      }
-    },
-    [t],
-  )
+        loopOffsetRef.current = state.loopOffsetSec
+      } catch {}
+    }
+  }
 
-  const handleTrimPausePreview = useCallback(async () => {
+  const handleTrimPlayPreview = async (trimStart: number, trimEnd: number, fromSec?: number) => {
     try {
-      const state = await pausePlayback()
-      setIsPlaying(state.playing)
-      setPlaybackMode(state.mode)
-      playheadRef.current = state.positionSec
+      applyPlaybackState(await playTrimPreview(trimStart, trimEnd, fromSec ?? trimStart))
+    } catch (error) {
+      setStatusText(`${t.errorAuditionPrefix}: ${String(error)}`)
+    }
+  }
+
+  const handleTrimPausePreview = async () => {
+    try {
+      applyPlaybackState(await pausePlayback())
     } catch {
       setIsPlaying(false)
     }
-  }, [])
+  }
 
   const handleExport = useCallback(async () => {
     if (!audio || exporting) return
     try {
-      const suggested = defaultExportFileName(audio.fileName)
-      const outputPath = await pickSaveWavPath(suggested, {
+      const outputPath = await pickSaveWavPath(defaultExportFileName(audio.fileName), {
         title: t.dialogSaveTitle,
         wavFilter: t.dialogFilterWav,
       })
@@ -715,12 +628,10 @@ function App() {
     }
   }, [audio, exportFormat, exportMode, exporting, flashStatus, t])
 
-  // Global studio keyboard shortcuts when no modal is open
   useEffect(() => {
     if (pendingAudio || confirmAction) return
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null
-      const isTextEditable = isTextEditableTarget(target)
 
       if ((event.ctrlKey || event.metaKey) && event.code === 'KeyO') {
         event.preventDefault()
@@ -733,7 +644,7 @@ function App() {
         void handleExport()
         return
       }
-      if (isTextEditable || !audio) return
+      if (isTextEditableTarget(target) || !audio) return
 
       if (event.code === 'Space' && !event.ctrlKey && !event.metaKey && !event.altKey) {
         event.preventDefault()
@@ -753,8 +664,7 @@ function App() {
         event.preventDefault()
         handleToggleMute()
       } else if (/^Digit[1-8]$/.test(event.code) && !event.ctrlKey && !event.metaKey) {
-        const index = Number(event.code.slice(5)) - 1
-        const candidate = candidates[index]
+        const candidate = candidates[Number(event.code.slice(5)) - 1]
         if (candidate) {
           event.preventDefault()
           void handleSelectCandidate(candidate)
@@ -762,6 +672,7 @@ function App() {
       }
     }
 
+    // Capture phase intercepts Space before a focused button consumes it.
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [
@@ -808,20 +719,20 @@ function App() {
                 playheadRef={playheadRef}
                 isPlaying={isPlaying && playbackMode === 'loop'}
                 beatTimes={beatTimes}
-                beatsPerBar={beatsPerBar}
-                downbeatOffset={downbeatOffset}
-                regime={regime}
+                beatsPerBar={analysis?.beatsPerBar ?? null}
+                downbeatOffset={analysis?.downbeatOffset ?? 0}
+                regime={analysis?.regime ?? null}
                 showBeats={showBeats}
                 disabled={analyzing}
                 onChangeBounds={handleChangeBounds}
-                onSeek={(t) => void handleSeek(t)}
+                onSeek={(timeSec) => void handleSeek(timeSec)}
                 onToggleBeats={() => setShowBeats((prev) => !prev)}
               />
 
               <SeamInspector
                 preview={seamPreview}
                 seamMetrics={selectedCandidate?.seamMetrics ?? null}
-                regime={regime}
+                regime={analysis?.regime ?? null}
                 start={start}
                 end={end}
                 duration={duration}
@@ -843,13 +754,13 @@ function App() {
                 analyzing={analyzing}
                 progress={progress}
                 progressStage={progressStage}
-                bpm={bpm}
-                beatsPerBar={beatsPerBar}
-                hasAudio={Boolean(audio)}
+                bpm={analysis?.bpm ?? null}
+                beatsPerBar={analysis?.beatsPerBar ?? null}
+                hasAudio={true}
                 analysisMode={analysisMode}
-                regime={regime}
-                meterConfidence={meterConfidence}
-                bpmConfidence={bpmConfidence}
+                regime={analysis?.regime ?? null}
+                meterConfidence={analysis?.meterConfidence ?? null}
+                bpmConfidence={analysis?.bpmConfidence ?? null}
                 onChangeAnalysisMode={setAnalysisMode}
                 onAnalyze={() => void handleAnalyze()}
                 onCancelAnalysis={() => void handleCancelAnalysis()}
@@ -875,7 +786,7 @@ function App() {
             statusText={statusText}
             onTogglePlay={() => void handleTogglePlay()}
             onAuditionSeam={() => void handleAuditionSeam()}
-            onSeek={(t) => void handleSeek(t)}
+            onSeek={(timeSec) => void handleSeek(timeSec)}
             onChangeVolume={handleChangeVolume}
             onToggleMute={handleToggleMute}
             onChangeExportMode={setExportMode}
@@ -903,9 +814,7 @@ function App() {
 
       {confirmAction && (
         <ConfirmDialog
-          title={
-            confirmAction.type === 'clear' ? t.confirmClearTitle : t.confirmReplaceTitle
-          }
+          title={confirmAction.type === 'clear' ? t.confirmClearTitle : t.confirmReplaceTitle}
           description={
             confirmAction.type === 'clear'
               ? interpolate(t.confirmClearDesc, { fileName: audio?.fileName ?? '' })

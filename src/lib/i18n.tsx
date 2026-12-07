@@ -18,7 +18,6 @@ export const LOCALES: readonly LocaleOption[] = [
 ] as const
 
 export interface TranslationMap {
-  // TitleBar
   titlebarClear: string
   titlebarClearTitle: string
   titlebarOpen: string
@@ -32,7 +31,6 @@ export interface TranslationMap {
   titlebarRestoreAria: string
   titlebarClose: string
 
-  // EmptyDropzone
   emptyRegionAria: string
   emptyLoadingTitle: string
   emptyDragTitle: string
@@ -46,7 +44,6 @@ export interface TranslationMap {
   emptySpec3Title: string
   emptySpec3Desc: string
 
-  // WaveformCanvas
   waveformRegionAria: string
   waveformZoomGroupAria: string
   waveformZoomOut: string
@@ -62,7 +59,6 @@ export interface TranslationMap {
   waveformBeatsToggleTitle: string
   waveformPanbarAria: string
 
-  // SeamInspector
   seamRegionAria: string
   seamTitle: string
   seamLegendAria: string
@@ -89,7 +85,6 @@ export interface TranslationMap {
   seamCurveEqualPowerTitle: string
   unitMs: string
 
-  // CandidateSidebar
   sidebarRegionAria: string
   sidebarTitle: string
   sidebarModeAria: string
@@ -118,7 +113,6 @@ export interface TranslationMap {
   sidebarDiagSound: string
   sidebarDiagSeam: string
 
-  // TransportBar
   transportRegionAria: string
   transportPlay: string
   transportPause: string
@@ -165,7 +159,6 @@ export interface TranslationMap {
   transportExporting: string
   transportExportTitle: string
 
-  // TrimModal
   trimTitle: string
   trimCloseAria: string
   trimCloseTitle: string
@@ -178,7 +171,6 @@ export interface TranslationMap {
   trimUseFull: string
   trimApply: string
 
-  // ConfirmDialog
   confirmCancelDefault: string
   confirmCloseAria: string
   confirmClearTitle: string
@@ -189,10 +181,8 @@ export interface TranslationMap {
   confirmReplaceDetail: string
   confirmReplaceAction: string
 
-  // Drop overlay
   dropOverlayText: string
 
-  // Native dialogs
   dialogOpenTitle: string
   dialogFilterAllMedia: string
   dialogFilterAudio: string
@@ -200,7 +190,6 @@ export interface TranslationMap {
   dialogSaveTitle: string
   dialogFilterWav: string
 
-  // Status & errors
   statusReady: string
   statusExtractingVideo: string
   statusDecodingAudio: string
@@ -229,7 +218,6 @@ export interface TranslationMap {
   errorAuditionPrefix: string
   errorExportPrefix: string
 
-  // Backend DSP analysis stages
   stagePrepare: string
   stageStft: string
   stageTempo: string
@@ -1530,7 +1518,7 @@ export const BACKEND_STAGE_KEY_MAP: Record<string, keyof TranslationMap> = {
 }
 
 export function isSupportedLocale(value: string): value is Locale {
-  return value === 'en' || value === 'ru' || value === 'zh' || value === 'ja' || value === 'es' || value === 'de'
+  return Object.hasOwn(TRANSLATIONS, value)
 }
 
 export function detectInitialLocale(): Locale {
@@ -1541,9 +1529,7 @@ export function detectInitialLocale(): Locale {
         return saved
       }
     }
-  } catch {
-    // Ignore storage access errors
-  }
+  } catch {}
 
   if (typeof navigator !== 'undefined' && typeof navigator.language === 'string') {
     const prefix = navigator.language.toLowerCase().split(/[-_]/)[0]
@@ -1607,49 +1593,20 @@ export function formatSampleRateLocalized(hz: number, locale: Locale): string {
   return `${Number(khz.toFixed(2))} ${khzUnit}`
 }
 
+const CHANNEL_LABELS: Record<Locale, { mono: string; stereo: string; multi: (n: number) => string }> = {
+  en: { mono: 'Mono', stereo: 'Stereo', multi: (n) => `${n} ch` },
+  ru: { mono: 'Моно', stereo: 'Стерео', multi: (n) => `${n} кан.` },
+  zh: { mono: '单声道', stereo: '立体声', multi: (n) => `${n} 声道` },
+  ja: { mono: 'モノラル', stereo: 'ステレオ', multi: (n) => `${n} ch` },
+  es: { mono: 'Mono', stereo: 'Estéreo', multi: (n) => `${n} can.` },
+  de: { mono: 'Mono', stereo: 'Stereo', multi: (n) => `${n} Kan.` },
+}
+
 export function formatChannelLabel(channels: number, locale: Locale): string {
-  if (channels === 1) {
-    switch (locale) {
-      case 'ru':
-        return 'Моно'
-      case 'zh':
-        return '单声道'
-      case 'ja':
-        return 'モノラル'
-      case 'en':
-      case 'es':
-      case 'de':
-        return 'Mono'
-    }
-  }
-  if (channels === 2) {
-    switch (locale) {
-      case 'ru':
-        return 'Стерео'
-      case 'zh':
-        return '立体声'
-      case 'ja':
-        return 'ステレオ'
-      case 'es':
-        return 'Estéreo'
-      case 'en':
-      case 'de':
-        return 'Stereo'
-    }
-  }
-  switch (locale) {
-    case 'ru':
-      return `${channels} кан.`
-    case 'zh':
-      return `${channels} 声道`
-    case 'es':
-      return `${channels} can.`
-    case 'de':
-      return `${channels} Kan.`
-    case 'en':
-    case 'ja':
-      return `${channels} ch`
-  }
+  const labels = CHANNEL_LABELS[locale]
+  if (channels === 1) return labels.mono
+  if (channels === 2) return labels.stereo
+  return labels.multi(channels)
 }
 
 export interface I18nContextValue {
@@ -1677,9 +1634,7 @@ export function I18nProvider({
     setLocaleState(next)
     try {
       window.localStorage.setItem(STORAGE_KEY, next)
-    } catch {
-      // Ignore storage errors
-    }
+    } catch {}
   }, [])
 
   useEffect(() => {

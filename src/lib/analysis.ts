@@ -5,6 +5,7 @@ export const MAX_CROSSFADE_MS = 1200
 export const MIN_CROSSFADE_MS = 5
 
 const EIGHTH_NOTE_METERS = new Set([6, 7, 9, 11, 12])
+const EMPTY_METRIC: FormattedSeamMetric = { label: '—', tone: '' }
 
 export type SeamMetricTone = 'is-good' | 'is-mid' | 'is-bad' | ''
 
@@ -22,36 +23,21 @@ export interface SeamTelemetryPresentation {
   barPhaseErr: FormattedSeamMetric
 }
 
-/**
- * Compute the maximum allowed crossfade duration (in ms) for a loop region `[start, end]`,
- * capped at `MAX_CROSSFADE_MS` (1200 ms) so ambient and beatless candidates are not truncated.
- */
 export function computeMaxCrossfadeMs(start: number, end: number): number {
   const rawSpan = end - start
   const span = Number.isFinite(rawSpan) ? Math.max(0.1, rawSpan) : 0.1
   return Math.min(MAX_CROSSFADE_MS, Math.max(20, Math.floor(span * 450)))
 }
 
-/**
- * Format detected beats-per-bar into a musical time signature.
- * Compound/odd eighth-note meters `[6, 7, 9, 11, 12]` format as `${n}/8`;
- * simple/quarter-note meters `[2, 3, 4, 5, 8]` format as `${n}/4`
- * (`8` represents an 8-quarter/double-bar rhythmic cycle).
- */
+// 8 formats as 8/4 (a double-bar cycle); only meters in EIGHTH_NOTE_METERS use /8.
 export function formatTimeSignature(beatsPerBar: number | null | undefined): string {
-  if (beatsPerBar === null || beatsPerBar === undefined || !Number.isFinite(beatsPerBar)) {
-    return ''
-  }
+  if (beatsPerBar == null || !Number.isFinite(beatsPerBar)) return ''
   const n = Math.round(beatsPerBar)
   if (n < 1) return ''
-  const denominator = EIGHTH_NOTE_METERS.has(n) ? 8 : 4
-  return `${n}/${denominator}`
+  return `${n}/${EIGHTH_NOTE_METERS.has(n) ? 8 : 4}`
 }
 
-/**
- * Beat and bar grid lines are suppressed in `beatlessContinuous` mode even when the backend
- * populates uniform marker ticks in `beatTimes`.
- */
+// Backend still populates uniform marker ticks in beatlessContinuous mode; hide the grid.
 export function shouldRenderBeatGrid(
   regime: AnalysisRegime | null | undefined,
   beatTimes: readonly number[],
@@ -59,27 +45,26 @@ export function shouldRenderBeatGrid(
   return regime !== 'beatlessContinuous' && beatTimes.length > 0
 }
 
-/**
- * Return true when `beatIndex` falls on a bar downbeat given `beatsPerBar` and `downbeatOffset`.
- */
 export function isBarlineBeat(
   beatIndex: number,
   beatsPerBar: number | null | undefined,
   downbeatOffset?: number | null,
 ): boolean {
-  if (!Number.isInteger(beatIndex) || beatIndex < 0) {
-    return false
-  }
-  const rawStride = beatsPerBar !== null && beatsPerBar !== undefined && Number.isFinite(beatsPerBar)
-    ? Math.round(beatsPerBar)
-    : 4
-  const stride = Math.max(1, rawStride)
-  const rawOffset =
-    downbeatOffset !== null && downbeatOffset !== undefined && Number.isFinite(downbeatOffset)
-      ? Math.round(downbeatOffset)
-      : 0
-  const offsetMod = ((rawOffset % stride) + stride) % stride
-  return beatIndex % stride === offsetMod
+  if (!Number.isInteger(beatIndex) || beatIndex < 0) return false
+  const stride = Math.max(
+    1,
+    beatsPerBar != null && Number.isFinite(beatsPerBar) ? Math.round(beatsPerBar) : 4,
+  )
+  const offset =
+    downbeatOffset != null && Number.isFinite(downbeatOffset) ? Math.round(downbeatOffset) : 0
+  return beatIndex % stride === ((offset % stride) + stride) % stride
+}
+
+function classifyLowerBetter(value: number, goodMax: number, midMax: number): SeamMetricTone {
+  if (!Number.isFinite(value)) return ''
+  if (value <= goodMax) return 'is-good'
+  if (value <= midMax) return 'is-mid'
+  return 'is-bad'
 }
 
 export function classifySubBassCorr(value: number): SeamMetricTone {
@@ -90,41 +75,33 @@ export function classifySubBassCorr(value: number): SeamMetricTone {
 }
 
 export function classifyEnergyJumpDb(value: number): SeamMetricTone {
-  if (!Number.isFinite(value)) return ''
-  const absDb = Math.abs(value)
-  if (absDb <= 1.2) return 'is-good'
-  if (absDb <= 3.0) return 'is-mid'
-  return 'is-bad'
+  return classifyLowerBetter(Math.abs(value), 1.2, 3.0)
 }
 
 export function classifySpectralDist(value: number): SeamMetricTone {
-  if (!Number.isFinite(value)) return ''
-  if (value <= 0.15) return 'is-good'
-  if (value <= 0.35) return 'is-mid'
-  return 'is-bad'
+  return classifyLowerBetter(value, 0.15, 0.35)
 }
 
 export function classifyVocalCutRisk(value: number): SeamMetricTone {
-  if (!Number.isFinite(value)) return ''
-  if (value <= 0.2) return 'is-good'
-  if (value <= 0.45) return 'is-mid'
-  return 'is-bad'
+  return classifyLowerBetter(value, 0.2, 0.45)
 }
 
 export function classifyBeatJitterMs(value: number): SeamMetricTone {
-  if (!Number.isFinite(value)) return ''
-  const absMs = Math.abs(value)
-  if (absMs <= 12) return 'is-good'
-  if (absMs <= 28) return 'is-mid'
-  return 'is-bad'
+  return classifyLowerBetter(Math.abs(value), 12, 28)
 }
 
 export function classifyBarPhaseErr(value: number): SeamMetricTone {
-  if (!Number.isFinite(value)) return ''
-  const err = Math.abs(Math.round(value))
-  if (err === 0) return 'is-good'
-  if (err <= 1) return 'is-mid'
-  return 'is-bad'
+  return classifyLowerBetter(Math.abs(Math.round(value)), 0, 1)
+}
+
+function formatMetric(
+  value: number,
+  enabled: boolean,
+  formatLabel: (v: number) => string,
+  classify: (v: number) => SeamMetricTone,
+): FormattedSeamMetric {
+  if (!enabled || !Number.isFinite(value)) return EMPTY_METRIC
+  return { label: formatLabel(value), tone: classify(value) }
 }
 
 export function formatSeamMetricsTelemetry(
@@ -133,73 +110,57 @@ export function formatSeamMetricsTelemetry(
   units: { db: string; ms: string; beats: string },
 ): SeamTelemetryPresentation {
   if (!metrics) {
-    const empty: FormattedSeamMetric = { label: '—', tone: '' }
     return {
-      subBassCorr: empty,
-      energyJumpDb: empty,
-      spectralDist: empty,
-      vocalCutRisk: empty,
-      beatJitterMs: empty,
-      barPhaseErr: empty,
+      subBassCorr: EMPTY_METRIC,
+      energyJumpDb: EMPTY_METRIC,
+      spectralDist: EMPTY_METRIC,
+      vocalCutRisk: EMPTY_METRIC,
+      beatJitterMs: EMPTY_METRIC,
+      barPhaseErr: EMPTY_METRIC,
     }
   }
 
-  const isBeatless = regime === 'beatlessContinuous'
-
-  const subBassCorr: FormattedSeamMetric = Number.isFinite(metrics.subBassCorr)
-    ? {
-        label: `${Math.round(clamp(metrics.subBassCorr * 100, -100, 100))}%`,
-        tone: classifySubBassCorr(metrics.subBassCorr),
-      }
-    : { label: '—', tone: '' }
-
-  const energyJumpDb: FormattedSeamMetric = Number.isFinite(metrics.energyJumpDb)
-    ? {
-        label: `${Math.abs(metrics.energyJumpDb).toFixed(1)} ${units.db}`,
-        tone: classifyEnergyJumpDb(metrics.energyJumpDb),
-      }
-    : { label: '—', tone: '' }
-
-  const spectralDist: FormattedSeamMetric = Number.isFinite(metrics.spectralDist)
-    ? {
-        label: `${Math.round(clamp(metrics.spectralDist * 100, 0, 100))}%`,
-        tone: classifySpectralDist(metrics.spectralDist),
-      }
-    : { label: '—', tone: '' }
-
-  const vocalCutRisk: FormattedSeamMetric = Number.isFinite(metrics.vocalCutRisk)
-    ? {
-        label: `${Math.round(clamp(metrics.vocalCutRisk * 100, 0, 100))}%`,
-        tone: classifyVocalCutRisk(metrics.vocalCutRisk),
-      }
-    : { label: '—', tone: '' }
-
-  const beatJitterMs: FormattedSeamMetric =
-    !isBeatless && Number.isFinite(metrics.beatJitterMs)
-      ? {
-          label: `${
-            Math.abs(metrics.beatJitterMs) < 10
-              ? Math.abs(metrics.beatJitterMs).toFixed(1)
-              : Math.round(Math.abs(metrics.beatJitterMs))
-          } ${units.ms}`,
-          tone: classifyBeatJitterMs(metrics.beatJitterMs),
-        }
-      : { label: '—', tone: '' }
-
-  const barPhaseErr: FormattedSeamMetric =
-    !isBeatless && Number.isFinite(metrics.barPhaseErr)
-      ? {
-          label: `${Math.max(0, Math.round(metrics.barPhaseErr))} ${units.beats}`,
-          tone: classifyBarPhaseErr(metrics.barPhaseErr),
-        }
-      : { label: '—', tone: '' }
+  const hasRhythm = regime !== 'beatlessContinuous'
 
   return {
-    subBassCorr,
-    energyJumpDb,
-    spectralDist,
-    vocalCutRisk,
-    beatJitterMs,
-    barPhaseErr,
+    subBassCorr: formatMetric(
+      metrics.subBassCorr,
+      true,
+      (v) => `${Math.round(clamp(v * 100, -100, 100))}%`,
+      classifySubBassCorr,
+    ),
+    energyJumpDb: formatMetric(
+      metrics.energyJumpDb,
+      true,
+      (v) => `${Math.abs(v).toFixed(1)} ${units.db}`,
+      classifyEnergyJumpDb,
+    ),
+    spectralDist: formatMetric(
+      metrics.spectralDist,
+      true,
+      (v) => `${Math.round(clamp(v * 100, 0, 100))}%`,
+      classifySpectralDist,
+    ),
+    vocalCutRisk: formatMetric(
+      metrics.vocalCutRisk,
+      true,
+      (v) => `${Math.round(clamp(v * 100, 0, 100))}%`,
+      classifyVocalCutRisk,
+    ),
+    beatJitterMs: formatMetric(
+      metrics.beatJitterMs,
+      hasRhythm,
+      (v) => {
+        const abs = Math.abs(v)
+        return `${abs < 10 ? abs.toFixed(1) : Math.round(abs)} ${units.ms}`
+      },
+      classifyBeatJitterMs,
+    ),
+    barPhaseErr: formatMetric(
+      metrics.barPhaseErr,
+      hasRhythm,
+      (v) => `${Math.max(0, Math.round(v))} ${units.beats}`,
+      classifyBarPhaseErr,
+    ),
   }
 }

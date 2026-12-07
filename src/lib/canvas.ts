@@ -1,0 +1,159 @@
+import { clamp, formatTime } from './format'
+
+export function prepareCanvas2d(
+  canvas: HTMLCanvasElement | null,
+  width: number,
+  height: number,
+): CanvasRenderingContext2D | null {
+  if (!canvas || width <= 0 || height <= 0) return null
+  const dpr = Math.min(window.devicePixelRatio || 1, 2)
+  const targetW = Math.round(width * dpr)
+  const targetH = Math.round(height * dpr)
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW
+    canvas.height = targetH
+  }
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return null
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  return ctx
+}
+
+export function drawRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+) {
+  const radius = Math.min(r, w / 2, h / 2)
+  ctx.beginPath()
+  ctx.moveTo(x + radius, y)
+  ctx.lineTo(x + w - radius, y)
+  ctx.quadraticCurveTo(x + w, y, x + w, y + radius)
+  ctx.lineTo(x + w, y + h - radius)
+  ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h)
+  ctx.lineTo(x + radius, y + h)
+  ctx.quadraticCurveTo(x, y + h, x, y + h - radius)
+  ctx.lineTo(x, y + radius)
+  ctx.quadraticCurveTo(x, y, x + radius, y)
+  ctx.closePath()
+}
+
+export interface PeakBarsOptions {
+  peaks: readonly [number, number][]
+  plotLeft: number
+  plotWidth: number
+  midY: number
+  halfH: number
+  totalDuration: number
+  viewStart: number
+  viewDuration: number
+  activeStart: number
+  activeEnd: number
+  activeFill: string | CanvasGradient
+  inactiveFill: string
+}
+
+export function drawPeakBars(ctx: CanvasRenderingContext2D, opts: PeakBarsOptions) {
+  const {
+    peaks,
+    plotLeft,
+    plotWidth,
+    midY,
+    halfH,
+    totalDuration,
+    viewStart,
+    viewDuration,
+    activeStart,
+    activeEnd,
+    activeFill,
+    inactiveFill,
+  } = opts
+  const peakCount = peaks.length
+  if (peakCount === 0 || plotWidth <= 0) return
+
+  for (let iPx = 0; iPx < plotWidth; iPx += 1) {
+    const t0 = viewStart + (iPx / plotWidth) * viewDuration
+    const t1 = viewStart + ((iPx + 1) / plotWidth) * viewDuration
+    const idx0 = clamp(Math.floor((t0 / totalDuration) * peakCount), 0, peakCount - 1)
+    const idx1 = clamp(Math.ceil((t1 / totalDuration) * peakCount), idx0 + 1, peakCount)
+
+    let minVal = 1
+    let maxVal = -1
+    for (let i = idx0; i < idx1; i += 1) {
+      const [lo, hi] = peaks[i]
+      if (lo < minVal) minVal = lo
+      if (hi > maxVal) maxVal = hi
+    }
+    if (minVal > maxVal) {
+      minVal = 0
+      maxVal = 0
+    }
+
+    const midT = (t0 + t1) * 0.5
+    ctx.fillStyle = midT >= activeStart && midT <= activeEnd ? activeFill : inactiveFill
+
+    const yHi = midY - clamp(maxVal, -1, 1) * halfH
+    const yLo = midY - clamp(minVal, -1, 1) * halfH
+    ctx.fillRect(plotLeft + iPx, yHi, 1, Math.max(1, yLo - yHi))
+  }
+}
+
+export interface TimecodeBadgesOptions {
+  width: number
+  badgeY: number
+  offsetX: number
+  startSec: number
+  endSec: number
+  startX: number
+  endX: number
+}
+
+export function drawTimecodeBadges(ctx: CanvasRenderingContext2D, opts: TimecodeBadgesOptions) {
+  const { width, badgeY, offsetX, startSec, endSec, startX, endX } = opts
+  const padX = 6
+  const badgeH = 17
+  const gap = 4
+
+  ctx.font = '500 10px "Cascadia Mono", Consolas, monospace'
+  const startLabel = formatTime(startSec)
+  const endLabel = formatTime(endSec)
+  const startW = Math.ceil(ctx.measureText(startLabel).width) + padX * 2
+  const endW = Math.ceil(ctx.measureText(endLabel).width) + padX * 2
+
+  const showStart = startX >= -20 && startX <= width + 20
+  const showEnd = endX >= -20 && endX <= width + 20
+
+  const maxStartX = Math.max(gap, width - startW - gap)
+  const maxEndX = Math.max(gap, width - endW - gap)
+  let startBadgeX = clamp(startX + offsetX, gap, maxStartX)
+  let endBadgeX = clamp(endX - endW - offsetX, gap, maxEndX)
+
+  if (showStart && showEnd && startBadgeX + startW + gap > endBadgeX) {
+    const overlap = startBadgeX + startW + gap - endBadgeX
+    startBadgeX = clamp(startBadgeX - overlap / 2, gap, maxStartX)
+    endBadgeX = clamp(startBadgeX + startW + gap, gap, maxEndX)
+    if (startBadgeX + startW + gap > endBadgeX) {
+      startBadgeX = clamp(endBadgeX - startW - gap, gap, maxStartX)
+    }
+  }
+
+  const drawBadge = (x: number, w: number, text: string) => {
+    drawRoundedRect(ctx, x, badgeY, w, badgeH, 4)
+    ctx.fillStyle = 'rgba(18, 20, 23, 0.9)'
+    ctx.fill()
+    ctx.strokeStyle = 'rgba(229, 154, 60, 0.5)'
+    ctx.lineWidth = 1
+    ctx.stroke()
+
+    ctx.fillStyle = '#eceff4'
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'middle'
+    ctx.fillText(text, x + padX, badgeY + badgeH / 2 + 0.5)
+  }
+
+  if (showStart) drawBadge(startBadgeX, startW, startLabel)
+  if (showEnd) drawBadge(endBadgeX, endW, endLabel)
+}

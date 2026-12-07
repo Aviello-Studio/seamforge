@@ -93,8 +93,6 @@ body,
 
 ::-webkit-scrollbar-thumb:hover {
   background: var(--border-strong);
-  border: 2px solid transparent;
-  background-clip: padding-box;
 }
 
 button,
@@ -110,10 +108,6 @@ select:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-
-/* ==========================================================================
-   Shared Primitives
-   ========================================================================== */
 
 .btn {
   display: inline-flex;
@@ -183,12 +177,6 @@ select:focus-visible {
 .btn--danger:active:not(:disabled) {
   background: #cf5252;
   border-color: #cf5252;
-}
-
-.btn--secondary {
-  background: var(--bg-elevated);
-  border-color: var(--border-default);
-  color: var(--text-primary);
 }
 
 .btn--ghost {
@@ -302,9 +290,60 @@ select:focus-visible {
   }
 }
 
-/* ==========================================================================
-   App Shell & Frameless TitleBar
-   ========================================================================== */
+.curve-toggle,
+.mode-toggle,
+.export-quality-toggle {
+  padding: 3px;
+  gap: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-inset);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
+.curve-toggle-btn,
+.mode-toggle-btn,
+.export-quality-btn {
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
+}
+
+.curve-toggle-btn:hover:not(:disabled),
+.mode-toggle-btn:hover:not(:disabled),
+.export-quality-btn:hover:not(:disabled) {
+  color: var(--text-primary);
+}
+
+.curve-toggle-btn.is-active,
+.mode-toggle-btn.is-active,
+.export-quality-btn.is-active {
+  background: linear-gradient(180deg, #2b313e 0%, #222732 100%);
+  color: var(--accent);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.waveform-canvas,
+.waveform-overlay,
+.seam-scope-canvas,
+.trim-canvas,
+.trim-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.waveform-overlay,
+.trim-overlay {
+  pointer-events: none;
+}
 
 .app-shell {
   display: grid;
@@ -319,6 +358,12 @@ select:focus-visible {
   position: relative;
 }
 
+.titlebar,
+.transport-bar {
+  background: linear-gradient(180deg, #1b1f27 0%, #15181e 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
 .titlebar {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
@@ -326,9 +371,7 @@ select:focus-visible {
   gap: 14px;
   height: 42px;
   padding: 0 0 0 14px;
-  background: linear-gradient(180deg, #1b1f27 0%, #15181e 100%);
   border-bottom: 1px solid var(--border-subtle);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
 
 .titlebar-brand {
@@ -492,10 +535,6 @@ select:focus-visible {
   color: #ffffff;
 }
 
-/* ==========================================================================
-   Main Workspace Grid
-   ========================================================================== */
-
 .workspace {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 292px;
@@ -559,10 +598,6 @@ select:focus-visible {
   color: var(--text-primary);
   letter-spacing: -0.015em;
 }
-
-/* ==========================================================================
-   Empty Dropzone
-   ========================================================================== */
 
 .empty-stage {
   width: min(640px, 100%);
@@ -701,19 +736,7 @@ select:focus-visible {
   opacity: 0.8;
 }
 
-/* ==========================================================================
-   Waveform Studio Panel
-   ========================================================================== */
-
-.waveform-panel {
-  min-height: 0;
-}
-
 .waveform-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
   flex-wrap: nowrap;
 }
 
@@ -772,19 +795,6 @@ select:focus-visible {
   touch-action: none;
 }
 
-.waveform-canvas,
-.waveform-overlay {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  display: block;
-}
-
-.waveform-overlay {
-  pointer-events: none;
-}
-
 .waveform-panbar {
   position: relative;
   height: 18px;
@@ -816,14 +826,6 @@ select:focus-visible {
   background: rgba(236, 239, 244, 0.22);
   border: 1px solid rgba(236, 239, 244, 0.38);
   pointer-events: none;
-}
-
-/* ==========================================================================
-   Seam Inspector Panel
-   ========================================================================== */
-
-.seam-panel {
-  min-height: 0;
 }
 
 .seam-metrics {
@@ -880,7 +882,6 @@ select:focus-visible {
   min-height: 0;
   display: grid;
   grid-template-columns: minmax(0, 1.15fr) minmax(300px, 0.95fr);
-  gap: 0;
 }
 
 .seam-header-left {
@@ -907,14 +908,6 @@ select:focus-visible {
   position: relative;
   flex: 1;
   min-height: 112px;
-}
-
-.seam-scope-canvas {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  display: block;
 }
 
 .seam-scope-legend {
@@ -967,7 +960,6 @@ select:focus-visible {
 .seam-divider {
   height: 1px;
   background: var(--border-subtle);
-  margin: 0;
 }
 
 .boundary-row {
@@ -1080,44 +1072,15 @@ select:focus-visible {
 .curve-toggle {
   display: inline-grid;
   grid-template-columns: 1fr 1fr;
-  padding: 3px;
-  gap: 2px;
-  border-radius: 8px;
-  border: 1px solid var(--border-default);
-  background: var(--bg-inset);
-  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.35);
 }
 
 .curve-toggle-btn {
   height: 24px;
   padding: 0 12px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 11px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
 }
-
-.curve-toggle-btn:hover:not(:disabled) {
-  color: var(--text-primary);
-}
-
-.curve-toggle-btn.is-active {
-  background: linear-gradient(180deg, #2b313e 0%, #222732 100%);
-  color: var(--accent);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-}
-
-/* ==========================================================================
-   Candidate Sidebar
-   ========================================================================== */
 
 .sidebar-panel {
   flex: 1;
-  min-height: 0;
 }
 
 .sidebar-header {
@@ -1171,43 +1134,19 @@ select:focus-visible {
 .mode-toggle {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  padding: 3px;
-  gap: 2px;
-  border-radius: 8px;
-  border: 1px solid var(--border-default);
-  background: var(--bg-inset);
-  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.35);
 }
 
 .mode-toggle-btn {
   height: 25px;
   padding: 0 4px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 11px;
-  font-weight: 500;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  cursor: pointer;
-  transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
-}
-
-.mode-toggle-btn:hover:not(:disabled) {
-  color: var(--text-primary);
 }
 
 .mode-toggle-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
-}
-
-.mode-toggle-btn.is-active {
-  background: linear-gradient(180deg, #2b313e 0%, #222732 100%);
-  color: var(--accent);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
 .sidebar-action-btn {
@@ -1455,10 +1394,6 @@ select:focus-visible {
   background: var(--status-err-soft);
 }
 
-/* ==========================================================================
-   Bottom Transport Bar
-   ========================================================================== */
-
 .transport-bar {
   display: grid;
   grid-template-columns: auto minmax(140px, 1fr) auto auto;
@@ -1466,9 +1401,7 @@ select:focus-visible {
   gap: 14px;
   height: 60px;
   padding: 0 14px;
-  background: linear-gradient(180deg, #1b1f27 0%, #15181e 100%);
   border-top: 1px solid var(--border-subtle);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
 
 .transport-controls {
@@ -1517,10 +1450,6 @@ select:focus-visible {
   flex-direction: column;
   gap: 4px;
   min-width: 0;
-}
-
-.transport-range {
-  width: 100%;
 }
 
 .transport-status {
@@ -1769,36 +1698,12 @@ select:focus-visible {
 .export-quality-toggle {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  padding: 3px;
-  gap: 2px;
-  border-radius: 8px;
-  border: 1px solid var(--border-default);
-  background: var(--bg-inset);
-  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.35);
 }
 
 .export-quality-btn {
   height: 26px;
   padding: 0 6px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--text-secondary);
   font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
-}
-
-.export-quality-btn:hover {
-  color: var(--text-primary);
-}
-
-.export-quality-btn.is-active {
-  background: linear-gradient(180deg, #2b313e 0%, #222732 100%);
-  color: var(--accent);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
 .export-quality-hint {
@@ -1813,10 +1718,6 @@ select:focus-visible {
   padding: 0 14px;
 }
 
-/* ==========================================================================
-   Trim Modal & Drop Overlay
-   ========================================================================== */
-
 .modal-backdrop {
   position: fixed;
   inset: 0;
@@ -1828,9 +1729,8 @@ select:focus-visible {
   backdrop-filter: blur(8px);
 }
 
-.trim-modal {
-  width: min(880px, 100%);
-  max-height: calc(100vh - 48px);
+.trim-modal,
+.confirm-modal {
   display: flex;
   flex-direction: column;
   border-radius: var(--radius-lg);
@@ -1838,6 +1738,11 @@ select:focus-visible {
   background: var(--bg-panel);
   box-shadow: var(--shadow-modal);
   overflow: hidden;
+}
+
+.trim-modal {
+  width: min(880px, 100%);
+  max-height: calc(100vh - 48px);
   animation: modal-enter 160ms var(--ease-out);
 }
 
@@ -1852,20 +1757,28 @@ select:focus-visible {
   }
 }
 
-.trim-header {
+.trim-header,
+.confirm-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 14px 18px;
   border-bottom: 1px solid var(--border-subtle);
 }
 
-.trim-header-info {
+.trim-header {
+  gap: 12px;
+  padding: 14px 18px;
+}
+
+.trim-header-info,
+.confirm-header-info {
   display: flex;
   align-items: center;
-  gap: 12px;
   min-width: 0;
+}
+
+.trim-header-info {
+  gap: 12px;
 }
 
 .trim-header-icon {
@@ -1884,7 +1797,8 @@ select:focus-visible {
   min-width: 0;
 }
 
-.trim-header-text h2 {
+.trim-header-text h2,
+.confirm-header-info h2 {
   margin: 0;
   font-size: 14px;
   font-weight: 600;
@@ -1919,19 +1833,6 @@ select:focus-visible {
   cursor: ew-resize;
 }
 
-.trim-canvas,
-.trim-overlay {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  display: block;
-}
-
-.trim-overlay {
-  pointer-events: none;
-}
-
 .trim-sliders {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -1959,14 +1860,18 @@ select:focus-visible {
   color: var(--text-primary);
 }
 
-.trim-footer {
+.trim-footer,
+.confirm-footer {
   display: flex;
   align-items: center;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+}
+
+.trim-footer {
   justify-content: space-between;
   gap: 12px;
   padding: 12px 18px;
-  border-top: 1px solid var(--border-subtle);
-  background: var(--bg-canvas);
 }
 
 .trim-duration {
@@ -2015,37 +1920,16 @@ select:focus-visible {
 
 .confirm-modal {
   width: min(440px, 100%);
-  display: flex;
-  flex-direction: column;
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--border-default);
-  background: var(--bg-panel);
-  box-shadow: var(--shadow-modal);
-  overflow: hidden;
   animation: modal-enter 140ms var(--ease-out);
 }
 
 .confirm-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
   gap: 10px;
   padding: 14px 16px;
-  border-bottom: 1px solid var(--border-subtle);
 }
 
 .confirm-header-info {
-  display: flex;
-  align-items: center;
   gap: 10px;
-  min-width: 0;
-}
-
-.confirm-header-info h2 {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--text-primary);
 }
 
 .confirm-icon {
@@ -2094,13 +1978,9 @@ select:focus-visible {
 }
 
 .confirm-footer {
-  display: flex;
-  align-items: center;
   justify-content: flex-end;
   gap: 8px;
   padding: 12px 16px;
-  border-top: 1px solid var(--border-subtle);
-  background: var(--bg-canvas);
 }
 
 .drop-overlay {
@@ -2123,10 +2003,6 @@ select:focus-visible {
   font-size: 14px;
   font-weight: 500;
 }
-
-/* ==========================================================================
-   Responsive & Reduced Motion
-   ========================================================================== */
 
 @media (max-width: 1120px) {
   .workspace {

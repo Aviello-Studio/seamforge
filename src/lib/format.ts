@@ -4,28 +4,24 @@ export function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max)
 }
 
-export function formatTime(seconds: number): string {
+function formatClock(seconds: number, subScale: number, subDigits: number): string {
   if (!Number.isFinite(seconds) || seconds <= 0) {
-    return '0:00.00'
+    return `0:00.${'0'.repeat(subDigits)}`
   }
-  const totalCs = Math.round(seconds * 100)
-  const cs = totalCs % 100
-  const totalSec = Math.floor(totalCs / 100)
+  const totalSub = Math.round(seconds * subScale)
+  const sub = totalSub % subScale
+  const totalSec = Math.floor(totalSub / subScale)
   const sec = totalSec % 60
   const min = Math.floor(totalSec / 60)
-  return `${min}:${String(sec).padStart(2, '0')}.${String(cs).padStart(2, '0')}`
+  return `${min}:${String(sec).padStart(2, '0')}.${String(sub).padStart(subDigits, '0')}`
+}
+
+export function formatTime(seconds: number): string {
+  return formatClock(seconds, 100, 2)
 }
 
 export function formatTimeDetailed(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds <= 0) {
-    return '0:00.000'
-  }
-  const totalMs = Math.round(seconds * 1000)
-  const ms = totalMs % 1000
-  const totalSec = Math.floor(totalMs / 1000)
-  const sec = totalSec % 60
-  const min = Math.floor(totalSec / 60)
-  return `${min}:${String(sec).padStart(2, '0')}.${String(ms).padStart(3, '0')}`
+  return formatClock(seconds, 1000, 3)
 }
 
 export function formatSampleRate(hz: number): string {

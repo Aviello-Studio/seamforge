@@ -1,9 +1,17 @@
 import type React from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Pause, Play, Scissors, Volume1, Volume2, VolumeX, X } from 'lucide-react'
+import { Pause, Play, Scissors, X } from 'lucide-react'
 import type { AudioSummary } from '../api/types'
+import {
+  drawPeakBars,
+  drawRoundedRect,
+  drawTimecodeBadges,
+  prepareCanvas2d,
+} from '../lib/canvas'
+import { isTextEditableTarget, useElementSize } from '../lib/dom'
 import { clamp, formatTime, formatTimeDetailed } from '../lib/format'
 import { formatChannelLabel, formatSampleRateLocalized, useI18n } from '../lib/i18n'
+import { VolumeControl } from './VolumeControl'
 
 export interface TrimModalProps {
   pending: AudioSummary
@@ -22,28 +30,6 @@ export interface TrimModalProps {
 const HANDLE_HIT_PX = 12
 
 type TrimDragMode = 'start' | 'end' | 'seek' | null
-
-function drawRoundedRect(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  r: number,
-) {
-  const radius = Math.min(r, w / 2, h / 2)
-  ctx.beginPath()
-  ctx.moveTo(x + radius, y)
-  ctx.lineTo(x + w - radius, y)
-  ctx.quadraticCurveTo(x + w, y, x + w, y + radius)
-  ctx.lineTo(x + w, y + h - radius)
-  ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h)
-  ctx.lineTo(x + radius, y + h)
-  ctx.quadraticCurveTo(x, y + h, x, y + h - radius)
-  ctx.lineTo(x, y + radius)
-  ctx.quadraticCurveTo(x, y, x + radius, y)
-  ctx.closePath()
-}
 
 export function TrimModal({
   pending,
@@ -64,51 +50,33 @@ export function TrimModal({
 
   const [trimStart, setTrimStart] = useState(0)
   const [trimEnd, setTrimEnd] = useState(pending.duration)
-  const [size, setSize] = useState({ width: 0, height: 0 })
   const [cursor, setCursor] = useState<string>('crosshair')
 
   const wrapRef = useRef<HTMLDivElement | null>(null)
   const baseCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const dragRef = useRef<{ mode: TrimDragMode; pointerId: number } | null>(null)
+  const size = useElementSize(wrapRef)
 
   useEffect(() => {
     setTrimStart(0)
     setTrimEnd(pending.duration)
   }, [pending])
 
-  // Observe canvas wrapper size
-  useEffect(() => {
-    const wrap = wrapRef.current
-    if (!wrap) return
-
-    const updateSize = () => {
-      const rect = wrap.getBoundingClientRect()
-      const nextW = Math.max(0, Math.round(rect.width))
-      const nextH = Math.max(0, Math.round(rect.height))
-      setSize((prev) =>
-        prev.width === nextW && prev.height === nextH ? prev : { width: nextW, height: nextH },
-      )
+  const togglePreviewPlayback = useCallback(() => {
+    if (isPlaying) {
+      onPausePreview()
+    } else {
+      const cur = playheadRef.current
+      const resumeFrom = cur >= trimStart && cur < trimEnd - 0.05 ? cur : trimStart
+      onPlayPreview(trimStart, trimEnd, resumeFrom)
     }
+  }, [isPlaying, onPausePreview, onPlayPreview, playheadRef, trimEnd, trimStart])
 
-    updateSize()
-    const observer = new ResizeObserver(updateSize)
-    observer.observe(wrap)
-    return () => observer.disconnect()
-  }, [])
-
-  // Keyboard shortcuts for modal: Escape, Space, Enter
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null
-      const isTextEditable =
-        target instanceof HTMLElement &&
-        (target.isContentEditable ||
-          target.tagName === 'TEXTAREA' ||
-          (target.tagName === 'INPUT' &&
-            !['range', 'button', 'checkbox', 'radio', 'submit', 'reset', 'file', 'color'].includes(
-              (target as HTMLInputElement).type.toLowerCase(),
-            )))
+      const isTextEditable = isTextEditableTarget(target)
 
       if (event.code === 'Escape') {
         event.preventDefault()
@@ -121,13 +89,7 @@ export function TrimModal({
         event.preventDefault()
         event.stopPropagation()
         if (!event.repeat) {
-          if (isPlaying) {
-            onPausePreview()
-          } else {
-            const cur = playheadRef.current
-            const resumeFrom = cur >= trimStart && cur < trimEnd - 0.05 ? cur : trimStart
-            onPlayPreview(trimStart, trimEnd, resumeFrom)
-          }
+          togglePreviewPlayback()
         }
         return
       }
@@ -148,9 +110,10 @@ export function TrimModal({
       }
     }
 
+    // Capture phase intercepts Space before a focused button consumes it.
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [isPlaying, onCancel, onConfirm, onPausePreview, onPlayPreview, onToggleMute, playheadRef, trimEnd, trimStart])
+  }, [onCancel, onConfirm, onToggleMute, togglePreviewPlayback, trimEnd, trimStart])
 
   const timeToX = useCallback(
     (timeSec: number) => {
@@ -168,19 +131,10 @@ export function TrimModal({
     [size.width, totalDuration],
   )
 
-  // Draw base waveform trimmer
   useEffect(() => {
-    const canvas = baseCanvasRef.current
-    if (!canvas || size.width <= 0 || size.height <= 0) return
-
-    const dpr = Math.min(window.devicePixelRatio || 1, 2)
-    canvas.width = Math.round(size.width * dpr)
-    canvas.height = Math.round(size.height * dpr)
-
-    const ctx = canvas.getContext('2d')
+    const ctx = prepareCanvas2d(baseCanvasRef.current, size.width, size.height)
     if (!ctx) return
 
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     const { width, height } = size
     const midY = height / 2
     const halfH = Math.max(10, height * 0.4)
@@ -198,49 +152,30 @@ export function TrimModal({
     const startX = timeToX(trimStart)
     const endX = timeToX(trimEnd)
 
-    // Dim trimmed-out areas
     ctx.fillStyle = 'rgba(7, 8, 10, 0.5)'
     if (startX > 0) ctx.fillRect(0, 0, startX, height)
     if (endX < width) ctx.fillRect(endX, 0, width - endX, height)
 
-    // Active range subtle tint
     if (endX > startX) {
       ctx.fillStyle = 'rgba(229, 154, 60, 0.06)'
       ctx.fillRect(startX, 0, endX - startX, height)
     }
 
-    // Peaks
-    const { peaks } = pending
-    if (peaks.length > 0) {
-      const peakCount = peaks.length
-      for (let px = 0; px < width; px += 1) {
-        const t0 = (px / width) * totalDuration
-        const t1 = ((px + 1) / width) * totalDuration
-        const idx0 = clamp(Math.floor((t0 / totalDuration) * peakCount), 0, peakCount - 1)
-        const idx1 = clamp(Math.ceil((t1 / totalDuration) * peakCount), idx0 + 1, peakCount)
+    drawPeakBars(ctx, {
+      peaks: pending.peaks,
+      plotLeft: 0,
+      plotWidth: width,
+      midY,
+      halfH,
+      totalDuration,
+      viewStart: 0,
+      viewDuration: totalDuration,
+      activeStart: trimStart,
+      activeEnd: trimEnd,
+      activeFill: '#cfd6e2',
+      inactiveFill: '#464d59',
+    })
 
-        let minVal = 1
-        let maxVal = -1
-        for (let i = idx0; i < idx1; i += 1) {
-          const [lo, hi] = peaks[i]
-          if (lo < minVal) minVal = lo
-          if (hi > maxVal) maxVal = hi
-        }
-        if (minVal > maxVal) {
-          minVal = 0
-          maxVal = 0
-        }
-
-        const midT = (t0 + t1) * 0.5
-        ctx.fillStyle = midT >= trimStart && midT <= trimEnd ? '#cfd6e2' : '#464d59'
-
-        const yHi = midY - clamp(maxVal, -1, 1) * halfH
-        const yLo = midY - clamp(minVal, -1, 1) * halfH
-        ctx.fillRect(px, yHi, 1, Math.max(1, yLo - yHi))
-      }
-    }
-
-    // Handles
     const drawHandle = (x: number) => {
       const crispX = Math.round(x) + 0.5
       ctx.strokeStyle = '#e59a3c'
@@ -269,69 +204,27 @@ export function TrimModal({
     drawHandle(startX)
     drawHandle(endX)
 
-    // Clamped timecode badges
-    ctx.font = '500 10px "Cascadia Mono", Consolas, monospace'
-    const startLabel = formatTime(trimStart)
-    const endLabel = formatTime(trimEnd)
-    const padX = 6
-    const badgeH = 17
-    const badgeY = 6
-    const startW = Math.ceil(ctx.measureText(startLabel).width) + padX * 2
-    const endW = Math.ceil(ctx.measureText(endLabel).width) + padX * 2
-
-    let startBadgeX = clamp(startX + 8, 4, Math.max(4, width - startW - 4))
-    let endBadgeX = clamp(endX - endW - 8, 4, Math.max(4, width - endW - 4))
-
-    if (startBadgeX + startW + 4 > endBadgeX) {
-      const overlap = startBadgeX + startW + 4 - endBadgeX
-      startBadgeX = clamp(startBadgeX - overlap / 2, 4, Math.max(4, width - startW - 4))
-      endBadgeX = clamp(startBadgeX + startW + 4, 4, Math.max(4, width - endW - 4))
-      if (startBadgeX + startW + 4 > endBadgeX) {
-        startBadgeX = clamp(endBadgeX - startW - 4, 4, Math.max(4, width - startW - 4))
-      }
-    }
-
-    const drawBadge = (x: number, w: number, text: string) => {
-      drawRoundedRect(ctx, x, badgeY, w, badgeH, 4)
-      ctx.fillStyle = 'rgba(18, 20, 23, 0.9)'
-      ctx.fill()
-      ctx.strokeStyle = 'rgba(229, 154, 60, 0.5)'
-      ctx.lineWidth = 1
-      ctx.stroke()
-      ctx.fillStyle = '#eceff4'
-      ctx.textAlign = 'left'
-      ctx.textBaseline = 'middle'
-      ctx.fillText(text, x + padX, badgeY + badgeH / 2 + 0.5)
-    }
-
-    drawBadge(startBadgeX, startW, startLabel)
-    drawBadge(endBadgeX, endW, endLabel)
+    drawTimecodeBadges(ctx, {
+      width,
+      badgeY: 6,
+      offsetX: 8,
+      startSec: trimStart,
+      endSec: trimEnd,
+      startX,
+      endX,
+    })
   }, [pending, size, timeToX, totalDuration, trimEnd, trimStart])
 
-  // Draw live playhead overlay
   const drawOverlay = useCallback(() => {
-    const canvas = overlayCanvasRef.current
-    if (!canvas || size.width <= 0 || size.height <= 0) return
-
-    const dpr = Math.min(window.devicePixelRatio || 1, 2)
-    const targetW = Math.round(size.width * dpr)
-    const targetH = Math.round(size.height * dpr)
-    if (canvas.width !== targetW || canvas.height !== targetH) {
-      canvas.width = targetW
-      canvas.height = targetH
-    }
-
-    const ctx = canvas.getContext('2d')
+    const ctx = prepareCanvas2d(overlayCanvasRef.current, size.width, size.height)
     if (!ctx) return
 
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     ctx.clearRect(0, 0, size.width, size.height)
 
     const pos = playheadRef.current
     if (!Number.isFinite(pos) || pos < 0 || pos > totalDuration) return
 
-    const x = timeToX(pos)
-    const crispX = Math.round(x) + 0.5
+    const crispX = Math.round(timeToX(pos)) + 0.5
     ctx.strokeStyle = '#ffffff'
     ctx.lineWidth = 1.5
     ctx.beginPath()
@@ -353,11 +246,27 @@ export function TrimModal({
     return () => window.cancelAnimationFrame(frameId)
   }, [drawOverlay, isPlaying])
 
+  const updateTrimStart = (rawStart: number) => {
+    if (isPlaying) onPausePreview()
+    const nextStart = clamp(rawStart, 0, Math.max(0, trimEnd - minGap))
+    setTrimStart(nextStart)
+    playheadRef.current = nextStart
+    drawOverlay()
+  }
+
+  const updateTrimEnd = (rawEnd: number) => {
+    if (isPlaying) onPausePreview()
+    const nextEnd = clamp(rawEnd, trimStart + minGap, pending.duration)
+    setTrimEnd(nextEnd)
+    if (playheadRef.current > nextEnd) {
+      playheadRef.current = trimStart
+      drawOverlay()
+    }
+  }
+
   const hitTestHandle = (x: number): TrimDragMode => {
-    const startX = timeToX(trimStart)
-    const endX = timeToX(trimEnd)
-    const distStart = Math.abs(x - startX)
-    const distEnd = Math.abs(x - endX)
+    const distStart = Math.abs(x - timeToX(trimStart))
+    const distEnd = Math.abs(x - timeToX(trimEnd))
 
     if (distStart <= HANDLE_HIT_PX && distEnd <= HANDLE_HIT_PX) {
       return distStart <= distEnd ? 'start' : 'end'
@@ -399,22 +308,11 @@ export function TrimModal({
     }
 
     if (drag.mode === 'start') {
-      if (isPlaying) onPausePreview()
-      const nextStart = clamp(xToTime(x), 0, Math.max(0, trimEnd - minGap))
-      setTrimStart(nextStart)
-      playheadRef.current = nextStart
-      drawOverlay()
+      updateTrimStart(xToTime(x))
     } else if (drag.mode === 'end') {
-      if (isPlaying) onPausePreview()
-      const nextEnd = clamp(xToTime(x), trimStart + minGap, pending.duration)
-      setTrimEnd(nextEnd)
-      if (playheadRef.current > nextEnd) {
-        playheadRef.current = trimStart
-        drawOverlay()
-      }
+      updateTrimEnd(xToTime(x))
     } else if (drag.mode === 'seek') {
-      const target = clamp(xToTime(x), trimStart, trimEnd)
-      playheadRef.current = target
+      playheadRef.current = clamp(xToTime(x), trimStart, trimEnd)
       drawOverlay()
     }
   }
@@ -496,13 +394,7 @@ export function TrimModal({
                 max={Math.max(0, pending.duration - minGap)}
                 step={0.01}
                 value={trimStart}
-                onChange={(event) => {
-                  if (isPlaying) onPausePreview()
-                  const nextStart = clamp(Number(event.target.value), 0, Math.max(0, trimEnd - minGap))
-                  setTrimStart(nextStart)
-                  playheadRef.current = nextStart
-                  drawOverlay()
-                }}
+                onChange={(event) => updateTrimStart(Number(event.target.value))}
               />
             </label>
 
@@ -518,15 +410,7 @@ export function TrimModal({
                 max={pending.duration}
                 step={0.01}
                 value={trimEnd}
-                onChange={(event) => {
-                  if (isPlaying) onPausePreview()
-                  const nextEnd = clamp(Number(event.target.value), trimStart + minGap, pending.duration)
-                  setTrimEnd(nextEnd)
-                  if (playheadRef.current > nextEnd) {
-                    playheadRef.current = trimStart
-                    drawOverlay()
-                  }
-                }}
+                onChange={(event) => updateTrimEnd(Number(event.target.value))}
               />
             </label>
           </div>
@@ -542,49 +426,21 @@ export function TrimModal({
           </div>
 
           <div className="trim-footer-actions">
-            <div className="trim-volume" aria-label={t.trimVolumeAria}>
-              <button
-                type="button"
-                className={`btn btn--ghost btn--icon transport-volume-btn ${muted || volume === 0 ? 'is-muted' : ''}`}
-                onClick={onToggleMute}
-                aria-label={muted || volume === 0 ? t.transportUnmuteAria : t.transportMuteAria}
-                title={muted || volume === 0 ? t.transportUnmuteTitle : t.transportMuteTitle}
-              >
-                {muted || volume <= 0.001 ? (
-                  <VolumeX size={15} strokeWidth={1.85} aria-hidden="true" />
-                ) : volume < 0.5 ? (
-                  <Volume1 size={15} strokeWidth={1.85} aria-hidden="true" />
-                ) : (
-                  <Volume2 size={15} strokeWidth={1.85} aria-hidden="true" />
-                )}
-              </button>
-              <input
-                className="studio-range trim-volume-slider"
-                type="range"
-                min={0}
-                max={1}
-                step={0.01}
-                value={muted ? 0 : volume}
-                aria-label={t.trimVolumeAria}
-                onChange={(event) => onChangeVolume(Number(event.target.value))}
-              />
-              <span className="transport-volume-value">
-                {Math.round((muted ? 0 : volume) * 100)}%
-              </span>
-            </div>
+            <VolumeControl
+              className="trim-volume"
+              sliderClassName="trim-volume-slider"
+              regionAriaLabel={t.trimVolumeAria}
+              sliderAriaLabel={t.trimVolumeAria}
+              volume={volume}
+              muted={muted}
+              onChangeVolume={onChangeVolume}
+              onToggleMute={onToggleMute}
+            />
 
             <button
               type="button"
               className={`btn btn--secondary ${isPlaying ? 'is-playing' : ''}`}
-              onClick={() => {
-                if (isPlaying) {
-                  onPausePreview()
-                } else {
-                  const cur = playheadRef.current
-                  const resumeFrom = cur >= trimStart && cur < trimEnd - 0.05 ? cur : trimStart
-                  onPlayPreview(trimStart, trimEnd, resumeFrom)
-                }
-              }}
+              onClick={togglePreviewPlayback}
             >
               {isPlaying ? (
                 <Pause size={14} strokeWidth={2} aria-hidden="true" />

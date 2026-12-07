@@ -2,7 +2,12 @@ import { AlertTriangle, Sparkles, X } from 'lucide-react'
 import type { AnalysisMode, AnalysisRegime, LoopCandidate } from '../api/types'
 import { classifyVocalCutRisk, formatTimeSignature } from '../lib/analysis'
 import { clamp, formatTime } from '../lib/format'
-import { formatBarsLocalized, translateAnalysisStage, useI18n } from '../lib/i18n'
+import {
+  formatBarsLocalized,
+  translateAnalysisStage,
+  type TranslationMap,
+  useI18n,
+} from '../lib/i18n'
 
 export interface CandidateSidebarProps {
   candidates: LoopCandidate[]
@@ -35,6 +40,23 @@ function confidenceTier(confidence: number): 'is-high' | 'is-mid' | 'is-low' {
   return 'is-low'
 }
 
+function getRegimeInfo(
+  regime: AnalysisRegime | null,
+  bpm: number | null,
+  t: TranslationMap,
+): { label: string; title: string } | null {
+  if (regime === 'metered') {
+    return bpm === null ? { label: t.sidebarRegimeMetered, title: t.sidebarRegimeMeteredTitle } : null
+  }
+  if (regime === 'elasticRubato') {
+    return { label: t.sidebarRegimeRubato, title: t.sidebarRegimeRubatoTitle }
+  }
+  if (regime === 'beatlessContinuous') {
+    return { label: t.sidebarRegimeBeatless, title: t.sidebarRegimeBeatlessTitle }
+  }
+  return null
+}
+
 export function CandidateSidebar({
   candidates,
   selectedId,
@@ -57,6 +79,7 @@ export function CandidateSidebar({
   const progressPct = Math.round(clamp(progress, 0, 1) * 100)
   const translatedStage = translateAnalysisStage(progressStage, t) || t.sidebarAnalyzingFallback
   const timeSignature = formatTimeSignature(beatsPerBar)
+  const regimeInfo = getRegimeInfo(regime, bpm, t)
 
   const modeOptions: { mode: AnalysisMode; label: string; title: string }[] = [
     { mode: 'auto', label: t.sidebarModeAuto, title: t.sidebarModeAutoTitle },
@@ -65,16 +88,14 @@ export function CandidateSidebar({
     { mode: 'ambient', label: t.sidebarModeAmbient, title: t.sidebarModeAmbientTitle },
   ]
 
-  const regimeInfo =
-    regime === 'metered'
-      ? bpm === null
-        ? { label: t.sidebarRegimeMetered, title: t.sidebarRegimeMeteredTitle }
-        : null
-      : regime === 'elasticRubato'
-        ? { label: t.sidebarRegimeRubato, title: t.sidebarRegimeRubatoTitle }
-        : regime === 'beatlessContinuous'
-          ? { label: t.sidebarRegimeBeatless, title: t.sidebarRegimeBeatlessTitle }
-          : null
+  const bpmTooltipParts: string[] = []
+  if (bpm !== null && bpmConfidence != null) {
+    bpmTooltipParts.push(`${bpm.toFixed(1)} BPM (${toPercent(bpmConfidence)}%)`)
+  }
+  if (meterConfidence != null && timeSignature) {
+    bpmTooltipParts.push(`${timeSignature} (${toPercent(meterConfidence)}%)`)
+  }
+  const bpmTooltip = bpmTooltipParts.join(' · ') || undefined
 
   return (
     <section className="panel sidebar-panel" aria-label={t.sidebarRegionAria}>
@@ -82,29 +103,12 @@ export function CandidateSidebar({
         <h2 className="panel-title">{t.sidebarTitle}</h2>
         <div className="sidebar-header-badges">
           {regimeInfo && regime && (
-            <span
-              className={`chip regime-badge regime-badge--${regime}`}
-              title={regimeInfo.title}
-            >
+            <span className={`chip regime-badge regime-badge--${regime}`} title={regimeInfo.title}>
               {regimeInfo.label}
             </span>
           )}
           {bpm !== null && regime !== 'beatlessContinuous' && (
-            <span
-              className="chip chip--accent"
-              title={
-                [
-                  bpmConfidence !== null && bpmConfidence !== undefined
-                    ? `${bpm.toFixed(1)} BPM (${toPercent(bpmConfidence)}%)`
-                    : null,
-                  meterConfidence !== null && meterConfidence !== undefined && timeSignature
-                    ? `${timeSignature} (${toPercent(meterConfidence)}%)`
-                    : null,
-                ]
-                  .filter(Boolean)
-                  .join(' · ') || undefined
-              }
-            >
+            <span className="chip chip--accent" title={bpmTooltip}>
               {bpm.toFixed(1)} BPM{timeSignature ? ` · ${timeSignature}` : ''}
             </span>
           )}
@@ -141,10 +145,7 @@ export function CandidateSidebar({
               aria-valuemax={100}
               aria-valuenow={progressPct}
             >
-              <div
-                className="analysis-progress-fill"
-                style={{ width: `${progressPct}%` }}
-              />
+              <div className="analysis-progress-fill" style={{ width: `${progressPct}%` }} />
             </div>
             <button
               type="button"
@@ -179,6 +180,9 @@ export function CandidateSidebar({
             const conf = Math.round(clamp(candidate.confidence, 0, 100))
             const curveTitle =
               candidate.curve === 'constantGain' ? t.seamCurveLinear : t.seamCurveSmooth
+            const metrics = candidate.seamMetrics
+            const showVocalRiskCue = metrics !== undefined && toPercent(metrics.vocalCutRisk) >= 25
+            const vocalRiskTone = metrics ? classifyVocalCutRisk(metrics.vocalCutRisk) : ''
 
             const diagRows = isSelected
               ? [
@@ -188,14 +192,6 @@ export function CandidateSidebar({
                   { label: t.sidebarDiagSeam, value: toPercent(candidate.diagnostics.phase) },
                 ]
               : []
-
-            const vocalRiskPct = candidate.seamMetrics
-              ? toPercent(candidate.seamMetrics.vocalCutRisk)
-              : 0
-            const vocalRiskTone = candidate.seamMetrics
-              ? classifyVocalCutRisk(candidate.seamMetrics.vocalCutRisk)
-              : ''
-            const showVocalRiskCue = candidate.seamMetrics !== undefined && vocalRiskPct >= 25
 
             return (
               <button
@@ -213,9 +209,7 @@ export function CandidateSidebar({
                       {formatTime(candidate.start)} → {formatTime(candidate.end)}
                     </span>
                   </span>
-                  <span className={`candidate-confidence ${confidenceTier(conf)}`}>
-                    {conf}%
-                  </span>
+                  <span className={`candidate-confidence ${confidenceTier(conf)}`}>{conf}%</span>
                 </div>
 
                 <div className="candidate-card-meta">
@@ -238,10 +232,7 @@ export function CandidateSidebar({
                             <span className="diag-value">{row.value}%</span>
                           </div>
                           <span className="diag-bar" aria-hidden="true">
-                            <span
-                              className="diag-bar-fill"
-                              style={{ width: `${row.value}%` }}
-                            />
+                            <span className="diag-bar-fill" style={{ width: `${row.value}%` }} />
                           </span>
                         </div>
                       ))}

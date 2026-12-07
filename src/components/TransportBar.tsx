@@ -11,13 +11,11 @@ import {
   Play,
   Repeat,
   Tag,
-  Volume1,
-  Volume2,
-  VolumeX,
 } from 'lucide-react'
 import type { ExportMode, WavFormat } from '../api/types'
 import { clamp, formatTime } from '../lib/format'
 import { useI18n } from '../lib/i18n'
+import { VolumeControl } from './VolumeControl'
 
 export interface TransportBarProps {
   isPlaying: boolean
@@ -108,10 +106,16 @@ export function TransportBar({
   }, [exportMenuOpen])
 
   useEffect(() => {
+    const safeEnd = Math.max(start + 0.01, end)
+    const maxOffset = Math.max(0, loopDuration)
+
+    const readPlayhead = () => ({
+      pos: clamp(playheadRef.current, start, safeEnd),
+      offset: clamp(loopOffsetRef.current, 0, maxOffset),
+    })
+
     const syncDomFromPlayhead = () => {
-      const safeEnd = Math.max(start + 0.01, end)
-      const pos = clamp(playheadRef.current, start, safeEnd)
-      const offset = clamp(loopOffsetRef.current, 0, Math.max(0, loopDuration))
+      const { pos, offset } = readPlayhead()
       lastSyncedPosRef.current = pos
       lastSyncedOffsetRef.current = offset
 
@@ -135,9 +139,7 @@ export function TransportBar({
     }
 
     const intervalId = window.setInterval(() => {
-      const safeEnd = Math.max(start + 0.01, end)
-      const pos = clamp(playheadRef.current, start, safeEnd)
-      const offset = clamp(loopOffsetRef.current, 0, Math.max(0, loopDuration))
+      const { pos, offset } = readPlayhead()
       if (
         Math.abs(pos - lastSyncedPosRef.current) > 0.0005 ||
         Math.abs(offset - lastSyncedOffsetRef.current) > 0.0005
@@ -153,29 +155,9 @@ export function TransportBar({
   const initialRel = clamp(loopOffsetRef.current, 0, Math.max(0, loopDuration))
   const hasIntro = start > 0.01
 
-  const modeShortLabel =
-    exportMode === 'loopOnly'
-      ? t.transportExportModeLoopOnly
-      : exportMode === 'taggedWav'
-        ? t.transportExportModeTaggedWavShort
-        : t.transportExportModeSplitShort
-
-  const formatShortLabel =
-    exportFormat === 'pcm16'
-      ? t.transportWav16Short
-      : exportFormat === 'pcm24'
-        ? t.transportWav24Short
-        : t.transportWav32Short
-
-  const activeFormatHint =
-    exportFormat === 'pcm16'
-      ? t.transportWav16Hint
-      : exportFormat === 'pcm24'
-        ? t.transportWav24Hint
-        : t.transportWav32Hint
-
   const exportModeOptions: {
     mode: ExportMode
+    shortLabel: string
     title: string
     desc: string
     icon: typeof Repeat
@@ -184,6 +166,7 @@ export function TransportBar({
   }[] = [
     {
       mode: 'loopOnly',
+      shortLabel: t.transportExportModeLoopOnly,
       title: t.transportExportModeLoopOnly,
       desc: t.transportExportModeLoopOnlyDesc,
       icon: Repeat,
@@ -191,6 +174,7 @@ export function TransportBar({
     },
     {
       mode: 'taggedWav',
+      shortLabel: t.transportExportModeTaggedWavShort,
       title: t.transportExportModeTaggedWav,
       desc: t.transportExportModeTaggedWavDesc,
       icon: Tag,
@@ -201,6 +185,7 @@ export function TransportBar({
     },
     {
       mode: 'splitIntroLoop',
+      shortLabel: t.transportExportModeSplitShort,
       title: t.transportExportModeSplit,
       desc: t.transportExportModeSplitDesc,
       icon: Files,
@@ -209,14 +194,16 @@ export function TransportBar({
     },
   ]
 
-  const ActiveModeIcon =
-    exportMode === 'loopOnly' ? Repeat : exportMode === 'taggedWav' ? Tag : Files
-
-  const wavFormatOptions: { format: WavFormat; label: string }[] = [
-    { format: 'pcm16', label: t.transportWav16Short },
-    { format: 'pcm24', label: t.transportWav24Short },
-    { format: 'float32', label: t.transportWav32Short },
+  const wavFormatOptions: { format: WavFormat; label: string; hint: string }[] = [
+    { format: 'pcm16', label: t.transportWav16Short, hint: t.transportWav16Hint },
+    { format: 'pcm24', label: t.transportWav24Short, hint: t.transportWav24Hint },
+    { format: 'float32', label: t.transportWav32Short, hint: t.transportWav32Hint },
   ]
+
+  const activeMode = exportModeOptions.find((opt) => opt.mode === exportMode) ?? exportModeOptions[0]
+  const activeFormat =
+    wavFormatOptions.find((opt) => opt.format === exportFormat) ?? wavFormatOptions[1]
+  const ActiveModeIcon = activeMode.icon
 
   return (
     <footer className="transport-bar" aria-label={t.transportRegionAria}>
@@ -303,37 +290,18 @@ export function TransportBar({
         ) : null}
       </div>
 
-      <div className="transport-volume" aria-label={t.transportVolumeRegionAria}>
-        <button
-          type="button"
-          className={`btn btn--ghost btn--icon transport-volume-btn ${muted || volume === 0 ? 'is-muted' : ''}`}
-          onClick={onToggleMute}
-          disabled={!audioAvailable}
-          aria-label={muted || volume === 0 ? t.transportUnmuteAria : t.transportMuteAria}
-          title={muted || volume === 0 ? t.transportUnmuteTitle : t.transportMuteTitle}
-        >
-          {muted || volume <= 0.001 ? (
-            <VolumeX size={15} strokeWidth={1.85} aria-hidden="true" />
-          ) : volume < 0.5 ? (
-            <Volume1 size={15} strokeWidth={1.85} aria-hidden="true" />
-          ) : (
-            <Volume2 size={15} strokeWidth={1.85} aria-hidden="true" />
-          )}
-        </button>
-        <input
-          className="studio-range transport-volume-slider"
-          type="range"
-          min={0}
-          max={1}
-          step={0.01}
-          value={muted ? 0 : volume}
-          disabled={!audioAvailable}
-          aria-label={t.transportVolumeSliderAria}
-          title={t.transportVolumeSliderTitle}
-          onChange={(event) => onChangeVolume(Number(event.target.value))}
-        />
-        <span className="transport-volume-value">{Math.round((muted ? 0 : volume) * 100)}%</span>
-      </div>
+      <VolumeControl
+        className="transport-volume"
+        sliderClassName="transport-volume-slider"
+        regionAriaLabel={t.transportVolumeRegionAria}
+        sliderAriaLabel={t.transportVolumeSliderAria}
+        sliderTitle={t.transportVolumeSliderTitle}
+        disabled={!audioAvailable}
+        volume={volume}
+        muted={muted}
+        onChangeVolume={onChangeVolume}
+        onToggleMute={onToggleMute}
+      />
 
       <div className="transport-export" ref={exportWrapRef}>
         <div className="export-popover-anchor">
@@ -349,9 +317,9 @@ export function TransportBar({
             onClick={() => setExportMenuOpen((prev) => !prev)}
           >
             <ActiveModeIcon size={13} strokeWidth={1.9} className="export-trigger-icon" aria-hidden="true" />
-            <span className="export-trigger-label">{modeShortLabel}</span>
+            <span className="export-trigger-label">{activeMode.shortLabel}</span>
             <span className="export-trigger-sep" aria-hidden="true">·</span>
-            <span className="export-trigger-fmt">{formatShortLabel}</span>
+            <span className="export-trigger-fmt">{activeFormat.label}</span>
             <ChevronUp
               size={13}
               strokeWidth={2}
@@ -424,7 +392,7 @@ export function TransportBar({
                     </button>
                   ))}
                 </div>
-                <p className="export-quality-hint">{activeFormatHint}</p>
+                <p className="export-quality-hint">{activeFormat.hint}</p>
               </div>
             </div>
           )}
