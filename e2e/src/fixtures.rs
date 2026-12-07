@@ -178,8 +178,8 @@ pub struct Biquad {
 }
 
 impl Biquad {
-    pub fn bandpass(freq_hz: f64, q: f64, sample_rate: u32) -> Self {
-        let mut b = Self {
+    fn identity() -> Self {
+        Self {
             b0: 1.0,
             b1: 0.0,
             b2: 0.0,
@@ -187,81 +187,59 @@ impl Biquad {
             a2: 0.0,
             z1: 0.0,
             z2: 0.0,
-        };
+        }
+    }
+
+    fn params(freq_hz: f64, q: f64, sample_rate: u32) -> (f64, f64, f64) {
+        let sr = sample_rate.max(1) as f64;
+        let fc = freq_hz.clamp(10.0, 0.45 * sr);
+        let w0 = TAU * fc / sr;
+        let cos_w0 = w0.cos();
+        let alpha = w0.sin() / (2.0 * q.max(0.1));
+        (cos_w0, alpha, 1.0 + alpha)
+    }
+
+    fn set_coeffs(&mut self, b0: f64, b1: f64, b2: f64, cos_w0: f64, alpha: f64, a0: f64) {
+        self.b0 = b0 / a0;
+        self.b1 = b1 / a0;
+        self.b2 = b2 / a0;
+        self.a1 = (-2.0 * cos_w0) / a0;
+        self.a2 = (1.0 - alpha) / a0;
+    }
+
+    pub fn bandpass(freq_hz: f64, q: f64, sample_rate: u32) -> Self {
+        let mut b = Self::identity();
         b.set_bandpass(freq_hz, q, sample_rate);
         b
     }
 
     pub fn lowpass(freq_hz: f64, q: f64, sample_rate: u32) -> Self {
-        let mut b = Self {
-            b0: 1.0,
-            b1: 0.0,
-            b2: 0.0,
-            a1: 0.0,
-            a2: 0.0,
-            z1: 0.0,
-            z2: 0.0,
-        };
+        let mut b = Self::identity();
         b.set_lowpass(freq_hz, q, sample_rate);
         b
     }
 
     pub fn highpass(freq_hz: f64, q: f64, sample_rate: u32) -> Self {
-        let mut b = Self {
-            b0: 1.0,
-            b1: 0.0,
-            b2: 0.0,
-            a1: 0.0,
-            a2: 0.0,
-            z1: 0.0,
-            z2: 0.0,
-        };
+        let mut b = Self::identity();
         b.set_highpass(freq_hz, q, sample_rate);
         b
     }
 
     pub fn set_bandpass(&mut self, freq_hz: f64, q: f64, sample_rate: u32) {
-        let sr = sample_rate.max(1) as f64;
-        let fc = freq_hz.clamp(10.0, 0.45 * sr);
-        let w0 = TAU * fc / sr;
-        let cos_w0 = w0.cos();
-        let alpha = w0.sin() / (2.0 * q.max(0.1));
-        let a0 = 1.0 + alpha;
-        self.b0 = alpha / a0;
-        self.b1 = 0.0;
-        self.b2 = -alpha / a0;
-        self.a1 = (-2.0 * cos_w0) / a0;
-        self.a2 = (1.0 - alpha) / a0;
+        let (cos_w0, alpha, a0) = Self::params(freq_hz, q, sample_rate);
+        self.set_coeffs(alpha, 0.0, -alpha, cos_w0, alpha, a0);
     }
 
     pub fn set_lowpass(&mut self, freq_hz: f64, q: f64, sample_rate: u32) {
-        let sr = sample_rate.max(1) as f64;
-        let fc = freq_hz.clamp(10.0, 0.45 * sr);
-        let w0 = TAU * fc / sr;
-        let cos_w0 = w0.cos();
-        let alpha = w0.sin() / (2.0 * q.max(0.1));
-        let a0 = 1.0 + alpha;
+        let (cos_w0, alpha, a0) = Self::params(freq_hz, q, sample_rate);
         let omc = 1.0 - cos_w0;
-        self.b0 = (0.5 * omc) / a0;
-        self.b1 = omc / a0;
-        self.b2 = (0.5 * omc) / a0;
-        self.a1 = (-2.0 * cos_w0) / a0;
-        self.a2 = (1.0 - alpha) / a0;
+        self.set_coeffs(0.5 * omc, omc, 0.5 * omc, cos_w0, alpha, a0);
     }
 
     pub fn set_highpass(&mut self, freq_hz: f64, q: f64, sample_rate: u32) {
-        let sr = sample_rate.max(1) as f64;
-        let fc = freq_hz.clamp(10.0, 0.45 * sr);
-        let w0 = TAU * fc / sr;
-        let cos_w0 = w0.cos();
-        let alpha = w0.sin() / (2.0 * q.max(0.1));
-        let a0 = 1.0 + alpha;
+        let (cos_w0, alpha, a0) = Self::params(freq_hz, q, sample_rate);
         let opc = 1.0 + cos_w0;
-        self.b0 = (0.5 * opc) / a0;
-        self.b1 = -opc / a0;
-        self.b2 = (0.5 * opc) / a0;
-        self.a1 = (-2.0 * cos_w0) / a0;
-        self.a2 = (1.0 - alpha) / a0;
+        self.set_coeffs(0.5 * opc, -opc, 0.5 * opc, cos_w0, alpha, a0);
     }
 
     #[inline]
@@ -332,30 +310,15 @@ impl SchroederReverb {
             (((base + extra) as f64 * scale).round() as usize).max(16)
         };
 
+        let ap_r_offsets = [11usize, 19];
         Self {
-            combs_l: [
-                DelayLine::new(make_len(base_combs[0], 0)),
-                DelayLine::new(make_len(base_combs[1], 0)),
-                DelayLine::new(make_len(base_combs[2], 0)),
-                DelayLine::new(make_len(base_combs[3], 0)),
-            ],
-            combs_r: [
-                DelayLine::new(make_len(base_combs[0], r_offsets[0])),
-                DelayLine::new(make_len(base_combs[1], r_offsets[1])),
-                DelayLine::new(make_len(base_combs[2], r_offsets[2])),
-                DelayLine::new(make_len(base_combs[3], r_offsets[3])),
-            ],
+            combs_l: std::array::from_fn(|i| DelayLine::new(make_len(base_combs[i], 0))),
+            combs_r: std::array::from_fn(|i| DelayLine::new(make_len(base_combs[i], r_offsets[i]))),
             comb_lp_l: [0.0; 4],
             comb_lp_r: [0.0; 4],
             comb_feedback,
-            allpass_l: [
-                DelayLine::new(make_len(base_ap[0], 0)),
-                DelayLine::new(make_len(base_ap[1], 0)),
-            ],
-            allpass_r: [
-                DelayLine::new(make_len(base_ap[0], 11)),
-                DelayLine::new(make_len(base_ap[1], 19)),
-            ],
+            allpass_l: std::array::from_fn(|i| DelayLine::new(make_len(base_ap[i], 0))),
+            allpass_r: std::array::from_fn(|i| DelayLine::new(make_len(base_ap[i], ap_r_offsets[i]))),
             damp: 0.25,
         }
     }
@@ -491,7 +454,7 @@ impl TempWav {
         let file = File::create(&path)?;
         let mut buf = BufWriter::with_capacity(262_144, file);
 
-        // Fast chunked PCM16 stereo writer avoids 27M+ non-inlined write_sample calls in debug builds
+        // Write stereo PCM16 in chunks to avoid per-sample hound overhead in debug builds.
         if encoding == WavEncoding::Pcm16 && channels.len() == 2 && frames.saturating_mul(4) <= (u32::MAX as usize - 36) {
             use std::io::Write;
             let data_bytes = (frames * 4) as u32;
@@ -519,39 +482,25 @@ impl TempWav {
             if rng_state == 0 {
                 rng_state = 0x9E37_79B9_7F4A_7C15;
             }
+            let mut quantize = |s: f32| -> i16 {
+                rng_state ^= rng_state << 13;
+                rng_state ^= rng_state >> 7;
+                rng_state ^= rng_state << 17;
+                let tpdf = ((rng_state >> 48) as i64) - (((rng_state >> 32) & 0xFFFF) as i64);
+                if s.is_finite() {
+                    let scaled = (s.clamp(-1.0, 1.0) as f64 * (32_767.0 * 65_536.0)) as i64;
+                    ((scaled + tpdf + 32_768) >> 16).clamp(-32_768, 32_767) as i16
+                } else {
+                    0
+                }
+            };
             let mut chunk = [0u8; 65_536];
             let mut pos = 0usize;
             for i in 0..frames {
-                rng_state ^= rng_state << 13;
-                rng_state ^= rng_state >> 7;
-                rng_state ^= rng_state << 17;
-                let tpdf0 = ((rng_state >> 48) as i64) - (((rng_state >> 32) & 0xFFFF) as i64);
-                let s0 = ch0[i];
-                let q0 = if s0.is_finite() {
-                    let scaled = (s0.clamp(-1.0, 1.0) as f64 * (32_767.0 * 65_536.0)) as i64;
-                    ((scaled + tpdf0 + 32_768) >> 16).clamp(-32_768, 32_767) as i16
-                } else {
-                    0
-                };
-
-                rng_state ^= rng_state << 13;
-                rng_state ^= rng_state >> 7;
-                rng_state ^= rng_state << 17;
-                let tpdf1 = ((rng_state >> 48) as i64) - (((rng_state >> 32) & 0xFFFF) as i64);
-                let s1 = ch1[i];
-                let q1 = if s1.is_finite() {
-                    let scaled = (s1.clamp(-1.0, 1.0) as f64 * (32_767.0 * 65_536.0)) as i64;
-                    ((scaled + tpdf1 + 32_768) >> 16).clamp(-32_768, 32_767) as i16
-                } else {
-                    0
-                };
-
-                let b0 = q0.to_le_bytes();
-                let b1 = q1.to_le_bytes();
-                chunk[pos] = b0[0];
-                chunk[pos + 1] = b0[1];
-                chunk[pos + 2] = b1[0];
-                chunk[pos + 3] = b1[1];
+                let b0 = quantize(ch0[i]).to_le_bytes();
+                let b1 = quantize(ch1[i]).to_le_bytes();
+                chunk[pos..pos + 2].copy_from_slice(&b0);
+                chunk[pos + 2..pos + 4].copy_from_slice(&b1);
                 pos += 4;
                 if pos == chunk.len() {
                     buf.write_all(&chunk)?;
@@ -756,7 +705,6 @@ pub struct FixtureMetadata {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FixtureSpec {
-    // 12 Genre families
     Edm128BuildupDrop,
     Dnb174BreakSub,
     Phonk75HalfTime,
@@ -776,7 +724,6 @@ pub enum FixtureSpec {
     Odd5_4,
     Odd7_8,
     Odd11_8,
-    // 8 Boundary families
     Short2_4s,
     Short4_5s,
     LongTrack5MinPlus,
@@ -849,10 +796,6 @@ pub fn generate_fixture(
     let wav = TempWav::write_with_seed(meta.id, &channels, sample_rate, encoding, seed)?;
     Ok(GeneratedFixture { wav, channels, meta })
 }
-
-// ============================================================================
-// Shared Synthesis Helpers
-// ============================================================================
 
 fn add_kick(l: &mut [f32], r: &mut [f32], start: usize, sr: u32, amp: f32, pitch_start: f64, pitch_end: f64, decay_rate: f64) {
     let lut = SineLut::table();
@@ -941,12 +884,8 @@ fn add_formant_phrase_segment(
     }
     let actual_len = end - start;
     let formants = vowel.formants();
-    let mut f1_l = Biquad::bandpass(formants[0].0, formants[0].1, sr);
-    let mut f2_l = Biquad::bandpass(formants[1].0, formants[1].1, sr);
-    let mut f3_l = Biquad::bandpass(formants[2].0, formants[2].1, sr);
-    let mut f1_r = Biquad::bandpass(formants[0].0, formants[0].1, sr);
-    let mut f2_r = Biquad::bandpass(formants[1].0, formants[1].1, sr);
-    let mut f3_r = Biquad::bandpass(formants[2].0, formants[2].1, sr);
+    let mut f_l: [Biquad; 3] = std::array::from_fn(|j| Biquad::bandpass(formants[j].0, formants[j].1, sr));
+    let mut f_r: [Biquad; 3] = std::array::from_fn(|j| Biquad::bandpass(formants[j].0, formants[j].1, sr));
 
     let mut vib = PhaseOsc::new(5.5, sr);
     let mut osc_l = PhaseOsc::new(f0_hz, sr);
@@ -961,15 +900,19 @@ fn add_formant_phrase_segment(
     let mut fric_hp = Biquad::highpass(4800.0, 0.9, sr);
     let fade_edge = ((0.015 * sr as f64) as usize).max(16).min(actual_len / 4);
 
+    let filter_formants = |bank: &mut [Biquad; 3], src: f64| -> f32 {
+        (bank[0].process(src) * formants[0].2
+            + bank[1].process(src) * formants[1].2
+            + bank[2].process(src) * formants[2].2) as f32
+    };
+
     for i in 0..actual_len {
         let v = vib.next_sample(lut) as f64 * 0.012;
         osc_l.set_freq(f0_hz * (1.0 + v), sr);
         osc_r.set_freq((if wide_double { f0_hz * 1.004 } else { f0_hz }) * (1.0 - v), sr);
 
         let src_l = osc_l.next_saw() as f64;
-        let glottal_l = (f1_l.process(src_l) * formants[0].2
-            + f2_l.process(src_l) * formants[1].2
-            + f3_l.process(src_l) * formants[2].2) as f32;
+        let glottal_l = filter_formants(&mut f_l, src_l);
 
         let mut env = 1.0f32;
         if i < fade_edge {
@@ -991,9 +934,7 @@ fn add_formant_phrase_segment(
         let sample_l = (glottal_l * 1.6 * env + cons) * amp;
         if wide_double {
             let src_r = osc_r.next_saw() as f64;
-            let glottal_r = (f1_r.process(src_r) * formants[0].2
-                + f2_r.process(src_r) * formants[1].2
-                + f3_r.process(src_r) * formants[2].2) as f32;
+            let glottal_r = filter_formants(&mut f_r, src_r);
             let raw_r = (glottal_r * 1.6 * env + cons) * amp;
             let delayed_r = delay_buf[d_idx];
             delay_buf[d_idx] = raw_r;
@@ -1023,30 +964,87 @@ fn add_breath(l: &mut [f32], r: &mut [f32], start: usize, len: usize, sr: u32, a
 }
 
 fn soft_limit_stereo(l: &mut [f32], r: &mut [f32], peak_target: f32) {
-    let mut max_abs = 0.0f32;
-    for &x in l.iter().chain(r.iter()) {
-        max_abs = max_abs.max(x.abs());
-    }
+    let max_abs = l.iter().chain(r.iter()).map(|x| x.abs()).fold(0.0f32, f32::max);
     if max_abs > peak_target && max_abs > 1e-9 {
         let g = peak_target / max_abs;
-        for x in l.iter_mut() {
-            *x *= g;
-        }
-        for x in r.iter_mut() {
+        for x in l.iter_mut().chain(r.iter_mut()) {
             *x *= g;
         }
     }
 }
 
-// ============================================================================
-// 12 Genre Fixtures
-// ============================================================================
+fn metered_meta(
+    id: &'static str,
+    sr: u32,
+    frames: usize,
+    bpm: f64,
+    bpm_tolerance: f64,
+) -> FixtureMetadata {
+    FixtureMetadata {
+        id,
+        sample_rate: sr,
+        channels: 2,
+        duration_sec: frames as f64 / sr as f64,
+        expected_regime: ExpectedRegime::Metered,
+        planted_bpm: Some(bpm),
+        bpm_tolerance,
+        allow_half_double_bpm: false,
+        planted_beats_per_bar: Some(4),
+        planted_downbeat_sec: Some(0.0),
+        tuning_a4_hz: 440.0,
+        has_vocals: false,
+        sub_bass_present: false,
+        expected_loop_regions: Vec::new(),
+        forbidden_cut_windows: Vec::new(),
+    }
+}
+
+fn unmetered_meta(
+    id: &'static str,
+    sr: u32,
+    frames: usize,
+    regime: ExpectedRegime,
+) -> FixtureMetadata {
+    FixtureMetadata {
+        id,
+        sample_rate: sr,
+        channels: 2,
+        duration_sec: frames as f64 / sr as f64,
+        expected_regime: regime,
+        planted_bpm: None,
+        bpm_tolerance: 0.0,
+        allow_half_double_bpm: false,
+        planted_beats_per_bar: None,
+        planted_downbeat_sec: None,
+        tuning_a4_hz: 440.0,
+        has_vocals: false,
+        sub_bass_present: false,
+        expected_loop_regions: Vec::new(),
+        forbidden_cut_windows: Vec::new(),
+    }
+}
+
+fn loop_region(
+    start_sec: f64,
+    end_sec: f64,
+    period_sec: f64,
+    bars: Option<u32>,
+    tolerance_sec: f64,
+) -> ExpectedLoopRegion {
+    ExpectedLoopRegion {
+        start_sec,
+        end_sec,
+        period_sec,
+        bars,
+        tolerance_sec,
+    }
+}
 
 fn synth_edm_128(sr: u32, rng: &mut DeterministicRng) -> (Vec<Vec<f32>>, FixtureMetadata) {
     let bpm = 128.0;
     let beat_sec = 60.0 / bpm;
-    let phrase_sec = 16.0 * beat_sec; // 7.500s
-    let total_sec = 3.0 * phrase_sec; // 22.500s
+    let phrase_sec = 16.0 * beat_sec;
+    let total_sec = 3.0 * phrase_sec;
     let frames = (total_sec * sr as f64).round() as usize;
     let mut l = vec![0.0f32; frames];
     let mut r = vec![0.0f32; frames];
@@ -1064,7 +1062,6 @@ fn synth_edm_128(sr: u32, rng: &mut DeterministicRng) -> (Vec<Vec<f32>>, Fixture
     let beat_frames = beat_sec * sr as f64;
 
     for i in 0..frames {
-        let t = i as f64 / sr as f64;
         let in_drop = i >= p1;
 
         let mut pad_l = 0.0f32;
@@ -1091,10 +1088,8 @@ fn synth_edm_128(sr: u32, rng: &mut DeterministicRng) -> (Vec<Vec<f32>>, Fixture
             l[i] = sub + pad_l * (0.55 + 0.45 * duck);
             r[i] = sub + pad_r * (0.55 + 0.45 * duck);
         }
-        let _ = t;
     }
 
-    // Drop kicks and offbeat hats in phrases 1 and 2
     for b in 16..48 {
         let start = (b as f64 * beat_frames).round() as usize;
         if start < frames {
@@ -1107,29 +1102,10 @@ fn synth_edm_128(sr: u32, rng: &mut DeterministicRng) -> (Vec<Vec<f32>>, Fixture
     }
 
     soft_limit_stereo(&mut l, &mut r, 0.92);
-    let meta = FixtureMetadata {
-        id: "edm_128_buildup_drop",
-        sample_rate: sr,
-        channels: 2,
-        duration_sec: frames as f64 / sr as f64,
-        expected_regime: ExpectedRegime::Metered,
-        planted_bpm: Some(128.0),
-        bpm_tolerance: 2.0,
-        allow_half_double_bpm: false,
-        planted_beats_per_bar: Some(4),
-        planted_downbeat_sec: Some(0.0),
-        tuning_a4_hz: 440.0,
-        has_vocals: false,
-        sub_bass_present: true,
-        expected_loop_regions: vec![ExpectedLoopRegion {
-            start_sec: phrase_sec,
-            end_sec: 2.0 * phrase_sec,
-            period_sec: phrase_sec,
-            bars: Some(4),
-            tolerance_sec: 0.08,
-        }],
-        forbidden_cut_windows: vec![(0.0, 7.3)],
-    };
+    let mut meta = metered_meta("edm_128_buildup_drop", sr, frames, 128.0, 2.0);
+    meta.sub_bass_present = true;
+    meta.expected_loop_regions = vec![loop_region(phrase_sec, 2.0 * phrase_sec, phrase_sec, Some(4), 0.08)];
+    meta.forbidden_cut_windows = vec![(0.0, 7.3)];
     (vec![l, r], meta)
 }
 
@@ -1182,38 +1158,18 @@ fn synth_dnb_174(sr: u32, rng: &mut DeterministicRng) -> (Vec<Vec<f32>>, Fixture
     }
 
     soft_limit_stereo(&mut l, &mut r, 0.92);
-    let meta = FixtureMetadata {
-        id: "dnb_174_break_sub",
-        sample_rate: sr,
-        channels: 2,
-        duration_sec: frames as f64 / sr as f64,
-        expected_regime: ExpectedRegime::Metered,
-        planted_bpm: Some(174.0),
-        bpm_tolerance: 3.0,
-        allow_half_double_bpm: false,
-        planted_beats_per_bar: Some(4),
-        planted_downbeat_sec: Some(0.0),
-        tuning_a4_hz: 440.0,
-        has_vocals: false,
-        sub_bass_present: true,
-        expected_loop_regions: vec![ExpectedLoopRegion {
-            start_sec: phrase_sec,
-            end_sec: 2.0 * phrase_sec,
-            period_sec: phrase_sec,
-            bars: Some(4),
-            tolerance_sec: 0.08,
-        }],
-        forbidden_cut_windows: vec![],
-    };
+    let mut meta = metered_meta("dnb_174_break_sub", sr, frames, 174.0, 3.0);
+    meta.sub_bass_present = true;
+    meta.expected_loop_regions = vec![loop_region(phrase_sec, 2.0 * phrase_sec, phrase_sec, Some(4), 0.08)];
     (vec![l, r], meta)
 }
 
 fn synth_phonk_75(sr: u32, rng: &mut DeterministicRng) -> (Vec<Vec<f32>>, FixtureMetadata) {
     let bpm = 75.0;
-    let beat_sec = 60.0 / bpm; // 0.800s
-    let bar_sec = 4.0 * beat_sec; // 3.200s
-    let phrase_sec = 2.0 * bar_sec; // 6.400s
-    let total_sec = 4.0 * phrase_sec; // 25.600s
+    let beat_sec = 60.0 / bpm;
+    let bar_sec = 4.0 * beat_sec;
+    let phrase_sec = 2.0 * bar_sec;
+    let total_sec = 4.0 * phrase_sec;
     let frames = (total_sec * sr as f64).round() as usize;
     let mut l = vec![0.0f32; frames];
     let mut r = vec![0.0f32; frames];
@@ -1238,19 +1194,16 @@ fn synth_phonk_75(sr: u32, rng: &mut DeterministicRng) -> (Vec<Vec<f32>>, Fixtur
                 add_kick(&mut l, &mut r, idx, sr, 0.48, 160.0, 44.0, 30.0);
             }
         }
-        // Half-time clap/snare on beat 2
         let sn = ((bar_b + 2.0) * beat_frames).round() as usize;
         if sn < frames {
             add_snare(&mut l, &mut r, sn, sr, 0.45, rng);
         }
-        // Dense 16th hi-hats (0.200s grid)
         for step in 0..16 {
             let idx = ((bar_b + step as f64 * 0.25) * beat_frames).round() as usize;
             if idx < frames {
                 add_hat(&mut l, &mut r, idx, sr, 0.14, false, 0.25, rng);
             }
         }
-        // Syncopated Memphis cowbell
         for &cb in &[0.5, 1.25, 2.25, 3.0, 3.5] {
             let start = ((bar_b + cb) * beat_frames).round() as usize;
             let len = ((0.18 * sr as f64) as usize).min(frames.saturating_sub(start));
@@ -1266,37 +1219,18 @@ fn synth_phonk_75(sr: u32, rng: &mut DeterministicRng) -> (Vec<Vec<f32>>, Fixtur
     }
 
     soft_limit_stereo(&mut l, &mut r, 0.92);
-    let meta = FixtureMetadata {
-        id: "phonk_75_halftime",
-        sample_rate: sr,
-        channels: 2,
-        duration_sec: frames as f64 / sr as f64,
-        expected_regime: ExpectedRegime::Metered,
-        planted_bpm: Some(75.0),
-        bpm_tolerance: 2.0,
-        allow_half_double_bpm: true, // 75 or 150 BPM
-        planted_beats_per_bar: Some(4),
-        planted_downbeat_sec: Some(0.0),
-        tuning_a4_hz: 440.0,
-        has_vocals: false,
-        sub_bass_present: true,
-        expected_loop_regions: vec![ExpectedLoopRegion {
-            start_sec: phrase_sec,
-            end_sec: 2.0 * phrase_sec,
-            period_sec: phrase_sec,
-            bars: Some(2),
-            tolerance_sec: 0.08,
-        }],
-        forbidden_cut_windows: vec![],
-    };
+    let mut meta = metered_meta("phonk_75_halftime", sr, frames, 75.0, 2.0);
+    meta.allow_half_double_bpm = true;
+    meta.sub_bass_present = true;
+    meta.expected_loop_regions = vec![loop_region(phrase_sec, 2.0 * phrase_sec, phrase_sec, Some(2), 0.08)];
     (vec![l, r], meta)
 }
 
 fn synth_techno_132(sr: u32, rng: &mut DeterministicRng) -> (Vec<Vec<f32>>, FixtureMetadata) {
     let bpm = 132.0;
     let beat_sec = 60.0 / bpm;
-    let phrase_sec = 16.0 * beat_sec; // 7.2727s
-    let total_sec = 3.0 * phrase_sec; // 21.818s
+    let phrase_sec = 16.0 * beat_sec;
+    let total_sec = 3.0 * phrase_sec;
     let frames = (total_sec * sr as f64).round() as usize;
     let mut l = vec![0.0f32; frames];
     let mut r = vec![0.0f32; frames];
@@ -1337,29 +1271,10 @@ fn synth_techno_132(sr: u32, rng: &mut DeterministicRng) -> (Vec<Vec<f32>>, Fixt
     }
 
     soft_limit_stereo(&mut l, &mut r, 0.92);
-    let meta = FixtureMetadata {
-        id: "techno_132_driving",
-        sample_rate: sr,
-        channels: 2,
-        duration_sec: frames as f64 / sr as f64,
-        expected_regime: ExpectedRegime::Metered,
-        planted_bpm: Some(132.0),
-        bpm_tolerance: 2.0,
-        allow_half_double_bpm: false,
-        planted_beats_per_bar: Some(4),
-        planted_downbeat_sec: Some(0.0),
-        tuning_a4_hz: 440.0,
-        has_vocals: false,
-        sub_bass_present: true,
-        expected_loop_regions: vec![ExpectedLoopRegion {
-            start_sec: phrase_sec,
-            end_sec: 2.0 * phrase_sec,
-            period_sec: phrase_sec,
-            bars: Some(4),
-            tolerance_sec: 0.08,
-        }],
-        forbidden_cut_windows: vec![(0.0, 7.1)],
-    };
+    let mut meta = metered_meta("techno_132_driving", sr, frames, 132.0, 2.0);
+    meta.sub_bass_present = true;
+    meta.expected_loop_regions = vec![loop_region(phrase_sec, 2.0 * phrase_sec, phrase_sec, Some(4), 0.08)];
+    meta.forbidden_cut_windows = vec![(0.0, 7.1)];
     (vec![l, r], meta)
 }
 
@@ -1372,8 +1287,8 @@ fn synth_pop_vocal(
     let bpm = 115.0;
     let beat_sec = 60.0 / bpm;
     let bar_sec = 4.0 * beat_sec;
-    let phrase_sec = 4.0 * bar_sec; // 8.3478s
-    let total_sec = 3.0 * phrase_sec; // 25.043s
+    let phrase_sec = 4.0 * bar_sec;
+    let total_sec = 3.0 * phrase_sec;
     let frames = (total_sec * sr as f64).round() as usize;
     let mut l = vec![0.0f32; frames];
     let mut r = vec![0.0f32; frames];
@@ -1468,11 +1383,10 @@ fn synth_pop_vocal(
             );
         }
 
-        // Breath gap at phrase end
         let b_start = p_end.saturating_sub(breath_frames);
         add_breath(&mut l, &mut r, b_start, breath_frames, sr, 0.04, rng);
 
-        // Internal barlines (bars 1, 2, 3 inside phrase) have active singing
+        // Internal barlines fall mid-vocal phrase.
         for bar in 1..=3 {
             let t_bar = p_start_sec + bar as f64 * bar_sec;
             forbidden.push((t_bar - 0.15, t_bar + 0.15));
@@ -1486,35 +1400,12 @@ fn synth_pop_vocal(
         (false, false) => "pop_vocal_center_115",
     };
 
-    let expected_regions = if different_verses {
-        vec![]
-    } else {
-        vec![ExpectedLoopRegion {
-            start_sec: phrase_sec,
-            end_sec: 2.0 * phrase_sec,
-            period_sec: phrase_sec,
-            bars: Some(4),
-            tolerance_sec: 0.12,
-        }]
-    };
-
-    let meta = FixtureMetadata {
-        id,
-        sample_rate: sr,
-        channels: 2,
-        duration_sec: frames as f64 / sr as f64,
-        expected_regime: ExpectedRegime::Metered,
-        planted_bpm: Some(115.0),
-        bpm_tolerance: 2.0,
-        allow_half_double_bpm: false,
-        planted_beats_per_bar: Some(4),
-        planted_downbeat_sec: Some(0.0),
-        tuning_a4_hz: 440.0,
-        has_vocals: true,
-        sub_bass_present: false,
-        expected_loop_regions: expected_regions,
-        forbidden_cut_windows: forbidden,
-    };
+    let mut meta = metered_meta(id, sr, frames, 115.0, 2.0);
+    meta.has_vocals = true;
+    if !different_verses {
+        meta.expected_loop_regions = vec![loop_region(phrase_sec, 2.0 * phrase_sec, phrase_sec, Some(4), 0.12)];
+    }
+    meta.forbidden_cut_windows = forbidden;
     (vec![l, r], meta)
 }
 
@@ -1522,15 +1413,14 @@ fn synth_rap_92(sr: u32, rng: &mut DeterministicRng) -> (Vec<Vec<f32>>, FixtureM
     let bpm = 92.0;
     let beat_sec = 60.0 / bpm;
     let bar_sec = 4.0 * beat_sec;
-    let phrase_sec = 4.0 * bar_sec; // 10.4348s
-    let total_sec = 3.0 * phrase_sec; // 31.304s
+    let phrase_sec = 4.0 * bar_sec;
+    let total_sec = 3.0 * phrase_sec;
     let frames = (total_sec * sr as f64).round() as usize;
     let mut l = vec![0.0f32; frames];
     let mut r = vec![0.0f32; frames];
     let lut = SineLut::table();
     let beat_frames = beat_sec * sr as f64;
 
-    // 2-bar Rhodes + 49 Hz 808
     let mut sub = PhaseOsc::new(49.0, sr);
     let mut rhodes1 = PhaseOsc::new(220.0, sr);
     let mut rhodes2 = PhaseOsc::new(261.63, sr);
@@ -1555,7 +1445,6 @@ fn synth_rap_92(sr: u32, rng: &mut DeterministicRng) -> (Vec<Vec<f32>>, FixtureM
                 add_snare(&mut l, &mut r, idx, sr, 0.40, rng);
             }
         }
-        // Panned ad-libs on bars 2 & 4 (bar % 4 == 1 or 3) at beat 3.5
         if bar % 2 == 1 {
             let ad_start = ((bar_b + 3.5) * beat_frames).round() as usize;
             let ad_len = (0.28 * beat_frames).round() as usize;
@@ -1600,29 +1489,11 @@ fn synth_rap_92(sr: u32, rng: &mut DeterministicRng) -> (Vec<Vec<f32>>, FixtureM
     }
 
     soft_limit_stereo(&mut l, &mut r, 0.92);
-    let meta = FixtureMetadata {
-        id: "rap_92_beat_adlibs",
-        sample_rate: sr,
-        channels: 2,
-        duration_sec: frames as f64 / sr as f64,
-        expected_regime: ExpectedRegime::Metered,
-        planted_bpm: Some(92.0),
-        bpm_tolerance: 2.5,
-        allow_half_double_bpm: false,
-        planted_beats_per_bar: Some(4),
-        planted_downbeat_sec: Some(0.0),
-        tuning_a4_hz: 440.0,
-        has_vocals: true,
-        sub_bass_present: true,
-        expected_loop_regions: vec![ExpectedLoopRegion {
-            start_sec: phrase_sec,
-            end_sec: 2.0 * phrase_sec,
-            period_sec: phrase_sec,
-            bars: Some(4),
-            tolerance_sec: 0.15,
-        }],
-        forbidden_cut_windows: forbidden,
-    };
+    let mut meta = metered_meta("rap_92_beat_adlibs", sr, frames, 92.0, 2.5);
+    meta.has_vocals = true;
+    meta.sub_bass_present = true;
+    meta.expected_loop_regions = vec![loop_region(phrase_sec, 2.0 * phrase_sec, phrase_sec, Some(4), 0.15)];
+    meta.forbidden_cut_windows = forbidden;
     (vec![l, r], meta)
 }
 
@@ -1633,7 +1504,6 @@ fn synth_rock_metal(sr: u32, is_metal: bool, rng: &mut DeterministicRng) -> (Vec
     let mut l = vec![0.0f32; frames];
     let mut r = vec![0.0f32; frames];
 
-    // Power-chord distorted guitars (E2, B2, E3) + cab LP
     let mut g1_l = PhaseOsc::new(82.41, sr);
     let mut g2_l = PhaseOsc::new(123.47, sr);
     let mut g3_l = PhaseOsc::new(164.81, sr);
@@ -1652,7 +1522,6 @@ fn synth_rock_metal(sr: u32, is_metal: bool, rng: &mut DeterministicRng) -> (Vec
         r[i] = cab_r.process(dist_r) as f32 * 0.28;
     }
 
-    // Live drummer timing drift
     let mut t_beat = 0.0f64;
     let mut k = 0usize;
     let mut crash_hp = Biquad::highpass(3000.0, 0.7, sr);
@@ -1661,7 +1530,6 @@ fn synth_rock_metal(sr: u32, is_metal: bool, rng: &mut DeterministicRng) -> (Vec
         if idx < frames {
             if is_metal {
                 add_kick(&mut l, &mut r, idx, sr, 0.42, 160.0, 56.0, 42.0);
-                // Double-kick 8th note between beats
                 let half_idx = ((t_beat + 30.0 / bpm0) * sr as f64).round() as usize;
                 if half_idx < frames {
                     add_kick(&mut l, &mut r, half_idx, sr, 0.38, 160.0, 56.0, 42.0);
@@ -1673,7 +1541,6 @@ fn synth_rock_metal(sr: u32, is_metal: bool, rng: &mut DeterministicRng) -> (Vec
                 add_snare(&mut l, &mut r, idx, sr, 0.40, rng);
             }
             if k % 16 == 0 {
-                // 1.4s crash cymbal wash over barlines
                 let clen = ((1.4 * sr as f64) as usize).min(frames.saturating_sub(idx));
                 let mut c_env = ExpDecay::new(0.24, 2.5, sr);
                 for c in 0..clen {
@@ -1690,37 +1557,23 @@ fn synth_rock_metal(sr: u32, is_metal: bool, rng: &mut DeterministicRng) -> (Vec
     }
 
     soft_limit_stereo(&mut l, &mut r, 0.92);
-    let meta = FixtureMetadata {
-        id: if is_metal { "metal_206_double_kick" } else { "rock_148_live_drift" },
-        sample_rate: sr,
-        channels: 2,
-        duration_sec: frames as f64 / sr as f64,
-        expected_regime: ExpectedRegime::Metered,
-        planted_bpm: Some(bpm0),
-        bpm_tolerance: 8.0,
-        allow_half_double_bpm: is_metal,
-        planted_beats_per_bar: Some(4),
-        planted_downbeat_sec: Some(0.0),
-        tuning_a4_hz: 440.0,
-        has_vocals: false,
-        sub_bass_present: false,
-        expected_loop_regions: vec![],
-        forbidden_cut_windows: vec![],
-    };
+    let id = if is_metal { "metal_206_double_kick" } else { "rock_148_live_drift" };
+    let mut meta = metered_meta(id, sr, frames, bpm0, 8.0);
+    meta.allow_half_double_bpm = is_metal;
     (vec![l, r], meta)
 }
 
 fn synth_orchestral(sr: u32, _rng: &mut DeterministicRng) -> (Vec<Vec<f32>>, FixtureMetadata) {
     let bpm = 84.0;
     let beat_sec = 60.0 / bpm;
-    let phrase_sec = 16.0 * beat_sec; // 11.4286s
-    let total_sec = 3.0 * phrase_sec; // 34.286s
+    let phrase_sec = 16.0 * beat_sec;
+    let total_sec = 3.0 * phrase_sec;
     let frames = (total_sec * sr as f64).round() as usize;
     let mut l = vec![0.0f32; frames];
     let mut r = vec![0.0f32; frames];
     let lut = SineLut::table();
 
-    let freqs = [87.31, 130.81, 174.61, 220.0]; // F2, C3, F3, A3
+    let freqs = [87.31, 130.81, 174.61, 220.0];
     let mut str_l: Vec<PhaseOsc> = freqs.iter().map(|&f| PhaseOsc::new(f * 1.003, sr)).collect();
     let mut str_r: Vec<PhaseOsc> = freqs.iter().map(|&f| PhaseOsc::new(f * 0.997, sr)).collect();
     let mut vib = PhaseOsc::new(5.2, sr);
@@ -1731,7 +1584,6 @@ fn synth_orchestral(sr: u32, _rng: &mut DeterministicRng) -> (Vec<Vec<f32>>, Fix
     for i in 0..frames {
         let local = i % p_frames.max(1);
         let t_local = local as f64 / sr as f64;
-        // 180 ms slow bow-in & phrase swell
         let bow = (t_local / 0.18).min(1.0) * ((phrase_sec - t_local).max(0.0) / 0.25).min(1.0);
         let swell = 0.5 + 0.5 * (PI * (t_local / phrase_sec)).sin();
         let v = vib.next_sample(lut) as f64 * 0.006;
@@ -1756,29 +1608,8 @@ fn synth_orchestral(sr: u32, _rng: &mut DeterministicRng) -> (Vec<Vec<f32>>, Fix
     }
 
     soft_limit_stereo(&mut l, &mut r, 0.90);
-    let meta = FixtureMetadata {
-        id: "orchestral_strings_brass",
-        sample_rate: sr,
-        channels: 2,
-        duration_sec: frames as f64 / sr as f64,
-        expected_regime: ExpectedRegime::Metered,
-        planted_bpm: Some(84.0),
-        bpm_tolerance: 4.0,
-        allow_half_double_bpm: false,
-        planted_beats_per_bar: Some(4),
-        planted_downbeat_sec: Some(0.0),
-        tuning_a4_hz: 440.0,
-        has_vocals: false,
-        sub_bass_present: false,
-        expected_loop_regions: vec![ExpectedLoopRegion {
-            start_sec: phrase_sec,
-            end_sec: 2.0 * phrase_sec,
-            period_sec: phrase_sec,
-            bars: Some(4),
-            tolerance_sec: 0.20,
-        }],
-        forbidden_cut_windows: vec![],
-    };
+    let mut meta = metered_meta("orchestral_strings_brass", sr, frames, 84.0, 4.0);
+    meta.expected_loop_regions = vec![loop_region(phrase_sec, 2.0 * phrase_sec, phrase_sec, Some(4), 0.20)];
     (vec![l, r], meta)
 }
 
@@ -1789,10 +1620,10 @@ fn synth_ambient_pads(sr: u32, _rng: &mut DeterministicRng) -> (Vec<Vec<f32>>, F
     let mut r = vec![0.0f32; frames];
     let lut = SineLut::table();
 
-    let freqs = [130.81, 196.00, 293.66, 329.63]; // C3, G3, D4, E4
+    let freqs = [130.81, 196.00, 293.66, 329.63];
     let mut osc_l: Vec<PhaseOsc> = freqs.iter().map(|&f| PhaseOsc::new(f, sr)).collect();
     let mut osc_r: Vec<PhaseOsc> = freqs.iter().map(|&f| PhaseOsc::with_phase(f * 1.002, sr, 0.8)).collect();
-    let mut dis_osc = PhaseOsc::new(277.18, sr); // C#4 dissonant swell
+    let mut dis_osc = PhaseOsc::new(277.18, sr);
     let mut lfo1 = PhaseOsc::new(1.0 / 6.0, sr);
     let mut lfo2 = PhaseOsc::new(2.0 / 6.0, sr);
     let mut lfo3 = PhaseOsc::new(3.0 / 6.0, sr);
@@ -1815,7 +1646,6 @@ fn synth_ambient_pads(sr: u32, _rng: &mut DeterministicRng) -> (Vec<Vec<f32>>, F
             dry_l += osc_l[c].next_sample(lut) * 0.14 * mod_g;
             dry_r += osc_r[c].next_sample(lut) * 0.14 * mod_g;
         }
-        // Dissonant bright swell in [11.5..15.5s]
         if (11.5..=15.5).contains(&t) {
             let env = (PI * ((t - 11.5) / 4.0)).sin() as f32 * 0.35;
             let dis = dis_osc.next_saw() * env;
@@ -1828,38 +1658,12 @@ fn synth_ambient_pads(sr: u32, _rng: &mut DeterministicRng) -> (Vec<Vec<f32>>, F
     }
 
     soft_limit_stereo(&mut l, &mut r, 0.88);
-    let meta = FixtureMetadata {
-        id: "ambient_pads_30s",
-        sample_rate: sr,
-        channels: 2,
-        duration_sec: frames as f64 / sr as f64,
-        expected_regime: ExpectedRegime::BeatlessContinuous,
-        planted_bpm: None,
-        bpm_tolerance: 0.0,
-        allow_half_double_bpm: false,
-        planted_beats_per_bar: None,
-        planted_downbeat_sec: None,
-        tuning_a4_hz: 440.0,
-        has_vocals: false,
-        sub_bass_present: false,
-        expected_loop_regions: vec![
-            ExpectedLoopRegion {
-                start_sec: 4.0,
-                end_sec: 10.0,
-                period_sec: 6.0,
-                bars: None,
-                tolerance_sec: 0.5,
-            },
-            ExpectedLoopRegion {
-                start_sec: 18.0,
-                end_sec: 24.0,
-                period_sec: 6.0,
-                bars: None,
-                tolerance_sec: 0.5,
-            },
-        ],
-        forbidden_cut_windows: vec![(11.5, 15.5)],
-    };
+    let mut meta = unmetered_meta("ambient_pads_30s", sr, frames, ExpectedRegime::BeatlessContinuous);
+    meta.expected_loop_regions = vec![
+        loop_region(4.0, 10.0, 6.0, None, 0.5),
+        loop_region(18.0, 24.0, 6.0, None, 0.5),
+    ];
+    meta.forbidden_cut_windows = vec![(11.5, 15.5)];
     (vec![l, r], meta)
 }
 
@@ -1870,15 +1674,14 @@ fn synth_acoustic_classical(
 ) -> (Vec<Vec<f32>>, FixtureMetadata) {
     let bpm = 96.0;
     let beat_sec = 60.0 / bpm;
-    let phrase_sec = 16.0 * beat_sec; // 10.0s
-    let total_sec = 2.5 * phrase_sec; // 25.0s
+    let phrase_sec = 16.0 * beat_sec;
+    let total_sec = 2.5 * phrase_sec;
     let frames = (total_sec * sr as f64).round() as usize;
     let mut l = vec![0.0f32; frames];
     let mut r = vec![0.0f32; frames];
     let lut = SineLut::table();
     let mut rev = SchroederReverb::new(sr, 0.7);
 
-    // Center-panned 300-3000 Hz fingerpicked guitar or solo piano arpeggios
     let arp_freqs = if is_classical_piano {
         [261.63, 329.63, 392.00, 523.25, 440.00, 392.00, 329.63, 293.66]
     } else {
@@ -1888,6 +1691,8 @@ fn synth_acoustic_classical(
     let eighth = beat_sec * 0.5;
     let num_steps = (total_sec / eighth).floor() as usize;
     let p1 = (phrase_sec * sr as f64).round() as usize;
+    let partials = [1.0, 0.55, 0.30, 0.16, 0.08];
+    let decay_rates = [3.5, 4.7, 6.0, 7.2, 8.4];
 
     for step in 0..num_steps {
         let start = (step as f64 * eighth * sr as f64).round() as usize;
@@ -1896,22 +1701,10 @@ fn synth_acoustic_classical(
         }
         let len = ((0.65 * sr as f64) as usize).min(frames.saturating_sub(start));
         let f0 = arp_freqs[step % arp_freqs.len()];
-        let dyn_gain = if start < p1 { 0.25 } else { 0.65 }; // pp -> mf arc
-        let partials = [1.0, 0.55, 0.30, 0.16, 0.08];
-        let mut oscs = [
-            PhaseOsc::new(f0, sr),
-            PhaseOsc::new(f0 * 2.0, sr),
-            PhaseOsc::new(f0 * 3.0, sr),
-            PhaseOsc::new(f0 * 4.0, sr),
-            PhaseOsc::new(f0 * 5.0, sr),
-        ];
-        let mut envs = [
-            ExpDecay::new(partials[0] * dyn_gain, 3.5, sr),
-            ExpDecay::new(partials[1] * dyn_gain, 4.7, sr),
-            ExpDecay::new(partials[2] * dyn_gain, 6.0, sr),
-            ExpDecay::new(partials[3] * dyn_gain, 7.2, sr),
-            ExpDecay::new(partials[4] * dyn_gain, 8.4, sr),
-        ];
+        let dyn_gain = if start < p1 { 0.25 } else { 0.65 };
+        let mut oscs: [PhaseOsc; 5] = std::array::from_fn(|p| PhaseOsc::new(f0 * (p + 1) as f64, sr));
+        let mut envs: [ExpDecay; 5] =
+            std::array::from_fn(|p| ExpDecay::new(partials[p] * dyn_gain, decay_rates[p], sr));
         let attack = ((0.006 * sr as f64) as usize).max(4);
         for k in 0..len {
             let atk = if k < attack { k as f32 / attack as f32 } else { 1.0 };
@@ -1920,7 +1713,7 @@ fn synth_acoustic_classical(
                 s += oscs[p].next_sample(lut) * envs[p].step();
             }
             s *= atk * 0.28;
-            // Strictly center-panned dry signal to test SVAD resilience against false vocal detection
+            // Strictly center-panned dry signal to test SVAD resilience against false vocal detection.
             l[start + k] += s;
             r[start + k] += s;
         }
@@ -1933,33 +1726,13 @@ fn synth_acoustic_classical(
     }
 
     soft_limit_stereo(&mut l, &mut r, 0.90);
-    let meta = FixtureMetadata {
-        id: if is_classical_piano {
-            "classical_solo_piano_96"
-        } else {
-            "acoustic_fingerpicked_96"
-        },
-        sample_rate: sr,
-        channels: 2,
-        duration_sec: frames as f64 / sr as f64,
-        expected_regime: ExpectedRegime::Metered,
-        planted_bpm: Some(96.0),
-        bpm_tolerance: 3.0,
-        allow_half_double_bpm: false,
-        planted_beats_per_bar: Some(4),
-        planted_downbeat_sec: Some(0.0),
-        tuning_a4_hz: 440.0,
-        has_vocals: false,
-        sub_bass_present: false,
-        expected_loop_regions: vec![ExpectedLoopRegion {
-            start_sec: phrase_sec,
-            end_sec: 2.0 * phrase_sec,
-            period_sec: phrase_sec,
-            bars: Some(4),
-            tolerance_sec: 0.15,
-        }],
-        forbidden_cut_windows: vec![],
+    let id = if is_classical_piano {
+        "classical_solo_piano_96"
+    } else {
+        "acoustic_fingerpicked_96"
     };
+    let mut meta = metered_meta(id, sr, frames, 96.0, 3.0);
+    meta.expected_loop_regions = vec![loop_region(phrase_sec, 2.0 * phrase_sec, phrase_sec, Some(4), 0.15)];
     (vec![l, r], meta)
 }
 
@@ -1998,12 +1771,11 @@ fn synth_rubato_piano(sr: u32, _rng: &mut DeterministicRng) -> (Vec<Vec<f32>>, F
         }
     };
 
-    // Elastic rubato curve across the track + identical 8.0s motif at [2..10s] and [14..22s]
     let mut t = 0.2;
     let mut idx = 0usize;
     while t < total_sec - 0.5 {
         if (2.0..10.0).contains(&t) || (14.0..22.0).contains(&t) {
-            // Skip random curve inside motif windows so we can stamp identical motifs
+            // Reserve motif windows for the identical repeated phrases stamped below.
             t += 0.5;
             continue;
         }
@@ -2014,7 +1786,6 @@ fn synth_rubato_piano(sr: u32, _rng: &mut DeterministicRng) -> (Vec<Vec<f32>>, F
         idx += 1;
     }
 
-    // Identical 8.0s expressive motif at [2.0..10.0s] and [14.0..22.0s] with internal ritardando
     let offsets = [0.0, 0.72, 1.50, 2.38, 3.40, 4.55, 5.85, 7.20];
     for &base in &[2.0, 14.0] {
         for (n_i, &off) in offsets.iter().enumerate() {
@@ -2024,29 +1795,8 @@ fn synth_rubato_piano(sr: u32, _rng: &mut DeterministicRng) -> (Vec<Vec<f32>>, F
     }
 
     soft_limit_stereo(&mut l, &mut r, 0.90);
-    let meta = FixtureMetadata {
-        id: "rubato_piano",
-        sample_rate: sr,
-        channels: 2,
-        duration_sec: frames as f64 / sr as f64,
-        expected_regime: ExpectedRegime::ElasticRubato,
-        planted_bpm: None,
-        bpm_tolerance: 0.0,
-        allow_half_double_bpm: false,
-        planted_beats_per_bar: None,
-        planted_downbeat_sec: None,
-        tuning_a4_hz: 440.0,
-        has_vocals: false,
-        sub_bass_present: false,
-        expected_loop_regions: vec![ExpectedLoopRegion {
-            start_sec: 2.25,
-            end_sec: 14.25,
-            period_sec: 12.0,
-            bars: None,
-            tolerance_sec: 0.4,
-        }],
-        forbidden_cut_windows: vec![],
-    };
+    let mut meta = unmetered_meta("rubato_piano", sr, frames, ExpectedRegime::ElasticRubato);
+    meta.expected_loop_regions = vec![loop_region(2.25, 14.25, 12.0, None, 0.4)];
     (vec![l, r], meta)
 }
 
@@ -2070,29 +1820,8 @@ fn synth_beatless_drone(sr: u32, _rng: &mut DeterministicRng) -> (Vec<Vec<f32>>,
         r[i] = base * 0.85 + d4_r.next_sample(lut) * 0.12;
     }
 
-    let meta = FixtureMetadata {
-        id: "beatless_drone",
-        sample_rate: sr,
-        channels: 2,
-        duration_sec: frames as f64 / sr as f64,
-        expected_regime: ExpectedRegime::BeatlessContinuous,
-        planted_bpm: None,
-        bpm_tolerance: 0.0,
-        allow_half_double_bpm: false,
-        planted_beats_per_bar: None,
-        planted_downbeat_sec: None,
-        tuning_a4_hz: 440.0,
-        has_vocals: false,
-        sub_bass_present: false,
-        expected_loop_regions: vec![ExpectedLoopRegion {
-            start_sec: 3.0,
-            end_sec: 15.0,
-            period_sec: 12.0,
-            bars: None,
-            tolerance_sec: 0.5,
-        }],
-        forbidden_cut_windows: vec![],
-    };
+    let mut meta = unmetered_meta("beatless_drone", sr, frames, ExpectedRegime::BeatlessContinuous);
+    meta.expected_loop_regions = vec![loop_region(3.0, 15.0, 12.0, None, 0.5)];
     (vec![l, r], meta)
 }
 
@@ -2113,8 +1842,7 @@ fn synth_odd_meter(
     let lut = SineLut::table();
     let beat_frames = beat_sec * sr as f64;
 
-    // 4-bar harmonic cycle matching meter
-    let chord_roots = [110.0, 146.83, 196.00, 130.81]; // Am, Dm, G, C
+    let chord_roots = [110.0, 146.83, 196.00, 130.81];
     let mut bass = PhaseOsc::new(chord_roots[0], sr);
     let mut fifth = PhaseOsc::new(chord_roots[0] * 1.5, sr);
     for i in 0..frames {
@@ -2142,7 +1870,6 @@ fn synth_odd_meter(
                     }
                 }
                 5 => {
-                    // 3+2 Take-Five accent
                     if beat == 0 {
                         add_kick(&mut l, &mut r, idx, sr, 0.52, 165.0, 48.0, 32.0);
                     } else if beat == 3 {
@@ -2153,7 +1880,6 @@ fn synth_odd_meter(
                     }
                 }
                 7 => {
-                    // 2+2+3 eighth-pulse accent
                     if beat == 0 {
                         add_kick(&mut l, &mut r, idx, sr, 0.54, 170.0, 48.0, 32.0);
                     } else if beat == 2 || beat == 4 {
@@ -2164,7 +1890,6 @@ fn synth_odd_meter(
                     }
                 }
                 _ => {
-                    // 11/8: 2+2+3+2+2
                     if beat == 0 {
                         add_kick(&mut l, &mut r, idx, sr, 0.54, 170.0, 48.0, 32.0);
                     } else if beat == 2 || beat == 7 {
@@ -2181,35 +1906,11 @@ fn synth_odd_meter(
 
     soft_limit_stereo(&mut l, &mut r, 0.92);
     let phrase_sec = 4.0 * bar_sec;
-    let meta = FixtureMetadata {
-        id,
-        sample_rate: sr,
-        channels: 2,
-        duration_sec: frames as f64 / sr as f64,
-        expected_regime: ExpectedRegime::Metered,
-        planted_bpm: Some(bpm),
-        bpm_tolerance: 3.0,
-        allow_half_double_bpm: false,
-        planted_beats_per_bar: Some(beats_per_bar),
-        planted_downbeat_sec: Some(0.0),
-        tuning_a4_hz: 440.0,
-        has_vocals: false,
-        sub_bass_present: false,
-        expected_loop_regions: vec![ExpectedLoopRegion {
-            start_sec: phrase_sec,
-            end_sec: 2.0 * phrase_sec,
-            period_sec: phrase_sec,
-            bars: Some(4),
-            tolerance_sec: 0.10,
-        }],
-        forbidden_cut_windows: vec![],
-    };
+    let mut meta = metered_meta(id, sr, frames, bpm, 3.0);
+    meta.planted_beats_per_bar = Some(beats_per_bar);
+    meta.expected_loop_regions = vec![loop_region(phrase_sec, 2.0 * phrase_sec, phrase_sec, Some(4), 0.10)];
     (vec![l, r], meta)
 }
-
-// ============================================================================
-// 8 Boundary Fixtures
-// ============================================================================
 
 fn synth_short_track(
     sr: u32,
@@ -2244,34 +1945,13 @@ fn synth_short_track(
     }
 
     soft_limit_stereo(&mut l, &mut r, 0.90);
-    let meta = FixtureMetadata {
-        id,
-        sample_rate: sr,
-        channels: 2,
-        duration_sec: frames as f64 / sr as f64,
-        expected_regime: ExpectedRegime::Metered,
-        planted_bpm: Some(120.0),
-        bpm_tolerance: 5.0,
-        allow_half_double_bpm: false,
-        planted_beats_per_bar: Some(4),
-        planted_downbeat_sec: Some(0.0),
-        tuning_a4_hz: 440.0,
-        has_vocals: false,
-        sub_bass_present: true,
-        expected_loop_regions: vec![ExpectedLoopRegion {
-            start_sec: 0.0,
-            end_sec: period_sec,
-            period_sec,
-            bars: None,
-            tolerance_sec: 0.10,
-        }],
-        forbidden_cut_windows: vec![],
-    };
+    let mut meta = metered_meta(id, sr, frames, 120.0, 5.0);
+    meta.sub_bass_present = true;
+    meta.expected_loop_regions = vec![loop_region(0.0, period_sec, period_sec, None, 0.10)];
     (vec![l, r], meta)
 }
 
 fn synth_long_track(sr: u32, _rng: &mut DeterministicRng) -> (Vec<Vec<f32>>, FixtureMetadata) {
-    // 124 BPM, 4/4 -> 4-bar section = 16 * (60/124) = 7.741935s. 40 sections = 309.68s (>= 300s)
     let bpm = 124.0;
     let beat_sec = 60.0 / bpm;
     let sec_len_sec = 16.0 * beat_sec;
@@ -2314,7 +1994,6 @@ fn synth_long_track(sr: u32, _rng: &mut DeterministicRng) -> (Vec<Vec<f32>>, Fix
         (sl, sr_buf)
     };
 
-    // 5 distinct 4-bar prototypes (intro, verse, chorus, bridge, outro) assembled across 40 sections
     let intro = synth_section(55.0, 220.0, 0.25);
     let verse = synth_section(61.74, 246.94, 0.35);
     let chorus = synth_section(55.0, 277.18, 0.42);
@@ -2344,29 +2023,15 @@ fn synth_long_track(sr: u32, _rng: &mut DeterministicRng) -> (Vec<Vec<f32>>, Fix
 
     let chorus_a_start = 8.0 * sec_len_sec;
     let chorus_b_start = 16.0 * sec_len_sec;
-    let meta = FixtureMetadata {
-        id: "long_track_5min_plus",
-        sample_rate: sr,
-        channels: 2,
-        duration_sec: total_frames as f64 / sr as f64,
-        expected_regime: ExpectedRegime::Metered,
-        planted_bpm: Some(124.0),
-        bpm_tolerance: 2.0,
-        allow_half_double_bpm: false,
-        planted_beats_per_bar: Some(4),
-        planted_downbeat_sec: Some(0.0),
-        tuning_a4_hz: 440.0,
-        has_vocals: false,
-        sub_bass_present: true,
-        expected_loop_regions: vec![ExpectedLoopRegion {
-            start_sec: chorus_a_start,
-            end_sec: chorus_b_start,
-            period_sec: 4.0 * sec_len_sec,
-            bars: Some(16),
-            tolerance_sec: 0.25,
-        }],
-        forbidden_cut_windows: vec![],
-    };
+    let mut meta = metered_meta("long_track_5min_plus", sr, total_frames, 124.0, 2.0);
+    meta.sub_bass_present = true;
+    meta.expected_loop_regions = vec![loop_region(
+        chorus_a_start,
+        chorus_b_start,
+        4.0 * sec_len_sec,
+        Some(16),
+        0.25,
+    )];
     (vec![l, r], meta)
 }
 
@@ -2404,41 +2069,22 @@ fn synth_silence_fade_tails(sr: u32, rng: &mut DeterministicRng) -> (Vec<Vec<f32
     }
 
     soft_limit_stereo(&mut l, &mut r, 0.90);
-    let meta = FixtureMetadata {
-        id: "silence_and_fade_tails",
-        sample_rate: sr,
-        channels: 2,
-        duration_sec: frames as f64 / sr as f64,
-        expected_regime: ExpectedRegime::Metered,
-        planted_bpm: Some(120.0),
-        bpm_tolerance: 3.0,
-        allow_half_double_bpm: false,
-        planted_beats_per_bar: Some(4),
-        planted_downbeat_sec: Some(2.0),
-        tuning_a4_hz: 440.0,
-        has_vocals: false,
-        sub_bass_present: true,
-        expected_loop_regions: vec![ExpectedLoopRegion {
-            start_sec: 2.0,
-            end_sec: 10.0,
-            period_sec: 8.0,
-            bars: Some(4),
-            tolerance_sec: 0.1,
-        }],
-        forbidden_cut_windows: vec![(0.0, 2.0), (14.0, 20.0)],
-    };
+    let mut meta = metered_meta("silence_and_fade_tails", sr, frames, 120.0, 3.0);
+    meta.planted_downbeat_sec = Some(2.0);
+    meta.sub_bass_present = true;
+    meta.expected_loop_regions = vec![loop_region(2.0, 10.0, 8.0, Some(4), 0.1)];
+    meta.forbidden_cut_windows = vec![(0.0, 2.0), (14.0, 20.0)];
     (vec![l, r], meta)
 }
 
 fn synth_dc_offset_track(sr: u32, rng: &mut DeterministicRng) -> (Vec<Vec<f32>>, FixtureMetadata) {
-    let (mut ch, mut meta) = synth_short_track(sr, 16.0, 8.0, "dc_offset_track", rng);
+    let (mut ch, meta) = synth_short_track(sr, 16.0, 8.0, "dc_offset_track", rng);
     for s in &mut ch[0] {
         *s = (*s * 0.7 + 0.18).clamp(-0.99, 0.99);
     }
     for s in &mut ch[1] {
         *s = (*s * 0.7 - 0.12).clamp(-0.99, 0.99);
     }
-    meta.id = "dc_offset_track";
     (ch, meta)
 }
 
@@ -2475,47 +2121,26 @@ fn synth_wide_stereo_2ch(sr: u32, rng: &mut DeterministicRng) -> (Vec<Vec<f32>>,
         }
     }
     soft_limit_stereo(&mut l, &mut r, 0.90);
-    let meta = FixtureMetadata {
-        id: "wide_stereo_2ch",
-        sample_rate: sr,
-        channels: 2,
-        duration_sec: frames as f64 / sr as f64,
-        expected_regime: ExpectedRegime::Metered,
-        planted_bpm: Some(120.0),
-        bpm_tolerance: 3.0,
-        allow_half_double_bpm: false,
-        planted_beats_per_bar: Some(4),
-        planted_downbeat_sec: Some(0.0),
-        tuning_a4_hz: 440.0,
-        has_vocals: false,
-        sub_bass_present: false,
-        expected_loop_regions: vec![],
-        forbidden_cut_windows: vec![],
-    };
+    let meta = metered_meta("wide_stereo_2ch", sr, frames, 120.0, 3.0);
     (vec![l, r], meta)
 }
 
 fn synth_clipping_or_quiet(sr: u32, hot_clip: bool, rng: &mut DeterministicRng) -> (Vec<Vec<f32>>, FixtureMetadata) {
     let (mut ch, mut meta) = synth_short_track(sr, 16.0, 8.0, "clipping_or_quiet", rng);
     if hot_clip {
-        for c in &mut ch {
-            for s in c.iter_mut() {
-                *s = (*s * 2.2).clamp(-1.0, 1.0);
-            }
+        for s in ch.iter_mut().flat_map(|c| c.iter_mut()) {
+            *s = (*s * 2.2).clamp(-1.0, 1.0);
         }
         meta.id = "hot_clipping_0dbfs";
     } else {
-        let mut peak = 0.0f32;
-        for c in &ch {
-            for &s in c {
-                peak = peak.max(s.abs());
-            }
-        }
+        let peak = ch
+            .iter()
+            .flat_map(|c| c.iter())
+            .map(|s| s.abs())
+            .fold(0.0f32, f32::max);
         let scale = if peak > 1e-9 { 0.01 / peak } else { 0.01 };
-        for c in &mut ch {
-            for s in c.iter_mut() {
-                *s *= scale;
-            }
+        for s in ch.iter_mut().flat_map(|c| c.iter_mut()) {
+            *s *= scale;
         }
         meta.id = "quiet_minus_40dbfs";
     }
@@ -2551,7 +2176,6 @@ fn synth_half_double_trap(sr: u32, half_time_72: bool, rng: &mut DeterministicRn
             if b % 4 == 2 {
                 add_snare(&mut l, &mut r, idx, sr, 0.44, rng);
             }
-            // 288/min 16th hi-hats
             for sub_step in 0..4 {
                 let h_idx = ((b as f64 + sub_step as f64 * 0.25) * beat_frames).round() as usize;
                 if h_idx < frames {
@@ -2569,23 +2193,9 @@ fn synth_half_double_trap(sr: u32, half_time_72: bool, rng: &mut DeterministicRn
     }
 
     soft_limit_stereo(&mut l, &mut r, 0.92);
-    let meta = FixtureMetadata {
-        id: if half_time_72 { "half_time_trap_72" } else { "double_time_trap_176" },
-        sample_rate: sr,
-        channels: 2,
-        duration_sec: frames as f64 / sr as f64,
-        expected_regime: ExpectedRegime::Metered,
-        planted_bpm: Some(bpm),
-        bpm_tolerance: 3.0,
-        allow_half_double_bpm: false,
-        planted_beats_per_bar: Some(4),
-        planted_downbeat_sec: Some(0.0),
-        tuning_a4_hz: 440.0,
-        has_vocals: false,
-        sub_bass_present: true,
-        expected_loop_regions: vec![],
-        forbidden_cut_windows: vec![],
-    };
+    let id = if half_time_72 { "half_time_trap_72" } else { "double_time_trap_176" };
+    let mut meta = metered_meta(id, sr, frames, bpm, 3.0);
+    meta.sub_bass_present = true;
     (vec![l, r], meta)
 }
 
@@ -2605,7 +2215,6 @@ fn synth_non440_tuning(
     let lut = SineLut::table();
     let ratio = a4_hz / 440.0;
 
-    // Am, F, C, G tuned to a4_hz
     let chords = [
         [220.0, 261.6256, 329.6276],
         [174.6141, 220.0, 261.6256],
@@ -2641,35 +2250,11 @@ fn synth_non440_tuning(
     }
 
     soft_limit_stereo(&mut l, &mut r, 0.90);
-    let meta = FixtureMetadata {
-        id,
-        sample_rate: sr,
-        channels: 2,
-        duration_sec: frames as f64 / sr as f64,
-        expected_regime: ExpectedRegime::Metered,
-        planted_bpm: Some(bpm),
-        bpm_tolerance: 2.5,
-        allow_half_double_bpm: false,
-        planted_beats_per_bar: Some(4),
-        planted_downbeat_sec: Some(0.0),
-        tuning_a4_hz: a4_hz,
-        has_vocals: false,
-        sub_bass_present: false,
-        expected_loop_regions: vec![ExpectedLoopRegion {
-            start_sec: 0.0,
-            end_sec: 8.0,
-            period_sec: 8.0,
-            bars: Some(4),
-            tolerance_sec: 0.1,
-        }],
-        forbidden_cut_windows: vec![],
-    };
+    let mut meta = metered_meta(id, sr, frames, bpm, 2.5);
+    meta.tuning_a4_hz = a4_hz;
+    meta.expected_loop_regions = vec![loop_region(0.0, 8.0, 8.0, Some(4), 0.1)];
     (vec![l, r], meta)
 }
-
-// ============================================================================
-// Planted-Defect Rendered Loop Generator (for Evaluator Self-Testing)
-// ============================================================================
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlantedDefect {
@@ -2696,8 +2281,8 @@ pub fn generate_rendered_loop_fixture(
     let bpm = 120.0;
     let beat_sec = 0.5;
     let total_sec = match defect {
-        PlantedDefect::OffBeatPeriodicityCut => 6.740, // 3.37 bars @ 120 BPM
-        _ => 8.000,                                    // exact 4 bars @ 120 BPM
+        PlantedDefect::OffBeatPeriodicityCut => 6.740,
+        _ => 8.000,
     };
     let frames = (total_sec * sample_rate as f64).round() as usize;
     let fade_samples = (0.040 * sample_rate as f64).round() as usize;
@@ -2722,8 +2307,7 @@ pub fn generate_rendered_loop_fixture(
         base_buf[i] = pad.next_sample(lut) * 0.20 + vow;
     }
 
-    // Periodic 120 BPM groove (kick + subtle offbeat hat) so StrictClean 25ms RMS jump stays <= 2.5 dB
-    // while circular_onset_acf stays > 0.80
+    // Periodic kick groove keeps circular onset ACF high without exceeding the 25 ms RMS threshold.
     let beat_frames = (beat_sec * sample_rate as f64).round() as usize;
     let mut groove_l = vec![0.0f32; frames];
     let mut groove_r = vec![0.0f32; frames];
@@ -2751,7 +2335,6 @@ pub fn generate_rendered_loop_fixture(
             }
         }
         PlantedDefect::PhaseInvertedSubBassCrossfaded => {
-            // Invert sub-bass in second half, then equal-power blend back to positive phase in [frames - fade .. frames]
             for i in (frames / 2)..(frames - fade_samples) {
                 l[i] -= 2.0 * sub_buf[i];
                 r[i] -= 2.0 * sub_buf[i];
@@ -2767,7 +2350,7 @@ pub fn generate_rendered_loop_fixture(
             }
         }
         PlantedDefect::MidWordVocalCut => {
-            // Replace [0 .. 4096] with /i/ vowel + /s/ fricative at matched RMS
+            // Splice a level-matched /i/ vowel and /s/ fricative at the loop start.
             let win = 4096usize.min(frames / 4);
             let mut g_i = PhaseOsc::new(165.0, sample_rate);
             let mut fi1 = Biquad::bandpass(270.0, 8.0, sample_rate);
@@ -2775,7 +2358,6 @@ pub fn generate_rendered_loop_fixture(
             let mut fi3 = Biquad::bandpass(3010.0, 16.0, sample_rate);
             let mut fric_hp = Biquad::highpass(4800.0, 0.9, sample_rate);
 
-            // Measure original RMS in [0..win]
             let orig_rms = (l[..win].iter().map(|x| (*x as f64) * (*x as f64)).sum::<f64>() / win as f64).sqrt();
             let mut rep = vec![0.0f32; win];
             for k in 0..win {

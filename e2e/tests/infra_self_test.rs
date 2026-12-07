@@ -3,13 +3,45 @@ use std::time::Instant;
 
 use rustfft::{FftPlanner, num_complex::Complex};
 use seamforge_e2e::evaluators::{
-    AuditExpectation, AuditProfile, audit_rendered_loop_wav, audit_wav_file,
-    measure_sub_bass_slice_correlation,
+    AuditExpectation, AuditProfile, SeamAuditReport, audit_rendered_loop_wav, audit_wav_file,
+    measure_click_and_dc, measure_periodicity_alignment, measure_rms_jump_db,
+    measure_spectral_distance, measure_sub_bass_continuity, measure_sub_bass_slice_correlation,
 };
 use seamforge_e2e::fixtures::{
     DeterministicRng, ExpectedRegime, FixtureSpec, PlantedDefect, TempWav, WavEncoding,
     generate_fixture, generate_rendered_loop_fixture, read_wav,
 };
+
+fn make_expectation(
+    profile: AuditProfile,
+    bpm: Option<f64>,
+    bpb: Option<u32>,
+    fade_hint: Option<usize>,
+) -> AuditExpectation {
+    let mut exp = AuditExpectation::new(profile);
+    exp.expected_bpm = bpm;
+    exp.expected_beats_per_bar = bpb;
+    exp.fade_samples_hint = fade_hint;
+    exp
+}
+
+fn assert_report_finite(rep: &SeamAuditReport) {
+    assert!(rep.sub_bass.wrap_phase_coherence.is_finite());
+    assert!(rep.sub_bass.cancellation_dip_db.is_finite());
+    assert!(rep.rms_jump.jump_25ms_db.is_finite());
+    assert!(rep.rms_jump.jump_100ms_db.is_finite());
+    assert!(rep.spectral.vocal_shape_db.is_finite());
+    assert!(rep.spectral.full_shape_db.is_finite());
+    assert!(rep.click_dc.wrap_step.is_finite());
+    assert!(rep.click_dc.seam_dc_step.is_finite());
+    assert!(rep.periodicity.circular_onset_acf.is_finite());
+}
+
+fn sine_wave(frames: usize, freq: f64, sr: u32, amp: f64) -> Vec<f32> {
+    (0..frames)
+        .map(|i| (TAU * freq * i as f64 / sr as f64).sin() as f32 * amp as f32)
+        .collect()
+}
 
 fn rms(s: &[f32]) -> f64 {
     if s.is_empty() {
@@ -20,7 +52,6 @@ fn rms(s: &[f32]) -> f64 {
 }
 
 fn lowpass_rms_under_120hz(s: &[f32], sr: u32) -> f64 {
-    // Simple FFT bin energy in 20..120 Hz
     let n = s.len().min(65536).next_power_of_two() / 2;
     if n < 256 {
         return 0.0;
@@ -127,14 +158,13 @@ fn test_wav_encoding_roundtrips_and_byte_determinism() {
                 }
             }
 
-            // Byte-identical Pcm16 with same seed
             let w1 = TempWav::write_with_seed("det1", &channels, sr, WavEncoding::Pcm16, 777).unwrap();
             let w2 = TempWav::write_with_seed("det2", &channels, sr, WavEncoding::Pcm16, 777).unwrap();
             assert_eq!(std::fs::read(w1.path()).unwrap(), std::fs::read(w2.path()).unwrap());
         }
     }
 
-    // Verify fast stereo Pcm16 TPDF dither is zero-mean symmetric (no -0.5 LSB DC bias)
+    // Stereo PCM16 TPDF dither must stay zero-mean (no -0.5 LSB DC bias).
     let zeros = vec![vec![0.0f32; 100_000]; 2];
     let zw = TempWav::write_with_seed("tpdf_zero", &zeros, 44_100, WavEncoding::Pcm16, 999).unwrap();
     let zd = read_wav(zw.path()).unwrap();
@@ -180,7 +210,6 @@ fn test_all_12_genre_fixtures_generate_and_decode_validly() {
             assert!(ch.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
         }
 
-        // Genre-specific structural checks
         match spec {
             FixtureSpec::Edm128BuildupDrop => {
                 let p1 = (7.5 * 44_100.0) as usize;
@@ -278,14 +307,10 @@ fn test_all_8_boundary_fixtures_and_5min_speed() {
 
 #[test]
 fn test_evaluators_pass_clean_and_catch_all_planted_defects() {
-    // 1. Clean loop passes StrictClean via audit_wav_file
     let (clean_wav, _clean_ch, fade_hint, bpm, bpb) =
         generate_rendered_loop_fixture(PlantedDefect::NoneClean, 44_100, WavEncoding::Pcm24, 100)
             .expect("clean fixture");
-    let mut exp = AuditExpectation::new(AuditProfile::StrictClean);
-    exp.fade_samples_hint = fade_hint;
-    exp.expected_bpm = bpm;
-    exp.expected_beats_per_bar = bpb;
+    let exp = make_expectation(AuditProfile::StrictClean, bpm, bpb, fade_hint);
 
     let clean_report = audit_wav_file(clean_wav.path(), &exp).expect("audit clean wav");
     assert!(
@@ -294,99 +319,42 @@ fn test_evaluators_pass_clean_and_catch_all_planted_defects() {
         clean_report.failures
     );
 
-    // 2. Hard-cut phase-inverted sub-bass
-    let (_w, ch, fh, bpm, bpb) = generate_rendered_loop_fixture(
-        PlantedDefect::PhaseInvertedSubBassHardCut,
-        44_100,
-        WavEncoding::Pcm24,
-        101,
-    )
-    .unwrap();
-    exp.fade_samples_hint = fh;
-    exp.expected_bpm = bpm;
-    exp.expected_beats_per_bar = bpb;
-    let r = audit_rendered_loop_wav(&ch, 44_100, &exp);
-    assert!(!r.passed, "PhaseInvertedSubBassHardCut must fail");
+    let audit_defect = |defect: PlantedDefect, seed: u64| -> SeamAuditReport {
+        let (_w, ch, fh, d_bpm, d_bpb) =
+            generate_rendered_loop_fixture(defect, 44_100, WavEncoding::Pcm24, seed).unwrap();
+        let d_exp = make_expectation(AuditProfile::StrictClean, d_bpm, d_bpb, fh);
+        let rep = audit_rendered_loop_wav(&ch, 44_100, &d_exp);
+        assert!(!rep.passed, "{:?} must fail", defect);
+        rep
+    };
+
+    let r = audit_defect(PlantedDefect::PhaseInvertedSubBassHardCut, 101);
     assert!(r.sub_bass.wrap_phase_coherence < 0.0, "got {}", r.sub_bass.wrap_phase_coherence);
 
-    // 3. Crossfaded phase-inverted sub-bass
-    let (_w, ch, fh, _, _) = generate_rendered_loop_fixture(
-        PlantedDefect::PhaseInvertedSubBassCrossfaded,
-        44_100,
-        WavEncoding::Pcm24,
-        102,
-    )
-    .unwrap();
-    exp.fade_samples_hint = fh;
-    let r = audit_rendered_loop_wav(&ch, 44_100, &exp);
-    assert!(!r.passed, "PhaseInvertedSubBassCrossfaded must fail");
+    let r = audit_defect(PlantedDefect::PhaseInvertedSubBassCrossfaded, 102);
     assert!(r.sub_bass.cancellation_dip_db > 6.0, "got {}", r.sub_bass.cancellation_dip_db);
 
-    // 4. Mid-word vocal cut
-    let (_w, ch, fh, _, _) = generate_rendered_loop_fixture(
-        PlantedDefect::MidWordVocalCut,
-        44_100,
-        WavEncoding::Pcm24,
-        103,
-    )
-    .unwrap();
-    exp.fade_samples_hint = fh;
-    let r = audit_rendered_loop_wav(&ch, 44_100, &exp);
-    assert!(!r.passed, "MidWordVocalCut must fail");
+    let r = audit_defect(PlantedDefect::MidWordVocalCut, 103);
     assert!(r.spectral.vocal_shape_db > 6.0, "got {}", r.spectral.vocal_shape_db);
 
-    // 5. RMS step jump
-    let (_w, ch, fh, _, _) =
-        generate_rendered_loop_fixture(PlantedDefect::RmsStepJump, 44_100, WavEncoding::Pcm24, 104)
-            .unwrap();
-    exp.fade_samples_hint = fh;
-    let r = audit_rendered_loop_wav(&ch, 44_100, &exp);
-    assert!(!r.passed, "RmsStepJump must fail");
+    let r = audit_defect(PlantedDefect::RmsStepJump, 104);
     assert!(r.rms_jump.jump_100ms_db > 6.0, "got {}", r.rms_jump.jump_100ms_db);
 
-    // 6. Click discontinuity
-    let (_w, ch, fh, _, _) = generate_rendered_loop_fixture(
-        PlantedDefect::ClickDiscontinuity,
-        44_100,
-        WavEncoding::Pcm24,
-        105,
-    )
-    .unwrap();
-    exp.fade_samples_hint = fh;
-    let r = audit_rendered_loop_wav(&ch, 44_100, &exp);
-    assert!(!r.passed, "ClickDiscontinuity must fail");
+    let r = audit_defect(PlantedDefect::ClickDiscontinuity, 105);
     assert!(r.click_dc.wrap_step > 0.25, "got {}", r.click_dc.wrap_step);
     assert!(r.click_dc.step_spike_ratio > 3.0, "got {}", r.click_dc.step_spike_ratio);
 
-    // 7. DC step jump
-    let (_w, ch, fh, _, _) =
-        generate_rendered_loop_fixture(PlantedDefect::DcStepJump, 44_100, WavEncoding::Pcm24, 106)
-            .unwrap();
-    exp.fade_samples_hint = fh;
-    let r = audit_rendered_loop_wav(&ch, 44_100, &exp);
-    assert!(!r.passed, "DcStepJump must fail");
+    let r = audit_defect(PlantedDefect::DcStepJump, 106);
     assert!(r.click_dc.seam_dc_step > 0.20, "got {}", r.click_dc.seam_dc_step);
 
-    // 8. Off-beat periodicity cut
-    let (_w, ch, fh, _, _) = generate_rendered_loop_fixture(
-        PlantedDefect::OffBeatPeriodicityCut,
-        44_100,
-        WavEncoding::Pcm24,
-        107,
-    )
-    .unwrap();
-    exp.fade_samples_hint = fh;
-    let r = audit_rendered_loop_wav(&ch, 44_100, &exp);
-    assert!(!r.passed, "OffBeatPeriodicityCut must fail");
+    let r = audit_defect(PlantedDefect::OffBeatPeriodicityCut, 107);
     assert!(
         r.periodicity.beat_phase_err_ms.unwrap() > 100.0,
         "got {:?}",
         r.periodicity.beat_phase_err_ms
     );
 
-    // 9. Direct slice correlation helper
-    let n = 4410usize; // 100 ms
-    let s_pos: Vec<f32> = (0..n).map(|i| (TAU * 55.0 * i as f64 / 44_100.0).sin() as f32).collect();
+    let s_pos = sine_wave(4410, 55.0, 44_100, 1.0);
     let s_neg: Vec<f32> = s_pos.iter().map(|&x| -x).collect();
     let corr_same = measure_sub_bass_slice_correlation(&[s_pos.clone()], &[s_pos.clone()], 44_100);
     let corr_inv = measure_sub_bass_slice_correlation(&[s_pos], &[s_neg], 44_100);
@@ -396,14 +364,8 @@ fn test_evaluators_pass_clean_and_catch_all_planted_defects() {
 
 #[test]
 fn test_edge_case_safety_no_panics_or_nans() {
-    use seamforge_e2e::evaluators::{
-        measure_click_and_dc, measure_periodicity_alignment, measure_rms_jump_db,
-        measure_spectral_distance, measure_sub_bass_continuity,
-    };
-
     let exp = AuditExpectation::new(AuditProfile::StrictClean);
 
-    // 1. Short buffers n = 0..=256 (including 0, 1, 63, 64, 65, 100, 127, 128, 256)
     for n in [0usize, 1, 3, 7, 8, 31, 32, 63, 64, 65, 100, 127, 128, 192, 256] {
         let buf = if n == 0 { vec![vec![]] } else { vec![vec![0.05f32; n], vec![-0.05f32; n]] };
         let sub = measure_sub_bass_continuity(&buf, 44_100, None);
@@ -420,54 +382,41 @@ fn test_edge_case_safety_no_panics_or_nans() {
 
         let rep = audit_rendered_loop_wav(&buf, 44_100, &exp);
         assert!(!rep.passed, "short buffer n={} must fail min_duration_sec", n);
-        assert!(rep.sub_bass.wrap_phase_coherence.is_finite());
-        assert!(rep.spectral.vocal_shape_db.is_finite());
-        assert!(rep.spectral.full_shape_db.is_finite());
+        assert_report_finite(&rep);
     }
 
-    // 2. Empty channels & sample_rate = 0
     let empty_rep = audit_rendered_loop_wav(&[], 44_100, &exp);
     assert!(!empty_rep.passed);
     let zero_sr_rep = audit_rendered_loop_wav(&[vec![0.1; 1000]], 0, &exp);
     assert!(!zero_sr_rep.passed);
 
-    // 3. Mismatched channel lengths [10000, 5000] and [200, 199]
     for (a, b) in [(10_000usize, 5_000usize), (200, 199)] {
         let mis = vec![vec![0.0f32; a], vec![0.0f32; b]];
         let rep = audit_rendered_loop_wav(&mis, 44_100, &exp);
         assert!(!rep.passed);
         assert!(rep.failures.iter().any(|f| f.contains("channel lengths differ")));
-        assert!(rep.sub_bass.wrap_phase_coherence.is_finite());
-        assert!(rep.spectral.vocal_shape_db.is_finite());
+        assert_report_finite(&rep);
     }
 
-    // 4. NaN / Inf buffers
     let mut nan_buf = vec![vec![0.0f32; 44_100], vec![0.0f32; 44_100]];
     nan_buf[0][100] = f32::NAN;
     let nan_rep = audit_rendered_loop_wav(&nan_buf, 44_100, &exp);
     assert!(!nan_rep.passed);
     assert!(nan_rep.failures.iter().any(|f| f.contains("non-finite")));
-    assert!(nan_rep.sub_bass.wrap_phase_coherence.is_finite());
-    assert!(nan_rep.rms_jump.jump_100ms_db.is_finite());
-    assert!(nan_rep.spectral.vocal_shape_db.is_finite());
-    assert!(nan_rep.spectral.full_shape_db.is_finite());
-    assert!(nan_rep.click_dc.wrap_step.is_finite());
-    assert!(nan_rep.periodicity.circular_onset_acf.is_finite());
+    assert_report_finite(&nan_rep);
 
     let mut inf_buf = vec![vec![0.0f32; 44_100]];
     inf_buf[0][50] = f32::INFINITY;
     let inf_rep = audit_rendered_loop_wav(&inf_buf, 44_100, &exp);
     assert!(!inf_rep.passed);
-    assert!(inf_rep.spectral.vocal_shape_db.is_finite());
+    assert_report_finite(&inf_rep);
 
-    // 5. generate_fixture & generate_rendered_loop_fixture with sample_rate = 0
     assert!(generate_fixture(FixtureSpec::Edm128BuildupDrop, 0, WavEncoding::Pcm16, 1).is_err());
     assert!(generate_fixture(FixtureSpec::PopVocalCenter115 { different_verses: false }, 0, WavEncoding::Pcm16, 1).is_err());
     assert!(generate_rendered_loop_fixture(PlantedDefect::NoneClean, 0, WavEncoding::Pcm16, 1).is_err());
 }
 
-/// Simulates `render_seamless_loop` layout with zero-phase sub-bass WSOLA alignment
-/// and adaptive ConstantGain/EqualPower curve selection (`corr >= 0.55`).
+// Emulates render_seamless_loop with zero-phase sub-bass WSOLA alignment and adaptive crossfade curve.
 fn make_wsola_crossfaded_loop(
     ch: &[Vec<f32>],
     sr: u32,
@@ -551,6 +500,93 @@ fn make_wsola_crossfaded_loop(
     (out, fade)
 }
 
+fn make_canonical_crossfaded_loop(
+    ch: &[Vec<f32>],
+    sr: u32,
+    start_sec: f64,
+    end_sec: f64,
+    fade_ms: f64,
+    equal_power: bool,
+) -> (Vec<Vec<f32>>, usize) {
+    let s_idx = (start_sec * sr as f64).round() as usize;
+    let e_idx = (end_sec * sr as f64).round() as usize;
+    let fade = (fade_ms * 0.001 * sr as f64).round() as usize;
+    let s_xf = s_idx - fade;
+    let body_len = e_idx - s_xf - 2 * fade;
+    let mut out = vec![vec![0.0f32; body_len + fade]; ch.len()];
+    for c in 0..ch.len() {
+        out[c][..body_len].copy_from_slice(&ch[c][s_xf + fade..e_idx - fade]);
+        for k in 0..fade {
+            let t = k as f64 / fade as f64;
+            let (w_tail, w_head) = if equal_power {
+                let u = t * std::f64::consts::FRAC_PI_2;
+                (u.cos() as f32, u.sin() as f32)
+            } else {
+                ((1.0 - t) as f32, t as f32)
+            };
+            out[c][body_len + k] = ch[c][e_idx - fade + k] * w_tail + ch[c][s_xf + k] * w_head;
+        }
+    }
+    (out, fade)
+}
+
+fn apply_fade_dip(ch: &mut [Vec<f32>], fade_samples: usize, dip_db: f32) {
+    let n = ch[0].len();
+    let dip_gain = 10.0f32.powf(dip_db / 20.0);
+    for c in ch {
+        for k in 0..fade_samples {
+            let u = (k as f32 / (fade_samples - 1) as f32) * std::f32::consts::PI;
+            let g = 1.0 - (1.0 - dip_gain) * u.sin();
+            c[n - fade_samples + k] *= g;
+        }
+    }
+}
+
+fn make_kick_snare_loop(
+    sr: u32,
+    beats: usize,
+    kick_len_sec: f64,
+    kick_sweep_hz: f64,
+    kick_sweep_decay: f64,
+    kick_amp_decay: f64,
+    seed: u64,
+) -> Vec<Vec<f32>> {
+    let beat_frames = (0.5 * sr as f64).round() as usize;
+    let frames = beats * beat_frames;
+    let mut l = vec![0.0f32; frames];
+    let mut r = vec![0.0f32; frames];
+    let kick_len = (kick_len_sec * sr as f64) as usize;
+    let snare_len = (0.14 * sr as f64) as usize;
+    let mut rng = DeterministicRng::new(seed);
+    for b in 0..beats {
+        let start = b * beat_frames;
+        if b % 2 == 0 {
+            let mut phase = 0.0f64;
+            for k in 0..kick_len.min(frames - start) {
+                let t = k as f64 / sr as f64;
+                let f = 50.0 + kick_sweep_hz * (-kick_sweep_decay * t).exp();
+                phase += TAU * f / sr as f64;
+                let s = (phase.sin() * (-kick_amp_decay * t).exp() * 0.45) as f32;
+                l[start + k] += s;
+                r[start + k] += s;
+            }
+        } else {
+            for k in 0..snare_len.min(frames - start) {
+                let t = k as f64 / sr as f64;
+                let s = (rng.next_bipolar() as f32) * ((-32.0 * t).exp() as f32) * 0.30;
+                l[start + k] += s;
+                r[start + k] += s;
+            }
+        }
+    }
+    for i in 0..frames {
+        let pad = (TAU * 220.0 * i as f64 / sr as f64).sin() as f32 * 0.12;
+        l[i] += pad;
+        r[i] += pad;
+    }
+    vec![l, r]
+}
+
 fn make_kick_beat1_loop(sr: u32) -> Vec<Vec<f32>> {
     let frames = 8 * sr as usize;
     let mut l = vec![0.0f32; frames];
@@ -582,12 +618,9 @@ fn make_kick_beat1_loop(sr: u32) -> Vec<Vec<f32>> {
 fn test_rhythmic_profile_clean_loops_and_defect_catches() {
     let sr = 44_100u32;
 
-    // 1. Clean 120 BPM 8.0s loop with punchy kick on beat 1 (zero seam discontinuity, 100% beat-periodic)
     {
         let kick_loop = make_kick_beat1_loop(sr);
-        let mut exp = AuditExpectation::new(AuditProfile::Rhythmic);
-        exp.expected_bpm = Some(120.0);
-        exp.expected_beats_per_bar = Some(4);
+        let exp = make_expectation(AuditProfile::Rhythmic, Some(120.0), Some(4), None);
         let rep = audit_rendered_loop_wav(&kick_loop, sr, &exp);
         assert!(
             rep.passed,
@@ -596,7 +629,6 @@ fn test_rhythmic_profile_clean_loops_and_defect_catches() {
         );
     }
 
-    // 2. All 13 metered rhythmic genre fixtures (WSOLA-aligned crossfaded) across 44.1/48/96 kHz
     let specs = [
         FixtureSpec::Edm128BuildupDrop,
         FixtureSpec::Dnb174BreakSub,
@@ -618,17 +650,17 @@ fn test_rhythmic_profile_clean_loops_and_defect_catches() {
         for spec in specs {
             let fx = generate_fixture(spec, test_sr, WavEncoding::Float32, 42).unwrap();
             let region = &fx.meta.expected_loop_regions[0];
-            // Edm128BuildupDrop has beat-0 sidechain ducking (duck=0 at 7.5s) and corr>=0.85,
-            // matching seam.rs's 15 ms crossfade selection for high-correlation seams.
+            // Edm128BuildupDrop ducks beat 0 with high seam correlation, matching the short crossfade path in seam.rs.
             let fade_ms = if spec == FixtureSpec::Edm128BuildupDrop { 15.0 } else { 40.0 };
             let (xf_slice, fade) =
                 make_wsola_crossfaded_loop(&fx.channels, test_sr, region.start_sec, region.end_sec, fade_ms);
 
-            let mut exp = AuditExpectation::new(AuditProfile::Rhythmic);
-            exp.expected_bpm = fx.meta.planted_bpm;
-            exp.expected_beats_per_bar = fx.meta.planted_beats_per_bar;
-            exp.fade_samples_hint = Some(fade);
-
+            let exp = make_expectation(
+                AuditProfile::Rhythmic,
+                fx.meta.planted_bpm,
+                fx.meta.planted_beats_per_bar,
+                Some(fade),
+            );
             let xf_rep = audit_rendered_loop_wav(&xf_slice, test_sr, &exp);
             if !xf_rep.passed {
                 genre_failures.push(format!("{}Hz {:?}: {:?}", test_sr, spec, xf_rep.failures));
@@ -637,7 +669,6 @@ fn test_rhythmic_profile_clean_loops_and_defect_catches() {
     }
     assert!(genre_failures.is_empty(), "Genre failures:\n{}", genre_failures.join("\n"));
 
-    // 3. Odd meters & BeatlessDrone must NOT falsely detect 110 Hz A2 as sub_bass_present
     for spec in [
         FixtureSpec::Odd3_4,
         FixtureSpec::Odd5_4,
@@ -650,7 +681,7 @@ fn test_rhythmic_profile_clean_loops_and_defect_catches() {
         let s_idx = (region.start_sec * sr as f64).round() as usize;
         let e_idx = (region.end_sec * sr as f64).round() as usize;
         let slice: Vec<Vec<f32>> = fx.channels.iter().map(|c| c[s_idx..e_idx].to_vec()).collect();
-        let sub = seamforge_e2e::evaluators::measure_sub_bass_continuity(&slice, sr, None);
+        let sub = measure_sub_bass_continuity(&slice, sr, None);
         assert!(
             !sub.sub_bass_present,
             "{:?} (110 Hz A2 without sub) should have sub_bass_present=false, got ref_sub_rms={}",
@@ -658,14 +689,10 @@ fn test_rhythmic_profile_clean_loops_and_defect_catches() {
         );
     }
 
-    // 4. Genuine sub-bass frequencies (35, 43.65, 55, 58, 100 Hz) MUST be detected as sub_bass_present=true
-    //    and 45-deg / 90-deg hard-cut phase jumps MUST fail StrictClean and Rhythmic
     for &freq in &[35.0f64, 43.65, 55.0, 58.0, 100.0] {
         let frames = 2 * sr as usize;
-        let clean: Vec<f32> = (0..frames)
-            .map(|i| (TAU * freq * i as f64 / sr as f64).sin() as f32 * 0.4)
-            .collect();
-        let sub_clean = seamforge_e2e::evaluators::measure_sub_bass_continuity(&[clean.clone(), clean.clone()], sr, None);
+        let clean = sine_wave(frames, freq, sr, 0.4);
+        let sub_clean = measure_sub_bass_continuity(&[clean.clone(), clean.clone()], sr, None);
         assert!(sub_clean.sub_bass_present, "{} Hz must be detected as sub_bass_present", freq);
 
         for &deg in &[45.0f64, 90.0f64] {
@@ -682,7 +709,6 @@ fn test_rhythmic_profile_clean_loops_and_defect_catches() {
         }
     }
 
-    // 5. All 7 PlantedDefects + 20ms & 40ms vocal cuts MUST fail under BOTH StrictClean and Rhythmic
     let defects = [
         PlantedDefect::PhaseInvertedSubBassHardCut,
         PlantedDefect::PhaseInvertedSubBassCrossfaded,
@@ -696,10 +722,7 @@ fn test_rhythmic_profile_clean_loops_and_defect_catches() {
         let (_w, ch, fh, bpm, bpb) =
             generate_rendered_loop_fixture(defect, sr, WavEncoding::Pcm24, 200).unwrap();
         for profile in [AuditProfile::StrictClean, AuditProfile::Rhythmic] {
-            let mut exp = AuditExpectation::new(profile);
-            exp.fade_samples_hint = fh;
-            exp.expected_bpm = bpm;
-            exp.expected_beats_per_bar = bpb;
+            let exp = make_expectation(profile, bpm, bpb, fh);
             let rep = audit_rendered_loop_wav(&ch, sr, &exp);
             assert!(
                 !rep.passed,
@@ -713,8 +736,7 @@ fn test_rhythmic_profile_clean_loops_and_defect_catches() {
         }
     }
 
-    // Verify 20 ms and 40 ms vocal cuts fail under BOTH StrictClean and Rhythmic
-    let (_w, mut base_ch, fh, bpm, bpb) =
+    let (_w, base_ch, fh, bpm, bpb) =
         generate_rendered_loop_fixture(PlantedDefect::NoneClean, sr, WavEncoding::Float32, 300).unwrap();
     let (_w2, cut_ch, _, _, _) =
         generate_rendered_loop_fixture(PlantedDefect::MidWordVocalCut, sr, WavEncoding::Float32, 300).unwrap();
@@ -725,28 +747,18 @@ fn test_rhythmic_profile_clean_loops_and_defect_catches() {
             ch[c][..cut_len].copy_from_slice(&cut_ch[c][..cut_len]);
         }
         for profile in [AuditProfile::StrictClean, AuditProfile::Rhythmic] {
-            let mut exp = AuditExpectation::new(profile);
-            exp.fade_samples_hint = fh;
-            exp.expected_bpm = bpm;
-            exp.expected_beats_per_bar = bpb;
+            let exp = make_expectation(profile, bpm, bpb, fh);
             let rep = audit_rendered_loop_wav(&ch, sr, &exp);
             assert!(!rep.passed, "{} ms vocal cut MUST fail {:?}", cut_ms, profile);
         }
     }
-    let _ = &mut base_ch;
 }
 
 #[test]
 fn test_sub_bass_low_hz_mixed_110_and_high_sr_safety() {
-    use seamforge_e2e::evaluators::measure_sub_bass_continuity;
-
-    // 1. 22 Hz & 25 Hz clean continuous sines pass StrictClean (coh >= 0.90) at 44.1/48/96 kHz
     for &sr in &[44_100u32, 48_000, 96_000] {
         for &freq in &[22.0f64, 25.0] {
-            let frames = 2 * sr as usize;
-            let wave: Vec<f32> = (0..frames)
-                .map(|i| (TAU * freq * i as f64 / sr as f64).sin() as f32 * 0.45)
-                .collect();
+            let wave = sine_wave(2 * sr as usize, freq, sr, 0.45);
             let sub = measure_sub_bass_continuity(&[wave.clone(), wave.clone()], sr, None);
             assert!(
                 sub.sub_bass_present && sub.wrap_phase_coherence >= 0.90,
@@ -759,9 +771,6 @@ fn test_sub_bass_low_hz_mixed_110_and_high_sr_safety() {
         }
     }
 
-    // 2. 40/55/80 Hz (0.15) + 110 Hz (0.30) detected as sub_bass_present = true;
-    //    40/55/80 Hz (0.30) + 110 Hz (0.30) inverted, 40/55/80 Hz (0.15 cos) + 110 Hz (0.30) inverted,
-    //    and 55+110 -> -100 Hz transitions all caught and fail StrictClean & Rhythmic
     let sr = 44_100u32;
     let frames = 2 * sr as usize;
     for &sub_hz in &[40.0f64, 55.0, 80.0] {
@@ -809,13 +818,10 @@ fn test_sub_bass_low_hz_mixed_110_and_high_sr_safety() {
         }
     }
 
-    // 3. 105 / 110 / 115 / 120 Hz pure tones (0.25s, 0.5s, 2.0s) remain sub_bass_present = false
     for &freq in &[105.0f64, 110.0, 115.0, 120.0] {
         for &dur in &[0.25f64, 0.5, 2.0] {
             let len = (dur * sr as f64).round() as usize;
-            let tone: Vec<f32> = (0..len)
-                .map(|i| (TAU * freq * i as f64 / sr as f64).sin() as f32 * 0.4)
-                .collect();
+            let tone = sine_wave(len, freq, sr, 0.4);
             let sub = measure_sub_bass_continuity(&[tone.clone(), tone], sr, None);
             assert!(
                 !sub.sub_bass_present,
@@ -825,39 +831,25 @@ fn test_sub_bass_low_hz_mixed_110_and_high_sr_safety() {
         }
     }
 
-    // 4. High & extreme sample rates (1, 192_000, 352_800, 384_000 Hz) never panic or produce NaN
     for &extreme_sr in &[1u32, 192_000, 352_800, 384_000] {
-        let len = if extreme_sr == 1 {
-            256
-        } else {
-            (0.8 * extreme_sr as f64) as usize
-        };
-        let buf: Vec<f32> = (0..len)
-            .map(|i| (TAU * 55.0 * i as f64 / extreme_sr as f64).sin() as f32 * 0.35)
-            .collect();
+        let len = if extreme_sr == 1 { 256 } else { (0.8 * extreme_sr as f64) as usize };
+        let buf = sine_wave(len, 55.0, extreme_sr, 0.35);
         let sub = measure_sub_bass_continuity(&[buf.clone(), buf.clone()], extreme_sr, None);
         assert!(sub.wrap_phase_coherence.is_finite() && sub.cancellation_dip_db.is_finite());
         let exp = AuditExpectation::new(AuditProfile::StrictClean);
         let rep = audit_rendered_loop_wav(&[buf.clone(), buf], extreme_sr, &exp);
-        assert!(rep.sub_bass.wrap_phase_coherence.is_finite());
-        assert!(rep.rms_jump.jump_100ms_db.is_finite());
-        assert!(rep.spectral.vocal_shape_db.is_finite());
-        assert!(rep.spectral.full_shape_db.is_finite());
+        assert_report_finite(&rep);
     }
 }
 
 #[test]
 fn test_ambient_rubato_and_periodicity_edge_cases() {
-    use seamforge_e2e::evaluators::measure_periodicity_alignment;
-
-    // 1. AmbientPads30s (WSOLA+CG) and RubatoPiano (WSOLA+CG and (s-fade, e)) pass their profiles
     for &sr in &[44_100u32, 48_000, 96_000] {
         let amb = generate_fixture(FixtureSpec::AmbientPads30s, sr, WavEncoding::Float32, 42).unwrap();
         let amb_reg = &amb.meta.expected_loop_regions[0];
         let (amb_loop, amb_fade) =
             make_wsola_crossfaded_loop(&amb.channels, sr, amb_reg.start_sec, amb_reg.end_sec, 200.0);
-        let mut amb_exp = AuditExpectation::new(AuditProfile::AmbientOrchestral);
-        amb_exp.fade_samples_hint = Some(amb_fade);
+        let amb_exp = make_expectation(AuditProfile::AmbientOrchestral, None, None, Some(amb_fade));
         let amb_rep = audit_rendered_loop_wav(&amb_loop, sr, &amb_exp);
         assert!(
             amb_rep.passed,
@@ -869,8 +861,7 @@ fn test_ambient_rubato_and_periodicity_edge_cases() {
         let rub_reg = &rub.meta.expected_loop_regions[0];
         let (rub_wsola, rub_fade) =
             make_wsola_crossfaded_loop(&rub.channels, sr, rub_reg.start_sec, rub_reg.end_sec, 200.0);
-        let mut rub_exp = AuditExpectation::new(AuditProfile::RubatoBeatless);
-        rub_exp.fade_samples_hint = Some(rub_fade);
+        let rub_exp = make_expectation(AuditProfile::RubatoBeatless, None, None, Some(rub_fade));
         let rub_wsola_rep = audit_rendered_loop_wav(&rub_wsola, sr, &rub_exp);
         assert!(
             rub_wsola_rep.passed,
@@ -878,22 +869,8 @@ fn test_ambient_rubato_and_periodicity_edge_cases() {
             sr, rub_wsola_rep.failures
         );
 
-        // (s - fade, e) seam.rs layout with ConstantGain
-        let s_idx = (rub_reg.start_sec * sr as f64).round() as usize;
-        let e_idx = (rub_reg.end_sec * sr as f64).round() as usize;
-        let fade = (0.200 * sr as f64).round() as usize;
-        let s_xf = s_idx - fade;
-        let body_len = e_idx - s_xf - 2 * fade;
-        let total_len = body_len + fade;
-        let mut rub_seam = vec![vec![0.0f32; total_len]; rub.channels.len()];
-        for c in 0..rub.channels.len() {
-            rub_seam[c][..body_len].copy_from_slice(&rub.channels[c][s_xf + fade..e_idx - fade]);
-            for k in 0..fade {
-                let t = k as f64 / fade as f64;
-                rub_seam[c][body_len + k] = rub.channels[c][e_idx - fade + k] * (1.0 - t) as f32
-                    + rub.channels[c][s_xf + k] * t as f32;
-            }
-        }
+        let (rub_seam, _) =
+            make_canonical_crossfaded_loop(&rub.channels, sr, rub_reg.start_sec, rub_reg.end_sec, 200.0, false);
         let rub_seam_rep = audit_rendered_loop_wav(&rub_seam, sr, &rub_exp);
         assert!(
             rub_seam_rep.passed,
@@ -902,52 +879,11 @@ fn test_ambient_rubato_and_periodicity_edge_cases() {
         );
     }
 
-    // 2. 2-beat/bar half-time groove (bpb = None): 8-beat loop passes, 3-beat off-bar cut fails
     {
         let sr = 44_100u32;
-        let bpm = 120.0;
-        let beat_frames = (0.5 * sr as f64).round() as usize;
-        let make_halftime = |beats: usize| -> Vec<Vec<f32>> {
-            let frames = beats * beat_frames;
-            let mut l = vec![0.0f32; frames];
-            let mut r = vec![0.0f32; frames];
-            let kick_len = (0.18 * sr as f64) as usize;
-            let snare_len = (0.14 * sr as f64) as usize;
-            let mut rng = DeterministicRng::new(77);
-            for b in 0..beats {
-                let start = b * beat_frames;
-                if b % 2 == 0 {
-                    let mut phase = 0.0f64;
-                    for k in 0..kick_len.min(frames - start) {
-                        let t = k as f64 / sr as f64;
-                        let f = 50.0 + 110.0 * (-50.0 * t).exp();
-                        phase += TAU * f / sr as f64;
-                        let s = (phase.sin() * (-24.0 * t).exp() * 0.45) as f32;
-                        l[start + k] += s;
-                        r[start + k] += s;
-                    }
-                } else {
-                    for k in 0..snare_len.min(frames - start) {
-                        let t = k as f64 / sr as f64;
-                        let s = (rng.next_bipolar() as f32) * ((-32.0 * t).exp() as f32) * 0.30;
-                        l[start + k] += s;
-                        r[start + k] += s;
-                    }
-                }
-            }
-            for i in 0..frames {
-                let pad = (TAU * 220.0 * i as f64 / sr as f64).sin() as f32 * 0.12;
-                l[i] += pad;
-                r[i] += pad;
-            }
-            vec![l, r]
-        };
+        let exp = make_expectation(AuditProfile::Rhythmic, Some(120.0), None, None);
 
-        let mut exp = AuditExpectation::new(AuditProfile::Rhythmic);
-        exp.expected_bpm = Some(bpm);
-        exp.expected_beats_per_bar = None;
-
-        let pass_loop = make_halftime(8);
+        let pass_loop = make_kick_snare_loop(sr, 8, 0.18, 110.0, 50.0, 24.0, 77);
         let pass_rep = audit_rendered_loop_wav(&pass_loop, sr, &exp);
         assert!(
             pass_rep.passed && pass_rep.periodicity.circular_onset_acf >= 0.50,
@@ -955,7 +891,7 @@ fn test_ambient_rubato_and_periodicity_edge_cases() {
             pass_rep
         );
 
-        let fail_loop = make_halftime(3);
+        let fail_loop = make_kick_snare_loop(sr, 3, 0.18, 110.0, 50.0, 24.0, 77);
         let fail_rep = audit_rendered_loop_wav(&fail_loop, sr, &exp);
         assert!(
             !fail_rep.passed,
@@ -964,7 +900,6 @@ fn test_ambient_rubato_and_periodicity_edge_cases() {
         );
     }
 
-    // 3. Invalid expected_bpm (0.0, -120.0, NaN, Inf) yields None phase errors and zero NaNs
     {
         let sr = 44_100u32;
         let kick = make_kick_beat1_loop(sr);
@@ -974,15 +909,11 @@ fn test_ambient_rubato_and_periodicity_edge_cases() {
             assert!(p.bar_phase_err_beats.is_none(), "bad_bpm={} produced {:?}", bad_bpm, p.bar_phase_err_beats);
             assert!(p.circular_onset_acf.is_finite() && p.best_acf_bpm.is_finite());
 
-            let mut exp = AuditExpectation::new(AuditProfile::Rhythmic);
-            exp.expected_bpm = Some(bad_bpm);
-            exp.expected_beats_per_bar = Some(4);
+            let exp = make_expectation(AuditProfile::Rhythmic, Some(bad_bpm), Some(4), None);
             let rep = audit_rendered_loop_wav(&kick, sr, &exp);
             assert!(rep.periodicity.beat_phase_err_ms.is_none());
             assert!(rep.periodicity.bar_phase_err_beats.is_none());
-            assert!(rep.rms_jump.jump_100ms_db.is_finite());
-            assert!(rep.spectral.vocal_shape_db.is_finite());
-            assert!(rep.spectral.full_shape_db.is_finite());
+            assert_report_finite(&rep);
         }
     }
 }
@@ -994,13 +925,8 @@ fn test_rhythmic_defect_catches_straddle_prefade_cliff_dip_and_verses() {
         generate_rendered_loop_fixture(PlantedDefect::NoneClean, sr, WavEncoding::Float32, 400).unwrap();
     let (_w2, cut_ch, _, _, _) =
         generate_rendered_loop_fixture(PlantedDefect::MidWordVocalCut, sr, WavEncoding::Float32, 400).unwrap();
+    let exp_base = make_expectation(AuditProfile::Rhythmic, bpm, bpb, fh);
 
-    let mut exp_base = AuditExpectation::new(AuditProfile::Rhythmic);
-    exp_base.fade_samples_hint = fh;
-    exp_base.expected_bpm = bpm;
-    exp_base.expected_beats_per_bar = bpb;
-
-    // 1. Straddling 20 ms and 80 ms vocal cuts
     for &total_cut_ms in &[20.0f64, 80.0] {
         let half = ((total_cut_ms * 0.5 * 0.001) * sr as f64).round() as usize;
         let n = base_ch[0].len();
@@ -1013,7 +939,6 @@ fn test_rhythmic_defect_catches_straddle_prefade_cliff_dip_and_verses() {
         assert!(!rep.passed, "straddling {} ms vocal cut MUST fail Rhythmic", total_cut_ms);
     }
 
-    // 2. Pre-fade 20 ms and 40 ms vocal cuts ([N - fade - cut .. N - fade], fade = 40 ms)
     let fade = fh.unwrap();
     for &cut_ms in &[20.0f64, 40.0] {
         let cut_len = ((cut_ms * 0.001) * sr as f64).round() as usize;
@@ -1026,7 +951,6 @@ fn test_rhythmic_defect_catches_straddle_prefade_cliff_dip_and_verses() {
         assert!(!rep.passed, "pre-fade {} ms vocal cut MUST fail Rhythmic", cut_ms);
     }
 
-    // 3. PopDifferentVerses 40 ms-xf FORBIDDEN barline & mid-phrase cuts
     {
         let pop_diff = generate_fixture(
             FixtureSpec::PopVocalCenter115 { different_verses: true },
@@ -1035,19 +959,17 @@ fn test_rhythmic_defect_catches_straddle_prefade_cliff_dip_and_verses() {
             42,
         )
         .unwrap();
-        let pop_bpm = 115.0;
-        let bar_sec = 4.0 * 60.0 / pop_bpm;
+        let bar_sec = 4.0 * 60.0 / 115.0;
         let phrase_sec = 4.0 * bar_sec;
-        for &(label, start_s) in &[
-            ("FORBIDDEN barline", bar_sec),
-            ("mid-phrase", 0.5),
-        ] {
+        for &(label, start_s) in &[("FORBIDDEN barline", bar_sec), ("mid-phrase", 0.5)] {
             let (slice, pop_fade) =
                 make_wsola_crossfaded_loop(&pop_diff.channels, sr, start_s, start_s + phrase_sec, 40.0);
-            let mut pop_exp = AuditExpectation::new(AuditProfile::Rhythmic);
-            pop_exp.expected_bpm = pop_diff.meta.planted_bpm;
-            pop_exp.expected_beats_per_bar = pop_diff.meta.planted_beats_per_bar;
-            pop_exp.fade_samples_hint = Some(pop_fade);
+            let pop_exp = make_expectation(
+                AuditProfile::Rhythmic,
+                pop_diff.meta.planted_bpm,
+                pop_diff.meta.planted_beats_per_bar,
+                Some(pop_fade),
+            );
             let rep = audit_rendered_loop_wav(&slice, sr, &pop_exp);
             assert!(
                 !rep.passed,
@@ -1057,7 +979,6 @@ fn test_rhythmic_defect_catches_straddle_prefade_cliff_dip_and_verses() {
         }
     }
 
-    // 4. kick_beat1 -6.5 dB cliff
     {
         let mut ch = make_kick_beat1_loop(sr);
         let half = ch[0].len() / 2;
@@ -1067,30 +988,16 @@ fn test_rhythmic_defect_catches_straddle_prefade_cliff_dip_and_verses() {
                 *s *= gain;
             }
         }
-        let mut exp = AuditExpectation::new(AuditProfile::Rhythmic);
-        exp.expected_bpm = Some(120.0);
-        exp.expected_beats_per_bar = Some(4);
+        let exp = make_expectation(AuditProfile::Rhythmic, Some(120.0), Some(4), None);
         let rep = audit_rendered_loop_wav(&ch, sr, &exp);
         assert!(!rep.passed, "kick_beat1 -6.5 dB cliff MUST fail Rhythmic");
     }
 
-    // 5. kick_beat1 -18 dB 100 ms fade dip (fade_samples_hint = Some(4410), no sub-bass)
     {
         let mut ch = make_kick_beat1_loop(sr);
         let fade_100 = 4410usize;
-        let n = ch[0].len();
-        let dip_gain = 10.0f32.powf(-18.0 / 20.0);
-        for c in &mut ch {
-            for k in 0..fade_100 {
-                let u = (k as f32 / (fade_100 - 1) as f32) * std::f32::consts::PI;
-                let g = 1.0 - (1.0 - dip_gain) * u.sin();
-                c[n - fade_100 + k] *= g;
-            }
-        }
-        let mut exp = AuditExpectation::new(AuditProfile::Rhythmic);
-        exp.expected_bpm = Some(120.0);
-        exp.expected_beats_per_bar = Some(4);
-        exp.fade_samples_hint = Some(fade_100);
+        apply_fade_dip(&mut ch, fade_100, -18.0);
+        let exp = make_expectation(AuditProfile::Rhythmic, Some(120.0), Some(4), Some(fade_100));
         let rep = audit_rendered_loop_wav(&ch, sr, &exp);
         assert!(!rep.passed, "kick_beat1 -18 dB 100 ms fade dip MUST fail Rhythmic");
     }
@@ -1098,17 +1005,14 @@ fn test_rhythmic_defect_catches_straddle_prefade_cliff_dip_and_verses() {
 
 #[test]
 fn test_challenger_r3_regressions_breath_gap_1bar_odd_bpb_100hz_and_ambient_sfade() {
-    use seamforge_e2e::evaluators::measure_sub_bass_continuity;
     let sr = 44_100u32;
 
-    // 1. AmbientPads30s WSOLA+CG and canonical (s-fade, e) EqualPower @ 44.1/48/96 kHz pass AmbientOrchestral
     for &test_sr in &[44_100u32, 48_000, 96_000] {
         let amb = generate_fixture(FixtureSpec::AmbientPads30s, test_sr, WavEncoding::Float32, 42).unwrap();
         let reg = &amb.meta.expected_loop_regions[0];
         let (wsola_ch, wsola_fade) =
             make_wsola_crossfaded_loop(&amb.channels, test_sr, reg.start_sec, reg.end_sec, 200.0);
-        let mut exp_w = AuditExpectation::new(AuditProfile::AmbientOrchestral);
-        exp_w.fade_samples_hint = Some(wsola_fade);
+        let exp_w = make_expectation(AuditProfile::AmbientOrchestral, None, None, Some(wsola_fade));
         let rep_w = audit_rendered_loop_wav(&wsola_ch, test_sr, &exp_w);
         assert!(
             rep_w.passed,
@@ -1116,22 +1020,9 @@ fn test_challenger_r3_regressions_breath_gap_1bar_odd_bpb_100hz_and_ambient_sfad
             test_sr, rep_w.failures
         );
 
-        let s_idx = (reg.start_sec * test_sr as f64).round() as usize;
-        let e_idx = (reg.end_sec * test_sr as f64).round() as usize;
-        let fade = (0.200 * test_sr as f64).round() as usize;
-        let s_xf = s_idx - fade;
-        let body_len = e_idx - s_xf - 2 * fade;
-        let mut loop_ch = vec![vec![0.0f32; body_len + fade]; amb.channels.len()];
-        for c in 0..amb.channels.len() {
-            loop_ch[c][..body_len].copy_from_slice(&amb.channels[c][s_xf + fade..e_idx - fade]);
-            for k in 0..fade {
-                let u = (k as f64 / fade as f64) * std::f64::consts::FRAC_PI_2;
-                loop_ch[c][body_len + k] = amb.channels[c][e_idx - fade + k] * u.cos() as f32
-                    + amb.channels[c][s_xf + k] * u.sin() as f32;
-            }
-        }
-        let mut exp = AuditExpectation::new(AuditProfile::AmbientOrchestral);
-        exp.fade_samples_hint = Some(fade);
+        let (loop_ch, fade) =
+            make_canonical_crossfaded_loop(&amb.channels, test_sr, reg.start_sec, reg.end_sec, 200.0, true);
+        let exp = make_expectation(AuditProfile::AmbientOrchestral, None, None, Some(fade));
         let rep = audit_rendered_loop_wav(&loop_ch, test_sr, &exp);
         assert!(
             rep.passed,
@@ -1140,7 +1031,6 @@ fn test_challenger_r3_regressions_breath_gap_1bar_odd_bpb_100hz_and_ambient_sfad
         );
     }
 
-    // 2. 100 Hz_inv (0.30) + 110 Hz (0.30) 120 ms crossfaded -> sub_bass_present=true & FAILS Rhythmic
     {
         let frames = 2 * sr as usize;
         let fade = (0.120 * sr as f64).round() as usize;
@@ -1161,74 +1051,27 @@ fn test_challenger_r3_regressions_breath_gap_1bar_odd_bpb_100hz_and_ambient_sfad
         }
         let sub = measure_sub_bass_continuity(&[sig.clone(), sig.clone()], sr, Some(fade));
         assert!(sub.sub_bass_present, "100 Hz (0.30) + 110 Hz (0.30) must be detected");
-        let mut exp = AuditExpectation::new(AuditProfile::Rhythmic);
-        exp.fade_samples_hint = Some(fade);
+        let exp = make_expectation(AuditProfile::Rhythmic, None, None, Some(fade));
         let rep = audit_rendered_loop_wav(&[sig.clone(), sig], sr, &exp);
         assert!(!rep.passed, "100 Hz_inv (0.30) + 110 Hz (0.30) 120 ms xf MUST fail Rhythmic");
     }
 
-    // 3. Probe_2F2: -3.6 dB 100 ms fade dip FAILS Rhythmic
     {
         let mut ch = make_kick_beat1_loop(sr);
         let fade_100 = 4410usize;
-        let n = ch[0].len();
-        let dip_gain = 10.0f32.powf(-3.6 / 20.0);
-        for c in &mut ch {
-            for k in 0..fade_100 {
-                let u = (k as f32 / (fade_100 - 1) as f32) * std::f32::consts::PI;
-                let g = 1.0 - (1.0 - dip_gain) * u.sin();
-                c[n - fade_100 + k] *= g;
-            }
-        }
-        let mut exp = AuditExpectation::new(AuditProfile::Rhythmic);
-        exp.expected_bpm = Some(120.0);
-        exp.expected_beats_per_bar = Some(4);
-        exp.fade_samples_hint = Some(fade_100);
+        apply_fade_dip(&mut ch, fade_100, -3.6);
+        let exp = make_expectation(AuditProfile::Rhythmic, Some(120.0), Some(4), Some(fade_100));
         let rep = audit_rendered_loop_wav(&ch, sr, &exp);
         assert!(!rep.passed, "kick_beat1 -3.6 dB 100 ms fade dip MUST fail Rhythmic");
     }
 
-    // 4. Probe_2F1: clean 1-bar kick/snare loop (kick on beats 0,2; snare on beats 1,3) PASSES Rhythmic
     {
-        let bpm = 120.0;
-        let beat_frames = (0.5 * sr as f64).round() as usize;
-        let frames = 4 * beat_frames;
-        let mut l = vec![0.0f32; frames];
-        let mut r = vec![0.0f32; frames];
-        let mut rng = DeterministicRng::new(99);
-        for b in 0..4 {
-            let start = b * beat_frames;
-            if b % 2 == 0 {
-                let mut phase = 0.0f64;
-                for k in 0..((0.20 * sr as f64) as usize).min(frames - start) {
-                    let t = k as f64 / sr as f64;
-                    phase += TAU * (50.0 + 115.0 * (-55.0 * t).exp()) / sr as f64;
-                    let s = (phase.sin() * (-25.0 * t).exp() * 0.45) as f32;
-                    l[start + k] += s;
-                    r[start + k] += s;
-                }
-            } else {
-                for k in 0..((0.14 * sr as f64) as usize).min(frames - start) {
-                    let t = k as f64 / sr as f64;
-                    let s = (rng.next_bipolar() as f32) * ((-32.0 * t).exp() as f32) * 0.30;
-                    l[start + k] += s;
-                    r[start + k] += s;
-                }
-            }
-        }
-        for i in 0..frames {
-            let pad = (TAU * 220.0 * i as f64 / sr as f64).sin() as f32 * 0.12;
-            l[i] += pad;
-            r[i] += pad;
-        }
-        let mut exp = AuditExpectation::new(AuditProfile::Rhythmic);
-        exp.expected_bpm = Some(bpm);
-        exp.expected_beats_per_bar = Some(4);
-        let rep = audit_rendered_loop_wav(&[l, r], sr, &exp);
+        let loop_1bar = make_kick_snare_loop(sr, 4, 0.20, 115.0, 55.0, 25.0, 99);
+        let exp = make_expectation(AuditProfile::Rhythmic, Some(120.0), Some(4), None);
+        let rep = audit_rendered_loop_wav(&loop_1bar, sr, &exp);
         assert!(rep.passed, "1-bar kick/snare loop must pass Rhythmic: {:?}", rep.failures);
     }
 
-    // 5. Probe_2F4: Odd3_4, Odd5_4, Odd7_8, Odd11_8 WSOLA slices PASS with expected_beats_per_bar = None
     for spec in [
         FixtureSpec::Odd3_4,
         FixtureSpec::Odd5_4,
@@ -1239,16 +1082,11 @@ fn test_challenger_r3_regressions_breath_gap_1bar_odd_bpb_100hz_and_ambient_sfad
         let region = &fx.meta.expected_loop_regions[0];
         let (xf_slice, fade) =
             make_wsola_crossfaded_loop(&fx.channels, sr, region.start_sec, region.end_sec, 40.0);
-        let mut exp = AuditExpectation::new(AuditProfile::Rhythmic);
-        exp.expected_bpm = fx.meta.planted_bpm;
-        exp.expected_beats_per_bar = None;
-        exp.fade_samples_hint = Some(fade);
+        let exp = make_expectation(AuditProfile::Rhythmic, fx.meta.planted_bpm, None, Some(fade));
         let rep = audit_rendered_loop_wav(&xf_slice, sr, &exp);
         assert!(rep.passed, "{:?} with bpb=None failed: {:?}", spec, rep.failures);
     }
 
-    // 6. Clean breath-gap vocal loops (40, 55, 70, 85 ms gap, 40 ms fade) PASS;
-    //    Probe_2A (145->255 Hz clash) and Probe_2C (fade-interior /s/ splice) FAIL
     let build_breath_gap_loop = |gap_ms: f64| -> (Vec<Vec<f32>>, usize) {
         let bpm = 115.0;
         let beat_sec = 60.0 / bpm;
@@ -1293,15 +1131,11 @@ fn test_challenger_r3_regressions_breath_gap_1bar_odd_bpb_100hz_and_ambient_sfad
 
     for &gap_ms in &[40.0f64, 55.0, 70.0, 85.0] {
         let (loop_ch, fade) = build_breath_gap_loop(gap_ms);
-        let mut exp = AuditExpectation::new(AuditProfile::Rhythmic);
-        exp.expected_bpm = Some(115.0);
-        exp.expected_beats_per_bar = Some(4);
-        exp.fade_samples_hint = Some(fade);
+        let exp = make_expectation(AuditProfile::Rhythmic, Some(115.0), Some(4), Some(fade));
         let rep = audit_rendered_loop_wav(&loop_ch, sr, &exp);
         assert!(rep.passed, "Clean_4bar_breath_gap_{}ms failed: {:?}", gap_ms, rep.failures);
     }
 
-    // Probe_2A: 145 -> 255 Hz low-mid clash at breath-gap seam MUST FAIL
     {
         let (mut loop_ch, fade) = build_breath_gap_loop(240.0);
         let n = loop_ch[0].len();
@@ -1312,15 +1146,11 @@ fn test_challenger_r3_regressions_breath_gap_1bar_odd_bpb_100hz_and_ambient_sfad
             loop_ch[0][i] += tone;
             loop_ch[1][i] += tone;
         }
-        let mut exp = AuditExpectation::new(AuditProfile::Rhythmic);
-        exp.expected_bpm = Some(115.0);
-        exp.expected_beats_per_bar = Some(4);
-        exp.fade_samples_hint = Some(fade);
+        let exp = make_expectation(AuditProfile::Rhythmic, Some(115.0), Some(4), Some(fade));
         let rep = audit_rendered_loop_wav(&loop_ch, sr, &exp);
         assert!(!rep.passed, "Probe_2A 145->255 Hz breath-gap clash MUST fail Rhythmic");
     }
 
-    // Probe_2C: [n - 35ms .. n - 15ms] /s/ splice inside 40 ms breath-gap fade MUST FAIL
     {
         let pop = generate_fixture(
             FixtureSpec::PopVocalCenter115 { different_verses: false },
@@ -1343,10 +1173,12 @@ fn test_challenger_r3_regressions_breath_gap_1bar_odd_bpb_100hz_and_ambient_sfad
             slice[0][i] += hp;
             slice[1][i] += hp;
         }
-        let mut exp = AuditExpectation::new(AuditProfile::Rhythmic);
-        exp.expected_bpm = pop.meta.planted_bpm;
-        exp.expected_beats_per_bar = pop.meta.planted_beats_per_bar;
-        exp.fade_samples_hint = Some(fade);
+        let exp = make_expectation(
+            AuditProfile::Rhythmic,
+            pop.meta.planted_bpm,
+            pop.meta.planted_beats_per_bar,
+            Some(fade),
+        );
         let rep = audit_rendered_loop_wav(&slice, sr, &exp);
         assert!(!rep.passed, "Probe_2C fade-interior /s/ splice MUST fail Rhythmic");
     }

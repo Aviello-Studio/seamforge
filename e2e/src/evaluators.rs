@@ -63,22 +63,7 @@ impl AuditThresholds {
                 max_bar_phase_err_beats: Some(0.18),
                 min_circular_onset_acf: Some(0.50),
             },
-            AuditProfile::AmbientOrchestral => Self {
-                min_sub_bass_wrap_coherence: 0.70,
-                max_sub_bass_dip_db: 5.0,
-                max_rms_jump_25ms_db: Some(2.5),
-                max_rms_jump_100ms_db: 2.5,
-                max_vocal_spectral_db: 5.5,
-                max_full_spectral_db: 6.5,
-                max_wrap_step_abs: 0.05,
-                max_step_spike_ratio: 3.0,
-                max_seam_dc_step: 0.04,
-                max_global_dc: 0.05,
-                max_beat_phase_err_ms: None,
-                max_bar_phase_err_beats: None,
-                min_circular_onset_acf: None,
-            },
-            AuditProfile::RubatoBeatless => Self {
+            AuditProfile::AmbientOrchestral | AuditProfile::RubatoBeatless => Self {
                 min_sub_bass_wrap_coherence: 0.70,
                 max_sub_bass_dip_db: 5.0,
                 max_rms_jump_25ms_db: Some(2.5),
@@ -180,10 +165,6 @@ pub struct SeamAuditReport {
     pub channel_count: usize,
 }
 
-// ============================================================================
-// Internal Zero-Phase Filter & Signal Helpers (Clean-Room Independent DSP)
-// ============================================================================
-
 #[derive(Clone, Copy)]
 struct EvalBiquad {
     b0: f64,
@@ -194,12 +175,16 @@ struct EvalBiquad {
 }
 
 impl EvalBiquad {
-    fn highpass_butterworth(fc: f64, sr: u32) -> Self {
+    fn butterworth_params(fc: f64, sr: u32) -> (f64, f64, f64) {
         let q = std::f64::consts::FRAC_1_SQRT_2;
         let w0 = TAU * (fc / sr.max(1) as f64).clamp(1e-6, 0.45);
         let cos_w0 = w0.cos();
         let alpha = w0.sin() / (2.0 * q);
-        let a0 = 1.0 + alpha;
+        (cos_w0, alpha, 1.0 + alpha)
+    }
+
+    fn highpass_butterworth(fc: f64, sr: u32) -> Self {
+        let (cos_w0, alpha, a0) = Self::butterworth_params(fc, sr);
         let opc = 1.0 + cos_w0;
         Self {
             b0: (0.5 * opc) / a0,
@@ -211,11 +196,7 @@ impl EvalBiquad {
     }
 
     fn lowpass_butterworth(fc: f64, sr: u32) -> Self {
-        let q = std::f64::consts::FRAC_1_SQRT_2;
-        let w0 = TAU * (fc / sr.max(1) as f64).clamp(1e-6, 0.45);
-        let cos_w0 = w0.cos();
-        let alpha = w0.sin() / (2.0 * q);
-        let a0 = 1.0 + alpha;
+        let (cos_w0, alpha, a0) = Self::butterworth_params(fc, sr);
         let omc = 1.0 - cos_w0;
         Self {
             b0: (0.5 * omc) / a0,
@@ -286,7 +267,6 @@ fn burg_edge_predict(lp_edge: &[f64], stride: usize, skip_dec: usize) -> Option<
     if dec_total <= skip_dec + 32 {
         return None;
     }
-    // Build reversed interior training slice (ordered toward t = 0)
     let mut train: Vec<f64> = (skip_dec..dec_total)
         .rev()
         .map(|k| lp_edge[k * stride])
@@ -332,7 +312,6 @@ fn burg_edge_predict(lp_edge: &[f64], stride: usize, skip_dec: usize) -> Option<
         }
     }
 
-    // Predict skip_dec + 1 steps forward from train.last() (t = skip_dec..0..-1 in dec grid)
     let need = skip_dec + 1;
     let mut hist = Vec::with_capacity(m_tr + need);
     hist.extend_from_slice(&train);
@@ -345,7 +324,6 @@ fn burg_edge_predict(lp_edge: &[f64], stride: usize, skip_dec: usize) -> Option<
         hist.push(pred);
     }
 
-    // Grid knots: [-stride, 0, stride, ..., (skip_dec + 6) * stride]
     if dec_total <= skip_dec + 6 {
         return None;
     }
@@ -378,6 +356,57 @@ fn burg_edge_predict(lp_edge: &[f64], stride: usize, skip_dec: usize) -> Option<
     Some(out)
 }
 
+fn odd_reflect_pad(signal: &[f64], pad: usize) -> Vec<f64> {
+    let n = signal.len();
+    let mut buf = Vec::with_capacity(n + 2 * pad);
+    for k in (1..=pad).rev() {
+        buf.push(2.0 * signal[0] - signal[k]);
+    }
+    buf.extend_from_slice(signal);
+    for k in 1..=pad {
+        buf.push(2.0 * signal[n - 1] - signal[n - 1 - k]);
+    }
+    buf
+}
+
+fn filtfilt_stages(buf: &mut [f64], stages: &[EvalBiquad]) {
+    for stage in stages {
+        stage.run_slice(buf);
+    }
+    buf.reverse();
+    for stage in stages {
+        stage.run_slice(buf);
+    }
+    buf.reverse();
+}
+
+fn zero_phase_biquad_2stage(signal: &[f64], stage: EvalBiquad, pad_len: usize) -> Vec<f64> {
+    if signal.is_empty() {
+        return Vec::new();
+    }
+    let n = signal.len();
+    let pad = pad_len.min(n.saturating_sub(1));
+    let mut buf = odd_reflect_pad(signal, pad);
+    filtfilt_stages(&mut buf, &[stage, stage]);
+    buf[pad..pad + n].to_vec()
+}
+
+fn blend_edge_prediction(dst: &mut [f64], pred: &[f64], blend_start: usize, from_right: bool) {
+    let n = dst.len();
+    let m_fit = pred.len().min(n / 3);
+    let blend_span = m_fit.saturating_sub(blend_start).max(1);
+    for (t, &pred_v) in pred.iter().take(m_fit).enumerate() {
+        let idx = if from_right { n - 1 - t } else { t };
+        if t < blend_start {
+            dst[idx] = pred_v;
+        } else {
+            let u = (t - blend_start) as f64 / blend_span as f64;
+            let beta = 0.5 * (1.0 - (std::f64::consts::PI * u).cos());
+            dst[idx] = (1.0 - beta) * pred_v + beta * dst[idx];
+        }
+    }
+}
+
 fn zero_phase_bandpass_20_120(signal: &[f64], sr: u32, pad_len: usize) -> Vec<f64> {
     zero_phase_bandpass_20_120_opt(signal, sr, pad_len, true)
 }
@@ -394,30 +423,9 @@ fn zero_phase_bandpass_20_120_opt(
     let n = signal.len();
     let pad = pad_len.min(n.saturating_sub(1));
 
-    // Step 1: 140 Hz zero-phase lowpass with odd reflection + optional Burg AR boundary refinement
-    let mut lp0_buf = Vec::with_capacity(n + 2 * pad);
-    for k in (1..=pad).rev() {
-        lp0_buf.push(2.0 * signal[0] - signal[k]);
-    }
-    lp0_buf.extend_from_slice(signal);
-    for k in 1..=pad {
-        lp0_buf.push(2.0 * signal[n - 1] - signal[n - 1 - k]);
-    }
-    let lp0_stages = [
-        EvalBiquad::lowpass_butterworth(140.0, sr),
-        EvalBiquad::lowpass_butterworth(140.0, sr),
-    ];
-    for stage in &lp0_stages {
-        stage.run_slice(&mut lp0_buf);
-    }
-    lp0_buf.reverse();
-    for stage in &lp0_stages {
-        stage.run_slice(&mut lp0_buf);
-    }
-    lp0_buf.reverse();
-
-    let mut lp_core = lp0_buf[pad..pad + n].to_vec();
-    let lp0_ref = &lp0_buf[pad..pad + n];
+    let lp0 = EvalBiquad::lowpass_butterworth(140.0, sr);
+    let lp0_ref = zero_phase_biquad_2stage(signal, lp0, pad);
+    let mut lp_core = lp0_ref.clone();
     if refine_edges && sr >= 3000 && pad > 0 {
         let stride = (sr as usize / 1500).max(1);
         let skip_dec = ((0.005 * sr as f64).round() as usize / stride).max(2);
@@ -425,39 +433,18 @@ fn zero_phase_bandpass_20_120_opt(
         if w_len > (skip_dec + 38) * stride {
             let blend_start = skip_dec * stride;
             if let Some(left_pred) = burg_edge_predict(&lp0_ref[0..w_len], stride, skip_dec) {
-                let m_fit = left_pred.len().min(n / 3);
-                let blend_span = m_fit.saturating_sub(blend_start).max(1);
-                for (t, &pred_v) in left_pred.iter().take(m_fit).enumerate() {
-                    if t < blend_start {
-                        lp_core[t] = pred_v;
-                    } else {
-                        let u = (t - blend_start) as f64 / blend_span as f64;
-                        let beta = 0.5 * (1.0 - (std::f64::consts::PI * u).cos());
-                        lp_core[t] = (1.0 - beta) * pred_v + beta * lp_core[t];
-                    }
-                }
+                blend_edge_prediction(&mut lp_core, &left_pred, blend_start, false);
             }
             let right_rev: Vec<f64> = lp0_ref[n - w_len..n].iter().copied().rev().collect();
             if let Some(right_pred) = burg_edge_predict(&right_rev, stride, skip_dec) {
-                let m_fit = right_pred.len().min(n / 3);
-                let blend_span = m_fit.saturating_sub(blend_start).max(1);
-                for (t, &pred_v) in right_pred.iter().take(m_fit).enumerate() {
-                    let idx = n - 1 - t;
-                    if t < blend_start {
-                        lp_core[idx] = pred_v;
-                    } else {
-                        let u = (t - blend_start) as f64 / blend_span as f64;
-                        let beta = 0.5 * (1.0 - (std::f64::consts::PI * u).cos());
-                        lp_core[idx] = (1.0 - beta) * pred_v + beta * lp_core[idx];
-                    }
-                }
+                blend_edge_prediction(&mut lp_core, &right_pred, blend_start, true);
             }
         }
     }
     let mean_lp = lp_core.iter().sum::<f64>() / n as f64;
     let ac_core: Vec<f64> = lp_core.iter().map(|&x| x - mean_lp).collect();
 
-    // Step 2: 14 Hz zero-phase highpass with C1 damped-oscillator extension (zero DC step, zero V-cusp)
+    // C1 damped-oscillator extension avoids a DC step or cusp before the highpass.
     let mut rev_core = ac_core.clone();
     rev_core.reverse();
     let mut left_pad = vec![0.0f64; pad];
@@ -472,78 +459,19 @@ fn zero_phase_bandpass_20_120_opt(
     hp_buf.extend_from_slice(&ac_core);
     hp_buf.extend_from_slice(&right_pad);
 
-    let hp_stages = [
-        EvalBiquad::highpass_butterworth(14.0, sr),
-        EvalBiquad::highpass_butterworth(14.0, sr),
-    ];
-    for stage in &hp_stages {
-        stage.run_slice(&mut hp_buf);
-    }
-    hp_buf.reverse();
-    for stage in &hp_stages {
-        stage.run_slice(&mut hp_buf);
-    }
-    hp_buf.reverse();
-
+    let hp = EvalBiquad::highpass_butterworth(14.0, sr);
+    filtfilt_stages(&mut hp_buf, &[hp, hp]);
     hp_buf[pad..pad + n].to_vec()
 }
 
-fn zero_phase_lowpass_450(signal: &[f64], sr: u32, pad_len: usize) -> Vec<f64> {
-    if signal.is_empty() {
-        return Vec::new();
+fn min_window_rms(sig: &[f64], start: usize, end: usize, win: usize, step: usize) -> Option<f64> {
+    let mut min_rms = f64::MAX;
+    let mut pos = start;
+    while pos + win <= end {
+        min_rms = min_rms.min(rms_slice(&sig[pos..pos + win]));
+        pos += step;
     }
-    let n = signal.len();
-    let pad = pad_len.min(n.saturating_sub(1));
-    let mut buf = Vec::with_capacity(n + 2 * pad);
-    for k in (1..=pad).rev() {
-        buf.push(2.0 * signal[0] - signal[k]);
-    }
-    buf.extend_from_slice(signal);
-    for k in 1..=pad {
-        buf.push(2.0 * signal[n - 1] - signal[n - 1 - k]);
-    }
-    let stages = [
-        EvalBiquad::lowpass_butterworth(450.0, sr),
-        EvalBiquad::lowpass_butterworth(450.0, sr),
-    ];
-    for stage in &stages {
-        stage.run_slice(&mut buf);
-    }
-    buf.reverse();
-    for stage in &stages {
-        stage.run_slice(&mut buf);
-    }
-    buf.reverse();
-    buf[pad..pad + n].to_vec()
-}
-
-fn zero_phase_highpass_140(signal: &[f64], sr: u32, pad_len: usize) -> Vec<f64> {
-    if signal.is_empty() {
-        return Vec::new();
-    }
-    let n = signal.len();
-    let pad = pad_len.min(n.saturating_sub(1));
-    let mut buf = Vec::with_capacity(n + 2 * pad);
-    for k in (1..=pad).rev() {
-        buf.push(2.0 * signal[0] - signal[k]);
-    }
-    buf.extend_from_slice(signal);
-    for k in 1..=pad {
-        buf.push(2.0 * signal[n - 1] - signal[n - 1 - k]);
-    }
-    let stages = [
-        EvalBiquad::highpass_butterworth(140.0, sr),
-        EvalBiquad::highpass_butterworth(140.0, sr),
-    ];
-    for stage in &stages {
-        stage.run_slice(&mut buf);
-    }
-    buf.reverse();
-    for stage in &stages {
-        stage.run_slice(&mut buf);
-    }
-    buf.reverse();
-    buf[pad..pad + n].to_vec()
+    (min_rms < f64::MAX).then_some(min_rms)
 }
 
 fn rms_slice(s: &[f64]) -> f64 {
@@ -602,14 +530,12 @@ fn analytic_signal(real: &[f64]) -> Vec<Complex<f64>> {
     }
     fft.process(&mut buf);
 
-    // Zero negative frequencies, double positive frequencies
-    let half = n_fft / 2;
-    for (k, bin) in buf.iter_mut().enumerate() {
-        if k == 0 || (n_fft % 2 == 0 && k == half) {
-            // keep DC and Nyquist as 1x
-        } else if k < half {
+    if n_fft > 1 {
+        let half = n_fft / 2;
+        for bin in &mut buf[1..half] {
             *bin *= 2.0;
-        } else {
+        }
+        for bin in &mut buf[half + 1..] {
             *bin = Complex::new(0.0, 0.0);
         }
     }
@@ -630,10 +556,9 @@ fn is_valid_planar(channels: &[Vec<f32>], min_len: usize, sample_rate: u32) -> b
     !channels.iter().any(|c| c.iter().any(|s| !s.is_finite()))
 }
 
-/// Returns `(has_under_92_sub, has_100hz_sub)`
-fn classify_sub_bass_fft(signal: &[f64], sr: u32, max_full_rms: f64) -> (bool, bool) {
+fn classify_sub_bass_fft(signal: &[f64], sr: u32, max_full_rms: f64) -> bool {
     if signal.len() < 64 || sr == 0 || max_full_rms <= 1e-9 {
-        return (false, false);
+        return false;
     }
     let min_fft = (sr as f64 / 1.5).ceil() as usize;
     let n_fft = min_fft.next_power_of_two().clamp(32_768, 262_144);
@@ -688,12 +613,8 @@ fn classify_sub_bass_fft(signal: &[f64], sr: u32, max_full_rms: f64) -> (bool, b
     let has_100hz_sub = (rms_100 >= 1e-3)
         && (rms_100 / max_full_rms >= 0.05)
         && (p_92_102 >= ratio_100 * p_104_125);
-    (has_under_92, has_100hz_sub)
+    has_under_92 || has_100hz_sub
 }
-
-// ============================================================================
-// 1. Sub-Bass Continuity Evaluator (20-120 Hz)
-// ============================================================================
 
 pub fn measure_sub_bass_continuity(
     channels: &[Vec<f32>],
@@ -727,19 +648,19 @@ pub fn measure_sub_bass_continuity(
     let mono = mono_mix(channels);
     let max_full_rms = channels.iter().map(|ch| rms_slice_f32(ch)).fold(0.0f64, f64::max);
     let spec_ctx = ((0.50 * sample_rate as f64).round() as usize).min(n / 2).max(64);
-    let (tail_u92, tail_100) = classify_sub_bass_fft(&mono[n - spec_ctx..n], sample_rate, max_full_rms);
-    let (head_u92, head_100) = classify_sub_bass_fft(&mono[0..spec_ctx], sample_rate, max_full_rms);
+    let tail_has_sub = classify_sub_bass_fft(&mono[n - spec_ctx..n], sample_rate, max_full_rms);
+    let head_has_sub = classify_sub_bass_fft(&mono[0..spec_ctx], sample_rate, max_full_rms);
 
     let mut min_coherence = 1.0f64;
     for ch in channels {
         let tail_raw: Vec<f64> = ch[n - ctx_len..n].iter().map(|&s| s as f64).collect();
         let head_raw: Vec<f64> = ch[0..ctx_len].iter().map(|&s| s as f64).collect();
 
-        // Filter tail and head separately so zero-phase filtfilt never smears a seam phase jump
+        // Filter tail and head separately so zero-phase filtering never smears a seam phase jump.
         let tail_filt = zero_phase_bandpass_20_120(&tail_raw, sample_rate, pad_len);
         let head_filt = zero_phase_bandpass_20_120(&head_raw, sample_rate, pad_len);
 
-        // Build C1 damped-oscillator extended tail slice for distortion-free Hilbert transform right up to N-1
+        // Extend tail with a C1 damped oscillator so the Hilbert transform stays clean up to N-1.
         let mut slice = vec![0.0f64; m_fft];
         slice[half_fft - copy_left..half_fft]
             .copy_from_slice(&tail_filt[tail_filt.len() - copy_left..]);
@@ -771,7 +692,6 @@ pub fn measure_sub_bass_continuity(
         min_coherence = min_coherence.min(rho);
     }
 
-    // Crossfade cancellation notch detection on mono mix (filter tail and head separately)
     let max_zone = (n / 3).max(1);
     let min_zone = 64usize.min(max_zone);
     let zone = fade_samples_hint
@@ -797,33 +717,18 @@ pub fn measure_sub_bass_continuity(
     let min_win = 16usize.min(zone);
     let win_fade = ((0.022 * sample_rate as f64).round() as usize).clamp(min_win, zone);
     let step = (win_fade / 8).max(1);
-    let mut min_fade_sub_rms = f64::MAX;
     let margin = (zone as f64 * 0.15).round() as usize;
     let scan_start = zone_start_in_filt + margin;
     let scan_end = tail_len.saturating_sub(margin);
-    let mut pos = scan_start;
-    while pos + win_fade <= scan_end {
-        let r = rms_slice(&filtered_tail[pos..pos + win_fade]);
-        min_fade_sub_rms = min_fade_sub_rms.min(r);
-        pos += step;
-    }
-    if min_fade_sub_rms == f64::MAX {
-        // Fallback if zone is shorter than win_fade + 2*margin
-        pos = zone_start_in_filt;
-        while pos + win_fade <= tail_len {
-            let r = rms_slice(&filtered_tail[pos..pos + win_fade]);
-            min_fade_sub_rms = min_fade_sub_rms.min(r);
-            pos += step;
-        }
-    }
-    if min_fade_sub_rms == f64::MAX {
-        min_fade_sub_rms = ref_sub_rms;
-    }
+    let min_fade_sub_rms = min_window_rms(&filtered_tail, scan_start, scan_end, win_fade, step)
+        .or_else(|| min_window_rms(&filtered_tail, zone_start_in_filt, tail_len, win_fade, step))
+        .unwrap_or(ref_sub_rms);
 
     let cancellation_dip_db = (20.0 * (ref_sub_rms.max(1e-6) / min_fade_sub_rms.max(1e-6)).log10()).max(0.0);
     let sub_bass_present = (ref_sub_rms >= 1e-3)
         && (ref_sub_rms / max_full_rms.max(1e-9) >= 0.05)
-        && ((tail_u92 || tail_100) && (head_u92 || head_100));
+        && tail_has_sub
+        && head_has_sub;
 
     SubBassContinuityMetrics {
         sub_bass_present,
@@ -875,10 +780,6 @@ pub fn measure_sub_bass_slice_correlation(
     min_corr
 }
 
-// ============================================================================
-// 2. RMS Energy Jump Evaluator (dB)
-// ============================================================================
-
 fn compare_rms_windows(
     channels: &[Vec<f32>],
     mono: &[f64],
@@ -927,10 +828,6 @@ pub fn measure_rms_jump_db(channels: &[Vec<f32>], sample_rate: u32) -> RmsJumpMe
         post_dbfs,
     }
 }
-
-// ============================================================================
-// 3. Spectral Distance Evaluator (Vocal 300-3400 Hz & Full Band)
-// ============================================================================
 
 fn welch_power_spectrum(samples: &[f64], n_fft: usize) -> Vec<f64> {
     let mut planner = FftPlanner::<f64>::new();
@@ -1086,6 +983,29 @@ fn band_rms_500_3400(samples: &[f64], sr: u32, n_fft: usize) -> f64 {
     band_rms_range(samples, sr, n_fft, 500.0, 3400.0)
 }
 
+fn smooth_and_center_circular(raw: &[f64]) -> (Vec<f64>, f64) {
+    let m_frames = raw.len();
+    let mut onsets = Vec::with_capacity(m_frames);
+    for m in 0..m_frames {
+        let prev = (m + m_frames - 1) % m_frames;
+        let next = (m + 1) % m_frames;
+        onsets.push(0.25 * raw[prev] + 0.50 * raw[m] + 0.25 * raw[next]);
+    }
+    let mean_o = onsets.iter().sum::<f64>() / m_frames as f64;
+    let centered: Vec<f64> = onsets.iter().map(|&o| o - mean_o).collect();
+    let var: f64 = centered.iter().map(|&o| o * o).sum();
+    (centered, var)
+}
+
+fn circular_acf_at(env: &[f64], var: f64, tau: usize) -> f64 {
+    let m_frames = env.len();
+    let mut num = 0.0;
+    for m in 0..m_frames {
+        num += env[m] * env[(m + tau) % m_frames];
+    }
+    num / var
+}
+
 fn circular_onset_envelope(mono: &[f64], sample_rate: u32) -> (Vec<f64>, f64, f64) {
     let hop = ((0.010 * sample_rate as f64).round() as usize).max(1);
     let win = ((0.035 * sample_rate as f64).round() as usize).max(hop);
@@ -1108,21 +1028,13 @@ fn circular_onset_envelope(mono: &[f64], sample_rate: u32) -> (Vec<f64>, f64, f6
             (sum_sq / hann_sum).sqrt()
         })
         .collect();
-    let mut raw_onsets = Vec::with_capacity(m_frames);
-    for m in 0..m_frames {
-        let prev = (m + m_frames - 1) % m_frames;
-        let diff = (1e-5 + energies[m]).ln() - (1e-5 + energies[prev]).ln();
-        raw_onsets.push(diff.max(0.0));
-    }
-    let mut onsets = Vec::with_capacity(m_frames);
-    for m in 0..m_frames {
-        let prev = (m + m_frames - 1) % m_frames;
-        let next = (m + 1) % m_frames;
-        onsets.push(0.25 * raw_onsets[prev] + 0.50 * raw_onsets[m] + 0.25 * raw_onsets[next]);
-    }
-    let mean_o = onsets.iter().sum::<f64>() / m_frames as f64;
-    let centered: Vec<f64> = onsets.iter().map(|&o| o - mean_o).collect();
-    let var: f64 = centered.iter().map(|&o| o * o).sum();
+    let raw_onsets: Vec<f64> = (0..m_frames)
+        .map(|m| {
+            let prev = (m + m_frames - 1) % m_frames;
+            ((1e-5 + energies[m]).ln() - (1e-5 + energies[prev]).ln()).max(0.0)
+        })
+        .collect();
+    let (centered, var) = smooth_and_center_circular(&raw_onsets);
     (centered, var, hop as f64 / sample_rate as f64)
 }
 
@@ -1206,15 +1118,7 @@ fn circular_multiband_flux_envelope(mono: &[f64], sample_rate: u32) -> (Vec<f64>
         }
     }
 
-    let mut onsets = Vec::with_capacity(m_frames);
-    for m in 0..m_frames {
-        let prev = (m + m_frames - 1) % m_frames;
-        let next = (m + 1) % m_frames;
-        onsets.push(0.25 * combined[prev] + 0.50 * combined[m] + 0.25 * combined[next]);
-    }
-    let mean_o = onsets.iter().sum::<f64>() / m_frames as f64;
-    let centered: Vec<f64> = onsets.iter().map(|&o| o - mean_o).collect();
-    let var: f64 = centered.iter().map(|&o| o * o).sum();
+    let (centered, var) = smooth_and_center_circular(&combined);
     (centered, var, hop_sec)
 }
 
@@ -1248,20 +1152,63 @@ fn infer_beats_per_bar(mono: &[f64], sample_rate: u32, bpm: f64, min_margin: usi
         if t_min > t_max {
             continue;
         }
-        let mut acf = -1.0f64;
-        for tau in t_min..=t_max {
-            let mut num = 0.0;
-            for idx in 0..m_frames {
-                num += centered[idx] * centered[(idx + tau) % m_frames];
-            }
-            acf = acf.max(num / var);
-        }
+        let acf = (t_min..=t_max)
+            .map(|tau| circular_acf_at(&centered, var, tau))
+            .fold(-1.0f64, f64::max);
         if acf > best_score + 0.03 {
             best_score = acf;
             best_m = m;
         }
     }
     best_m
+}
+
+fn shifted_ref_end(
+    r: usize,
+    shift: isize,
+    ctx: usize,
+    fade: usize,
+    use_fade: bool,
+    n: usize,
+) -> Option<usize> {
+    let rr = usize::try_from(r as isize + shift).ok()?;
+    let ref_end = if use_fade {
+        rr.checked_sub(ctx + fade).map(|_| rr - fade)?
+    } else if rr >= ctx {
+        rr
+    } else {
+        return None;
+    };
+    (ref_end <= n).then_some(ref_end)
+}
+
+fn min_blend_spectral_dist(
+    p_target: &[f64],
+    p_pre: &[f64],
+    p_post: &[f64],
+    sample_rate: u32,
+    n_fft: usize,
+    full_f_min: f64,
+    f_top: f64,
+) -> (f64, f64) {
+    let w_voc = log_band_profile(p_target, sample_rate, n_fft, 300.0, 3400.0, 16);
+    let w_full = log_band_profile(p_target, sample_rate, n_fft, full_f_min, f_top, 24);
+    let mut best_v = f64::MAX;
+    let mut best_f = f64::MAX;
+    for &alpha in &[0.0f64, 0.25, 0.5, 0.75, 1.0] {
+        let p_mix: Vec<f64> = p_pre
+            .iter()
+            .zip(p_post.iter())
+            .map(|(&a, &b)| alpha * a + (1.0 - alpha) * b)
+            .collect();
+        let m_voc = log_band_profile(&p_mix, sample_rate, n_fft, 300.0, 3400.0, 16);
+        let m_full = log_band_profile(&p_mix, sample_rate, n_fft, full_f_min, f_top, 24);
+        let (dv, _, _) = compare_log_profiles(&w_voc, &m_voc);
+        let (df, _, _) = compare_log_profiles(&w_full, &m_full);
+        best_v = best_v.min(dv);
+        best_f = best_f.min(df);
+    }
+    (best_v, best_f)
 }
 
 fn rhythmic_downbeat_reference_metrics(
@@ -1312,7 +1259,6 @@ fn rhythmic_downbeat_reference_metrics(
 
     let fade = fade_samples_hint.unwrap_or(0).min(n / 4);
 
-    // Breath-gap phrase seam detection (500-3400 Hz)
     let f_top = 16_000.0f64.min(0.45 * sample_rate as f64);
     let pre_end = if fade > 0 && n >= ctx + fade { n - fade } else { n };
     let seam_voc_rms = band_rms_500_3400(&mono[pre_end - ctx..pre_end], sample_rate, n_fft)
@@ -1356,10 +1302,11 @@ fn rhythmic_downbeat_reference_metrics(
         let step = (w_dip / 4).max(1);
         let (pre_unxf_rms, pre_edge_rms, post_rms, min_xf_rms) = if is_breath_gap_seam {
             let pad_lp = ((0.030 * sample_rate as f64).round() as usize).max(32);
+            let lp450 = EvalBiquad::lowpass_butterworth(450.0, sample_rate);
             let tail_lo = (n - fade - w_100).saturating_sub(pad_lp);
-            let tail_lp = zero_phase_lowpass_450(&mono[tail_lo..n], sample_rate, pad_lp);
+            let tail_lp = zero_phase_biquad_2stage(&mono[tail_lo..n], lp450, pad_lp);
             let head_hi = (w_100 + pad_lp).min(n);
-            let head_lp = zero_phase_lowpass_450(&mono[0..head_hi], sample_rate, pad_lp);
+            let head_lp = zero_phase_biquad_2stage(&mono[0..head_hi], lp450, pad_lp);
             let t_off = (n - fade - w_100) - tail_lo;
             let pre_u = rms_slice(&tail_lp[t_off..t_off + w_100]);
             let pre_e = if t_off >= w_dip {
@@ -1368,12 +1315,7 @@ fn rhythmic_downbeat_reference_metrics(
                 pre_u
             };
             let post_u = rms_slice(&head_lp[0..w_100]);
-            let mut m_xf = f64::MAX;
-            let mut pos = tail_lp.len() - scan_span;
-            while pos + w_dip <= tail_lp.len() {
-                m_xf = m_xf.min(rms_slice(&tail_lp[pos..pos + w_dip]));
-                pos += step;
-            }
+            let m_xf = min_window_rms(&tail_lp, tail_lp.len() - scan_span, tail_lp.len(), w_dip, step);
             (pre_u, pre_e, post_u, m_xf)
         } else {
             let pre_u = rms_slice(&mono[n - fade - w_100..n - fade]);
@@ -1383,42 +1325,26 @@ fn rhythmic_downbeat_reference_metrics(
             } else {
                 pre_u
             };
-            let mut m_xf = f64::MAX;
-            let mut pos = n - scan_span;
-            while pos + w_dip <= n {
-                m_xf = m_xf.min(rms_slice(&mono[pos..pos + w_dip]));
-                pos += step;
-            }
+            let m_xf = min_window_rms(&mono, n - scan_span, n, w_dip, step);
             (pre_u, pre_e, post_u, m_xf)
         };
         let ref_floor = pre_unxf_rms.min(pre_edge_rms).min(post_rms);
 
         let mut eff_full_dip = 0.0f64;
-        if min_xf_rms < f64::MAX && (!is_breath_gap_seam || ref_floor >= 1e-3) {
-            let dip_vs_ref = (20.0 * (ref_floor / min_xf_rms.max(1e-5)).log10()).max(0.0);
-            let mut min_dip_vs_int = f64::MAX;
-            if !is_breath_gap_seam {
-                for &r in &refs {
-                    if r >= scan_span {
-                        let mut min_r_rms = f64::MAX;
-                        let mut r_pos = r - scan_span;
-                        while r_pos + w_dip <= r {
-                            let rr = rms_slice(&mono[r_pos..r_pos + w_dip]);
-                            min_r_rms = min_r_rms.min(rr);
-                            r_pos += step;
-                        }
-                        if min_r_rms < f64::MAX {
-                            let dip_r = (20.0 * (min_r_rms / min_xf_rms.max(1e-5)).log10()).max(0.0);
-                            min_dip_vs_int = min_dip_vs_int.min(dip_r);
-                        }
-                    }
-                }
-            }
-            eff_full_dip = if min_dip_vs_int < f64::MAX {
-                dip_vs_ref.min(min_dip_vs_int)
+        if let Some(min_xf) = min_xf_rms
+            && (!is_breath_gap_seam || ref_floor >= 1e-3)
+        {
+            let dip_vs_ref = (20.0 * (ref_floor / min_xf.max(1e-5)).log10()).max(0.0);
+            let min_dip_vs_int = if !is_breath_gap_seam {
+                refs.iter()
+                    .filter(|&&r| r >= scan_span)
+                    .filter_map(|&r| min_window_rms(&mono, r - scan_span, r, w_dip, step))
+                    .map(|min_r_rms| (20.0 * (min_r_rms / min_xf.max(1e-5)).log10()).max(0.0))
+                    .fold(f64::MAX, f64::min)
             } else {
-                dip_vs_ref
+                f64::MAX
             };
+            eff_full_dip = dip_vs_ref.min(min_dip_vs_int);
         }
 
         let mut eff_hp_dip = 0.0f64;
@@ -1429,54 +1355,34 @@ fn rhythmic_downbeat_reference_metrics(
                 .max(2);
             let hp_step = (w_hp / 4).max(1);
             let pad_hp = ((0.030 * sample_rate as f64).round() as usize).max(32);
+            let hp140 = EvalBiquad::highpass_butterworth(140.0, sample_rate);
             let tail_ctx_lo = (n - fade - w_100).saturating_sub(pad_hp);
-            let tail_hp = zero_phase_highpass_140(&mono[tail_ctx_lo..n], sample_rate, pad_hp);
+            let tail_hp = zero_phase_biquad_2stage(&mono[tail_ctx_lo..n], hp140, pad_hp);
             let head_ctx_hi = (w_100 + pad_hp).min(n);
-            let head_hp = zero_phase_highpass_140(&mono[0..head_ctx_hi], sample_rate, pad_hp);
+            let head_hp = zero_phase_biquad_2stage(&mono[0..head_ctx_hi], hp140, pad_hp);
             let t_off = (n - fade - w_100) - tail_ctx_lo;
             let hp_pre_rms = rms_slice(&tail_hp[t_off..t_off + w_100]);
             let hp_post_rms = rms_slice(&head_hp[0..w_100]);
             let hp_ref_floor = hp_pre_rms.min(hp_post_rms);
 
-            if hp_ref_floor >= 1e-3 && hp_ref_floor >= 0.05 * ref_floor {
-                let mut min_xf_hp = f64::MAX;
-                let mut h_pos = tail_hp.len() - fade;
-                while h_pos + w_hp <= tail_hp.len() {
-                    let hr = rms_slice(&tail_hp[h_pos..h_pos + w_hp]);
-                    min_xf_hp = min_xf_hp.min(hr);
-                    h_pos += hp_step;
-                }
-                if min_xf_hp < f64::MAX {
-                    let hp_dip_ref =
-                        (20.0 * (hp_ref_floor / min_xf_hp.max(1e-5)).log10()).max(0.0);
-                    let mut hp_dip_int = f64::MAX;
-                    for &r in &refs {
-                        if r >= fade {
-                            let r_lo = r.saturating_sub(fade + pad_hp);
-                            let r_hi = (r + pad_hp).min(n);
-                            let r_hp = zero_phase_highpass_140(&mono[r_lo..r_hi], sample_rate, pad_hp);
-                            let r_fade_start = (r - fade) - r_lo;
-                            let r_fade_end = r - r_lo;
-                            let mut min_r_hp = f64::MAX;
-                            let mut rp = r_fade_start;
-                            while rp + w_hp <= r_fade_end {
-                                let rr = rms_slice(&r_hp[rp..rp + w_hp]);
-                                min_r_hp = min_r_hp.min(rr);
-                                rp += hp_step;
-                            }
-                            if min_r_hp < f64::MAX {
-                                let dip_r =
-                                    (20.0 * (min_r_hp / min_xf_hp.max(1e-5)).log10()).max(0.0);
-                                hp_dip_int = hp_dip_int.min(dip_r);
-                            }
-                        }
-                    }
-                    eff_hp_dip = if hp_dip_int < f64::MAX {
-                        hp_dip_ref.min(hp_dip_int)
-                    } else {
-                        hp_dip_ref
-                    };
-                }
+            if hp_ref_floor >= 1e-3
+                && hp_ref_floor >= 0.05 * ref_floor
+                && let Some(min_xf_hp) =
+                    min_window_rms(&tail_hp, tail_hp.len() - fade, tail_hp.len(), w_hp, hp_step)
+            {
+                let hp_dip_ref = (20.0 * (hp_ref_floor / min_xf_hp.max(1e-5)).log10()).max(0.0);
+                let hp_dip_int = refs
+                    .iter()
+                    .filter(|&&r| r >= fade)
+                    .filter_map(|&r| {
+                        let r_lo = r.saturating_sub(fade + pad_hp);
+                        let r_hi = (r + pad_hp).min(n);
+                        let r_hp = zero_phase_biquad_2stage(&mono[r_lo..r_hi], hp140, pad_hp);
+                        min_window_rms(&r_hp, (r - fade) - r_lo, r - r_lo, w_hp, hp_step)
+                    })
+                    .map(|min_r_hp| (20.0 * (min_r_hp / min_xf_hp.max(1e-5)).log10()).max(0.0))
+                    .fold(f64::MAX, f64::min);
+                eff_hp_dip = hp_dip_ref.min(hp_dip_int);
             }
         }
 
@@ -1494,7 +1400,6 @@ fn rhythmic_downbeat_reference_metrics(
         );
     }
 
-    // Paired RMS across periodic references + interior fade dip scan
     let mut best_rms = f64::MAX;
     for &r in &refs {
         let pre_rms_diff = compare_rms_windows(channels, &mono, n - w_100, r - w_100, w_100);
@@ -1535,7 +1440,7 @@ fn rhythmic_downbeat_reference_metrics(
             unxf_full_300 = unxf_full_300.min(f2);
         }
 
-        // Always cover 20-300 Hz across paired periodic references so bass/low-mid clashes never slip
+        // Check low-band continuity across periodic references so bass clashes are caught at breath gaps.
         let mut paired_low = f64::MAX;
         for &r in &refs {
             let q_low = compare_spectral_range(&mono[0..ctx], &mono[r..r + ctx], sample_rate, n_fft, 20.0, 300.0, 10);
@@ -1544,37 +1449,29 @@ fn rhythmic_downbeat_reference_metrics(
             } else {
                 0.0
             };
-            let mut u_low = f64::MAX;
-            for d in [-shift_12ms, 0, shift_12ms] {
-                let rr_isize = r as isize + d;
-                if rr_isize < 0 {
-                    continue;
-                }
-                let rr = rr_isize as usize;
-                let ref_end = if use_fade {
-                    if rr >= ctx + fade { rr - fade } else { continue; }
-                } else if rr >= ctx {
-                    rr
-                } else {
-                    continue;
-                };
-                if ref_end > n {
-                    continue;
-                }
-                let u = compare_spectral_range(tail_u, &mono[ref_end - ctx..ref_end], sample_rate, n_fft, 20.0, 300.0, 10);
-                u_low = u_low.min(u);
-            }
-            if u_low == f64::MAX {
-                u_low = 0.0;
-            }
+            let u_low = [-shift_12ms, 0, shift_12ms]
+                .into_iter()
+                .filter_map(|d| shifted_ref_end(r, d, ctx, fade, use_fade, n))
+                .map(|ref_end| {
+                    compare_spectral_range(
+                        tail_u,
+                        &mono[ref_end - ctx..ref_end],
+                        sample_rate,
+                        n_fft,
+                        20.0,
+                        300.0,
+                        10,
+                    )
+                })
+                .reduce(f64::min)
+                .unwrap_or(0.0);
             paired_low = paired_low.min(q_low.max(w_low).max(u_low));
         }
         if paired_low == f64::MAX {
             paired_low = 0.0;
         }
 
-        // Slide 23 ms window across [n - fade .. n] to catch fade-interior splices
-        // without false-failing clean 40-85 ms breath gaps or downbeat transients at s_idx.
+        // Scan inside the fade window to catch interior splices without penalizing clean breath gaps.
         let mut fade_splice_voc = 0.0f64;
         let mut fade_splice_full = 0.0f64;
         if fade > 0 && n >= n_fft_local {
@@ -1588,37 +1485,20 @@ fn rhythmic_downbeat_reference_metrics(
             if positions.last().copied() != Some(end_pos) {
                 positions.push(end_pos);
             }
-            let mut win_buf = vec![0.0f64; n_fft_local];
             for pos in positions {
-                win_buf.copy_from_slice(&mono[pos..pos + n_fft_local]);
-                let w_hi = band_rms_range(&win_buf, sample_rate, n_fft_local, 500.0, f_top);
-                if w_hi <= active_thresh {
+                let win_slice = &mono[pos..pos + n_fft_local];
+                if band_rms_range(win_slice, sample_rate, n_fft_local, 500.0, f_top) <= active_thresh {
                     continue;
                 }
-                let p_w = welch_power_spectrum(&win_buf, n_fft_local);
-                let w_voc = log_band_profile(&p_w, sample_rate, n_fft_local, 300.0, 3400.0, 16);
-                let w_full = log_band_profile(&p_w, sample_rate, n_fft_local, 300.0, f_top, 24);
-                let mut best_v = f64::MAX;
-                let mut best_f = f64::MAX;
-                for &alpha in &[0.0f64, 0.25, 0.5, 0.75, 1.0] {
-                    let p_mix: Vec<f64> = p_pre
-                        .iter()
-                        .zip(p_post.iter())
-                        .map(|(&a, &b)| alpha * a + (1.0 - alpha) * b)
-                        .collect();
-                    let m_voc = log_band_profile(&p_mix, sample_rate, n_fft_local, 300.0, 3400.0, 16);
-                    let m_full = log_band_profile(&p_mix, sample_rate, n_fft_local, 300.0, f_top, 24);
-                    let (dv, _, _) = compare_log_profiles(&w_voc, &m_voc);
-                    let (df, _, _) = compare_log_profiles(&w_full, &m_full);
-                    best_v = best_v.min(dv);
-                    best_f = best_f.min(df);
-                }
-                // Also allow matching the barline downbeat [r..] or bar-relative offset at internal references
+                let p_w = welch_power_spectrum(win_slice, n_fft_local);
+                let (mut best_v, mut best_f) =
+                    min_blend_spectral_dist(&p_w, &p_pre, &p_post, sample_rate, n_fft_local, 300.0, f_top);
+                // Allow matching internal barline downbeats or bar-relative offsets.
                 let offset_from_end = n - pos;
                 for &r in &refs {
                     if r + n_fft_local <= n {
                         let (rv, rf) = compare_spectral_slices_with_min(
-                            &win_buf,
+                            win_slice,
                             &mono[r..r + n_fft_local],
                             sample_rate,
                             n_fft_local,
@@ -1630,7 +1510,7 @@ fn rhythmic_downbeat_reference_metrics(
                     if r >= offset_from_end && r - offset_from_end + n_fft_local <= n {
                         let ref_slice = &mono[r - offset_from_end..r - offset_from_end + n_fft_local];
                         let (rv, rf) = compare_spectral_slices_with_min(
-                            &win_buf,
+                            win_slice,
                             ref_slice,
                             sample_rate,
                             n_fft_local,
@@ -1674,29 +1554,16 @@ fn rhythmic_downbeat_reference_metrics(
             }
 
             for d in [-shift_12ms, 0, shift_12ms] {
-                let rr_isize = r as isize + d;
-                if rr_isize < 0 {
-                    continue;
+                if let Some(ref_end) = shifted_ref_end(r, d, ctx, fade, use_fade, n) {
+                    let (u_voc, u_full) = compare_spectral_slices(
+                        tail_u,
+                        &mono[ref_end - ctx..ref_end],
+                        sample_rate,
+                        n_fft,
+                    );
+                    min_u_voc = min_u_voc.min(u_voc);
+                    min_u_full = min_u_full.min(u_full);
                 }
-                let rr = rr_isize as usize;
-                let ref_end = if use_fade {
-                    if rr >= ctx + fade { rr - fade } else { continue; }
-                } else if rr >= ctx {
-                    rr
-                } else {
-                    continue;
-                };
-                if ref_end > n {
-                    continue;
-                }
-                let (u_voc, u_full) = compare_spectral_slices(
-                    tail_u,
-                    &mono[ref_end - ctx..ref_end],
-                    sample_rate,
-                    n_fft,
-                );
-                min_u_voc = min_u_voc.min(u_voc);
-                min_u_full = min_u_full.min(u_full);
             }
         }
 
@@ -1758,26 +1625,8 @@ fn rhythmic_downbeat_reference_metrics(
                     let p_pre = welch_power_spectrum(pre_local, n_fft_local);
                     let p_post = welch_power_spectrum(post_local, n_fft_local);
                     let p_w = welch_power_spectrum(&wrap23, n_fft_local);
-                    let w_voc = log_band_profile(&p_w, sample_rate, n_fft_local, 300.0, 3400.0, 16);
-                    let w_full =
-                        log_band_profile(&p_w, sample_rate, n_fft_local, 20.0, f_top, 24);
-                    let mut best_v = f64::MAX;
-                    let mut best_f = f64::MAX;
-                    for &alpha in &[0.0f64, 0.25, 0.5, 0.75, 1.0] {
-                        let p_mix: Vec<f64> = p_pre
-                            .iter()
-                            .zip(p_post.iter())
-                            .map(|(&a, &b)| alpha * a + (1.0 - alpha) * b)
-                            .collect();
-                        let m_voc =
-                            log_band_profile(&p_mix, sample_rate, n_fft_local, 300.0, 3400.0, 16);
-                        let m_full =
-                            log_band_profile(&p_mix, sample_rate, n_fft_local, 20.0, f_top, 24);
-                        let (dv, _, _) = compare_log_profiles(&w_voc, &m_voc);
-                        let (df, _, _) = compare_log_profiles(&w_full, &m_full);
-                        best_v = best_v.min(dv);
-                        best_f = best_f.min(df);
-                    }
+                    let (best_v, best_f) =
+                        min_blend_spectral_dist(&p_w, &p_pre, &p_post, sample_rate, n_fft_local, 20.0, f_top);
                     let mut max_int_wrap_v = 0.0f64;
                     let mut max_int_wrap_f = 0.0f64;
                     for &r in &refs {
@@ -1797,27 +1646,15 @@ fn rhythmic_downbeat_reference_metrics(
                             welch_power_spectrum(&mono[r..r + n_fft_local], n_fft_local);
                         let pr_w =
                             welch_power_spectrum(&mono[r - half_w..r + half_w], n_fft_local);
-                        let rw_voc =
-                            log_band_profile(&pr_w, sample_rate, n_fft_local, 300.0, 3400.0, 16);
-                        let rw_full =
-                            log_band_profile(&pr_w, sample_rate, n_fft_local, 20.0, f_top, 24);
-                        let mut r_bv = f64::MAX;
-                        let mut r_bf = f64::MAX;
-                        for &alpha in &[0.0f64, 0.25, 0.5, 0.75, 1.0] {
-                            let pm: Vec<f64> = pr_pre
-                                .iter()
-                                .zip(pr_post.iter())
-                                .map(|(&a, &b)| alpha * a + (1.0 - alpha) * b)
-                                .collect();
-                            let mv =
-                                log_band_profile(&pm, sample_rate, n_fft_local, 300.0, 3400.0, 16);
-                            let mf =
-                                log_band_profile(&pm, sample_rate, n_fft_local, 20.0, f_top, 24);
-                            let (dv, _, _) = compare_log_profiles(&rw_voc, &mv);
-                            let (df, _, _) = compare_log_profiles(&rw_full, &mf);
-                            r_bv = r_bv.min(dv);
-                            r_bf = r_bf.min(df);
-                        }
+                        let (r_bv, r_bf) = min_blend_spectral_dist(
+                            &pr_w,
+                            &pr_pre,
+                            &pr_post,
+                            sample_rate,
+                            n_fft_local,
+                            20.0,
+                            f_top,
+                        );
                         max_int_wrap_v = max_int_wrap_v.max(r_bv);
                         max_int_wrap_f = max_int_wrap_f.max(r_bf);
                     }
@@ -1882,10 +1719,6 @@ pub fn measure_spectral_distance(channels: &[Vec<f32>], sample_rate: u32) -> Spe
     }
 }
 
-// ============================================================================
-// 4. Click & DC Offset Discontinuity Evaluator
-// ============================================================================
-
 pub fn measure_click_and_dc(channels: &[Vec<f32>], sample_rate: u32) -> ClickAndDcMetrics {
     if !is_valid_planar(channels, 8, sample_rate) {
         return ClickAndDcMetrics {
@@ -1932,7 +1765,7 @@ pub fn measure_click_and_dc(channels: &[Vec<f32>], sample_rate: u32) -> ClickAnd
         let mean_all = ch.iter().map(|&x| x as f64).sum::<f64>() / n as f64;
         global_dc = global_dc.max(mean_all.abs());
 
-        // Hann-weighted 200 ms mean suppresses <=22 Hz sub-bass AC leakage while preserving DC steps exactly
+        // Hann-weighted mean suppresses low-frequency sub-bass AC leakage while preserving DC steps.
         let mut hann_sum = 0.0f64;
         let mut weighted_post = 0.0f64;
         let mut weighted_pre = 0.0f64;
@@ -1958,10 +1791,6 @@ pub fn measure_click_and_dc(channels: &[Vec<f32>], sample_rate: u32) -> ClickAnd
         seam_dc_step,
     }
 }
-
-// ============================================================================
-// 5. Periodicity & Onset Autocorrelation Evaluator
-// ============================================================================
 
 pub fn measure_periodicity_alignment(
     channels: &[Vec<f32>],
@@ -1998,7 +1827,6 @@ pub fn measure_periodicity_alignment(
         _ => None,
     };
 
-    // 35 ms Hann-weighted RMS window with 10 ms hop + 46 ms multi-band STFT spectral-flux onset envelope
     let mono = mono_mix(channels);
     let (centered, var, hop_sec) = circular_onset_envelope(&mono, sample_rate);
     let m_frames = centered.len();
@@ -2013,45 +1841,33 @@ pub fn measure_periodicity_alignment(
     }
     let (centered_flux, var_flux, _) = circular_multiband_flux_envelope(&mono, sample_rate);
     let mut tau_ranges: Vec<(usize, usize)> = Vec::new();
+    let push_tau_range = |ranges: &mut Vec<(usize, usize)>, period_sec: f64, max_tau: usize| {
+        let t_min = ((period_sec * 0.97) / hop_sec).floor().max(2.0) as usize;
+        let t_max = ((period_sec * 1.03) / hop_sec).ceil().min((m_frames - 1) as f64) as usize;
+        if t_min <= t_max && t_max <= max_tau {
+            ranges.push((t_min, t_max));
+        }
+    };
     match valid_bpm {
         Some(bpm) => {
             let beat_sec = 60.0 / bpm;
-            let t_min = ((beat_sec * 0.97) / hop_sec).floor().max(2.0) as usize;
-            let t_max = ((beat_sec * 1.03) / hop_sec).ceil().min((m_frames - 1) as f64) as usize;
-            if t_min <= t_max {
-                tau_ranges.push((t_min, t_max));
-            }
+            push_tau_range(&mut tau_ranges, beat_sec, m_frames - 1);
             let max_non_trivial = (m_frames * 3) / 4;
             if let Some(bpb) = expected_beats_per_bar
                 && bpb > 1
             {
                 let bar_sec = beat_sec * bpb as f64;
-                let b1_min = ((bar_sec * 0.97) / hop_sec).floor().max(2.0) as usize;
-                let b1_max = ((bar_sec * 1.03) / hop_sec).ceil().min((m_frames - 1) as f64) as usize;
-                if b1_min <= b1_max && b1_max <= max_non_trivial {
-                    tau_ranges.push((b1_min, b1_max));
-                }
-                let two_bar_sec = 2.0 * bar_sec;
-                let b2_min = ((two_bar_sec * 0.97) / hop_sec).floor().max(2.0) as usize;
-                let b2_max = ((two_bar_sec * 1.03) / hop_sec).ceil().min((m_frames - 1) as f64) as usize;
-                if b2_min <= b2_max && b2_max <= max_non_trivial {
-                    tau_ranges.push((b2_min, b2_max));
-                }
-                let four_bar_sec = 4.0 * bar_sec;
+                push_tau_range(&mut tau_ranges, bar_sec, max_non_trivial);
+                push_tau_range(&mut tau_ranges, 2.0 * bar_sec, max_non_trivial);
                 let total_bars = duration_sec / bar_sec;
-                let b4_min = ((four_bar_sec * 0.97) / hop_sec).floor().max(2.0) as usize;
-                let b4_max = ((four_bar_sec * 1.03) / hop_sec).ceil().min((m_frames - 1) as f64) as usize;
                 if total_bars >= 5.5
                     && (total_bars - total_bars.round()).abs() * bpb as f64 <= 0.25
-                    && b4_min <= b4_max
-                    && b4_max <= max_non_trivial
                 {
-                    tau_ranges.push((b4_min, b4_max));
+                    push_tau_range(&mut tau_ranges, 4.0 * bar_sec, max_non_trivial);
                 }
             } else {
                 let total_beats = duration_sec / beat_sec;
                 for mult in [2usize, 3, 4, 5, 6, 7, 8, 9, 11, 12] {
-                    let mult_sec = mult as f64 * beat_sec;
                     let bars = total_beats / mult as f64;
                     if mult != 2
                         && mult != 4
@@ -2059,11 +1875,7 @@ pub fn measure_periodicity_alignment(
                     {
                         continue;
                     }
-                    let m_min = ((mult_sec * 0.97) / hop_sec).floor().max(2.0) as usize;
-                    let m_max = ((mult_sec * 1.03) / hop_sec).ceil().min((m_frames - 1) as f64) as usize;
-                    if m_min <= m_max && m_max <= max_non_trivial {
-                        tau_ranges.push((m_min, m_max));
-                    }
+                    push_tau_range(&mut tau_ranges, mult as f64 * beat_sec, max_non_trivial);
                 }
             }
         }
@@ -2077,24 +1889,19 @@ pub fn measure_periodicity_alignment(
     }
 
     let max_acf_over_ranges = |env: &[f64], env_var: f64| -> (f64, f64) {
+        if env_var <= 1e-12 || env.len() != m_frames || tau_ranges.is_empty() {
+            return (0.0, 0.0);
+        }
         let mut best_r = -1.0f64;
         let mut best_b = 0.0f64;
-        if env_var > 1e-12 && env.len() == m_frames && !tau_ranges.is_empty() {
-            for &(tau_min, tau_max) in &tau_ranges {
-                for tau in tau_min..=tau_max {
-                    let mut num = 0.0;
-                    for m in 0..m_frames {
-                        num += env[m] * env[(m + tau) % m_frames];
-                    }
-                    let r = num / env_var;
-                    if r > best_r {
-                        best_r = r;
-                        best_b = 60.0 / (tau as f64 * hop_sec);
-                    }
+        for &(tau_min, tau_max) in &tau_ranges {
+            for tau in tau_min..=tau_max {
+                let r = circular_acf_at(env, env_var, tau);
+                if r > best_r {
+                    best_r = r;
+                    best_b = 60.0 / (tau as f64 * hop_sec);
                 }
             }
-        } else {
-            best_r = 0.0;
         }
         (best_r, best_b)
     };
@@ -2115,10 +1922,6 @@ pub fn measure_periodicity_alignment(
         best_acf_bpm: best_bpm,
     }
 }
-
-// ============================================================================
-// 6. Composite Audit Functions
-// ============================================================================
 
 pub fn audit_rendered_loop_wav(
     channels: &[Vec<f32>],

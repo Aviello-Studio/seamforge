@@ -141,7 +141,7 @@ pub fn build_audit_expectation(
         match opts.expected_beats_per_bar_override {
             Some(v) => v,
             None => match spec {
-                // Short 2.4s/4.5s clips target sub-bar / 1-bar periods where bars=None
+                // Short clips target sub-bar or 1-bar periods without multi-bar phase alignment.
                 FixtureSpec::Short2_4s | FixtureSpec::Short4_5s => None,
                 _ => meta.planted_beats_per_bar,
             },
@@ -156,22 +156,22 @@ pub fn hits_forbidden_cut_windows(
     duration_sec: f64,
     windows: &[(f64, f64)],
 ) -> Vec<(f64, f64)> {
-    let mut hits = Vec::new();
-    for &(lo, hi) in windows {
-        let in_win = |t: f64| -> bool {
-            let ge_lo = if lo <= 1e-6 { t >= lo } else { t > lo };
-            let le_hi = if hi >= duration_sec - 1e-6 {
-                t <= hi
-            } else {
-                t < hi
+    windows
+        .iter()
+        .copied()
+        .filter(|&(lo, hi)| {
+            let in_win = |t: f64| {
+                let ge_lo = if lo <= 1e-6 { t >= lo } else { t > lo };
+                let le_hi = if hi >= duration_sec - 1e-6 {
+                    t <= hi
+                } else {
+                    t < hi
+                };
+                ge_lo && le_hi
             };
-            ge_lo && le_hi
-        };
-        if in_win(start_sec) || in_win(end_sec) {
-            hits.push((lo, hi));
-        }
-    }
-    hits
+            in_win(start_sec) || in_win(end_sec)
+        })
+        .collect()
 }
 
 pub fn regime_matches(actual: AnalysisRegime, expected: ExpectedRegime) -> bool {

@@ -90,6 +90,27 @@ fn check_variant(
     }
 }
 
+fn check_standard(
+    spec: FixtureSpec,
+    sr: u32,
+    enc: WavEncoding,
+    seed: u64,
+    opts: &RunOptions,
+    check_bpb: bool,
+) -> Result<LiveWorkflowReport, String> {
+    check_variant(spec, sr, enc, seed, opts, check_bpb, |_| Vec::new())
+}
+
+fn run_options_with_mode(mode: AnalysisMode) -> RunOptions {
+    RunOptions {
+        config: AnalysisConfig {
+            mode,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
 fn assert_batch(results: Vec<Result<LiveWorkflowReport, String>>) {
     let failures: Vec<String> = results.into_iter().filter_map(Result::err).collect();
     assert!(
@@ -102,64 +123,35 @@ fn assert_batch(results: Vec<Result<LiveWorkflowReport, String>>) {
 
 #[test]
 fn live_electronic_genres_edm_dnb_phonk_techno() {
-    let mut results = Vec::new();
-
-    results.push(check_variant(
-        FixtureSpec::Edm128BuildupDrop,
-        44_100,
-        WavEncoding::Pcm24,
-        101,
-        &RunOptions::default(),
-        true,
-        |rep| {
-            let mut e = Vec::new();
-            if rep.effective_start < 7.3 {
-                e.push(format!(
-                    "EDM start {:.3}s did not lock to drop (>=7.3s)",
-                    rep.effective_start
-                ));
-            }
-            e
-        },
-    ));
-
-    results.push(check_variant(
-        FixtureSpec::Dnb174BreakSub,
-        44_100,
-        WavEncoding::Pcm24,
-        102,
-        &RunOptions::default(),
-        true,
-        |_| vec![],
-    ));
-
+    let default_opts = RunOptions::default();
     let phonk_opts = RunOptions {
-        config: AnalysisConfig {
-            mode: AnalysisMode::Rhythmic,
-            ..Default::default()
-        },
         export_format: WavFormat::Pcm16,
-        ..Default::default()
+        ..run_options_with_mode(AnalysisMode::Rhythmic)
     };
-    results.push(check_variant(
-        FixtureSpec::Phonk75HalfTime,
-        44_100,
-        WavEncoding::Pcm16,
-        103,
-        &phonk_opts,
-        true,
-        |_| vec![],
-    ));
 
-    results.push(check_variant(
-        FixtureSpec::Techno132Driving,
-        44_100,
-        WavEncoding::Pcm24,
-        104,
-        &RunOptions::default(),
-        true,
-        |_| vec![],
-    ));
+    let results = vec![
+        check_variant(
+            FixtureSpec::Edm128BuildupDrop,
+            44_100,
+            WavEncoding::Pcm24,
+            101,
+            &default_opts,
+            true,
+            |rep| {
+                if rep.effective_start < 7.3 {
+                    vec![format!(
+                        "EDM start {:.3}s did not lock to drop (>=7.3s)",
+                        rep.effective_start
+                    )]
+                } else {
+                    Vec::new()
+                }
+            },
+        ),
+        check_standard(FixtureSpec::Dnb174BreakSub, 44_100, WavEncoding::Pcm24, 102, &default_opts, true),
+        check_standard(FixtureSpec::Phonk75HalfTime, 44_100, WavEncoding::Pcm16, 103, &phonk_opts, true),
+        check_standard(FixtureSpec::Techno132Driving, 44_100, WavEncoding::Pcm24, 104, &default_opts, true),
+    ];
 
     assert_batch(results);
 }
@@ -167,213 +159,174 @@ fn live_electronic_genres_edm_dnb_phonk_techno() {
 #[test]
 fn live_vocal_pop_and_rap_genres() {
     let vocal_opts = RunOptions {
-        config: AnalysisConfig {
-            mode: AnalysisMode::Vocal,
-            ..Default::default()
-        },
         export_format: WavFormat::Float32,
-        ..Default::default()
+        ..run_options_with_mode(AnalysisMode::Vocal)
     };
-    let mut results = Vec::new();
-
-    for (spec, seed) in [
+    let cases = [
         (FixtureSpec::PopVocalCenter115 { different_verses: false }, 201),
         (FixtureSpec::PopVocalCenter115 { different_verses: true }, 202),
         (FixtureSpec::PopVocalWideDouble115, 203),
         (FixtureSpec::Rap92BeatAdlibs, 204),
-    ] {
-        results.push(check_variant(
-            spec,
-            44_100,
-            WavEncoding::Pcm24,
-            seed,
-            &vocal_opts,
-            true,
-            |_| vec![],
-        ));
-    }
+    ];
+    let results = cases
+        .into_iter()
+        .map(|(spec, seed)| check_standard(spec, 44_100, WavEncoding::Pcm24, seed, &vocal_opts, true))
+        .collect();
 
     assert_batch(results);
 }
 
 #[test]
 fn live_rock_and_metal_genres() {
-    let mut results = Vec::new();
-    for (spec, seed) in [
+    let default_opts = RunOptions::default();
+    let cases = [
         (FixtureSpec::Rock148LiveDrift, 301),
         (FixtureSpec::Metal206DoubleKick, 302),
-    ] {
-        results.push(check_variant(
-            spec,
-            44_100,
-            WavEncoding::Pcm24,
-            seed,
-            &RunOptions::default(),
-            false,
-            |_| vec![],
-        ));
-    }
+    ];
+    let results = cases
+        .into_iter()
+        .map(|(spec, seed)| check_standard(spec, 44_100, WavEncoding::Pcm24, seed, &default_opts, false))
+        .collect();
     assert_batch(results);
 }
 
 #[test]
 fn live_orchestral_ambient_acoustic_classical_genres() {
-    let mut results = Vec::new();
+    let default_opts = RunOptions::default();
+    let amb_opts = run_options_with_mode(AnalysisMode::Ambient);
 
-    results.push(check_variant(
-        FixtureSpec::OrchestralStringsBrass,
-        44_100,
-        WavEncoding::Pcm24,
-        401,
-        &RunOptions::default(),
-        false,
-        |rep| {
-            let mut e = Vec::new();
-            if rep.effective_crossfade_ms < 150.0 {
-                e.push(format!(
-                    "Orchestral crossfade {:.1}ms too short (<150ms)",
-                    rep.effective_crossfade_ms
-                ));
-            }
-            if rep.exported_wav_audit.sub_bass.wrap_phase_coherence < 0.70 {
-                e.push(format!(
-                    "Orchestral wrap_phase_coherence {:.3} < 0.70",
-                    rep.exported_wav_audit.sub_bass.wrap_phase_coherence
-                ));
-            }
-            e
-        },
-    ));
-
-    let amb_opts = RunOptions {
-        config: AnalysisConfig {
-            mode: AnalysisMode::Ambient,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    results.push(check_variant(
-        FixtureSpec::AmbientPads30s,
-        48_000,
-        WavEncoding::Pcm24,
-        402,
-        &amb_opts,
-        false,
-        |rep| {
-            let mut e = Vec::new();
-            if rep.effective_crossfade_ms < 150.0 {
-                e.push(format!(
-                    "Ambient crossfade {:.1}ms < 150ms",
-                    rep.effective_crossfade_ms
-                ));
-            }
-            if rep.effective_curve != CrossfadeCurve::EqualPower {
-                e.push(format!(
-                    "Ambient expected EqualPower, got {:?}",
-                    rep.effective_curve
-                ));
-            }
-            e
-        },
-    ));
-
-    results.push(check_variant(
-        FixtureSpec::AcousticFingerpicked96,
-        44_100,
-        WavEncoding::Pcm24,
-        403,
-        &RunOptions::default(),
-        true,
-        |_| vec![],
-    ));
-
-    results.push(check_variant(
-        FixtureSpec::ClassicalSoloPiano96,
-        44_100,
-        WavEncoding::Pcm24,
-        404,
-        &RunOptions::default(),
-        true,
-        |_| vec![],
-    ));
+    let results = vec![
+        check_variant(
+            FixtureSpec::OrchestralStringsBrass,
+            44_100,
+            WavEncoding::Pcm24,
+            401,
+            &default_opts,
+            false,
+            |rep| {
+                let mut e = Vec::new();
+                if rep.effective_crossfade_ms < 150.0 {
+                    e.push(format!(
+                        "Orchestral crossfade {:.1}ms too short (<150ms)",
+                        rep.effective_crossfade_ms
+                    ));
+                }
+                if rep.exported_wav_audit.sub_bass.wrap_phase_coherence < 0.70 {
+                    e.push(format!(
+                        "Orchestral wrap_phase_coherence {:.3} < 0.70",
+                        rep.exported_wav_audit.sub_bass.wrap_phase_coherence
+                    ));
+                }
+                e
+            },
+        ),
+        check_variant(
+            FixtureSpec::AmbientPads30s,
+            48_000,
+            WavEncoding::Pcm24,
+            402,
+            &amb_opts,
+            false,
+            |rep| {
+                let mut e = Vec::new();
+                if rep.effective_crossfade_ms < 150.0 {
+                    e.push(format!(
+                        "Ambient crossfade {:.1}ms < 150ms",
+                        rep.effective_crossfade_ms
+                    ));
+                }
+                if rep.effective_curve != CrossfadeCurve::EqualPower {
+                    e.push(format!(
+                        "Ambient expected EqualPower, got {:?}",
+                        rep.effective_curve
+                    ));
+                }
+                e
+            },
+        ),
+        check_standard(FixtureSpec::AcousticFingerpicked96, 44_100, WavEncoding::Pcm24, 403, &default_opts, true),
+        check_standard(FixtureSpec::ClassicalSoloPiano96, 44_100, WavEncoding::Pcm24, 404, &default_opts, true),
+    ];
 
     assert_batch(results);
 }
 
 #[test]
 fn live_rubato_and_beatless_regimes() {
-    let mut results = Vec::new();
-    for (spec, seed) in [
+    let default_opts = RunOptions::default();
+    let cases = [
         (FixtureSpec::RubatoPiano, 501),
         (FixtureSpec::BeatlessDrone, 502),
-    ] {
-        results.push(check_variant(
-            spec,
-            44_100,
-            WavEncoding::Pcm24,
-            seed,
-            &RunOptions::default(),
-            false,
-            |_| vec![],
-        ));
-    }
+    ];
+    let results = cases
+        .into_iter()
+        .map(|(spec, seed)| check_standard(spec, 44_100, WavEncoding::Pcm24, seed, &default_opts, false))
+        .collect();
     assert_batch(results);
 }
 
 #[test]
 fn live_odd_and_compound_meters() {
-    let mut results = Vec::new();
-    for (spec, seed) in [
+    let default_opts = RunOptions::default();
+    let cases = [
         (FixtureSpec::Odd3_4, 601),
         (FixtureSpec::Odd5_4, 602),
         (FixtureSpec::Odd7_8, 603),
         (FixtureSpec::Odd11_8, 604),
-    ] {
-        results.push(check_variant(
-            spec,
-            44_100,
-            WavEncoding::Pcm24,
-            seed,
-            &RunOptions::default(),
-            true,
-            |rep| {
-                if rep.selected_candidate.seam_metrics.bar_phase_err != 0 {
-                    vec![format!(
-                        "bar_phase_err={} != 0",
-                        rep.selected_candidate.seam_metrics.bar_phase_err
-                    )]
-                } else {
-                    vec![]
-                }
-            },
-        ));
-    }
+    ];
+    let results = cases
+        .into_iter()
+        .map(|(spec, seed)| {
+            check_variant(
+                spec,
+                44_100,
+                WavEncoding::Pcm24,
+                seed,
+                &default_opts,
+                true,
+                |rep| {
+                    if rep.selected_candidate.seam_metrics.bar_phase_err != 0 {
+                        vec![format!(
+                            "bar_phase_err={} != 0",
+                            rep.selected_candidate.seam_metrics.bar_phase_err
+                        )]
+                    } else {
+                        Vec::new()
+                    }
+                },
+            )
+        })
+        .collect();
     assert_batch(results);
 }
 
 #[test]
 fn live_short_track_boundaries_2_4s_and_4_5s() {
-    let mut results = Vec::new();
-    for (spec, seed) in [
+    let default_opts = RunOptions::default();
+    let cases = [
         (FixtureSpec::Short2_4s, 701),
         (FixtureSpec::Short4_5s, 702),
-    ] {
-        results.push(check_variant(
-            spec,
-            44_100,
-            WavEncoding::Pcm16,
-            seed,
-            &RunOptions::default(),
-            false,
-            |rep| {
-                if rep.rendered.duration < 0.5 {
-                    vec![format!("rendered duration too short: {:.3}s", rep.rendered.duration)]
-                } else {
-                    vec![]
-                }
-            },
-        ));
-    }
+    ];
+    let results = cases
+        .into_iter()
+        .map(|(spec, seed)| {
+            check_variant(
+                spec,
+                44_100,
+                WavEncoding::Pcm16,
+                seed,
+                &default_opts,
+                false,
+                |rep| {
+                    if rep.rendered.duration < 0.5 {
+                        vec![format!("rendered duration too short: {:.3}s", rep.rendered.duration)]
+                    } else {
+                        Vec::new()
+                    }
+                },
+            )
+        })
+        .collect();
     assert_batch(results);
 }
 
@@ -407,59 +360,41 @@ fn live_long_5min_track_and_candidate_diversity() {
 
 #[test]
 fn live_silence_margins_dc_offset_and_level_extremes() {
-    let mut results = Vec::new();
-    for (spec, enc, seed) in [
+    let default_opts = RunOptions::default();
+    let cases = [
         (FixtureSpec::SilenceAndFadeOutTails, WavEncoding::Pcm24, 901),
         (FixtureSpec::DcOffsetTrack, WavEncoding::Float32, 902),
         (FixtureSpec::HotClipping0dbfs, WavEncoding::Float32, 903),
         (FixtureSpec::QuietMinus40dbfs, WavEncoding::Float32, 904),
-    ] {
-        results.push(check_variant(
-            spec,
-            44_100,
-            enc,
-            seed,
-            &RunOptions::default(),
-            false,
-            |_| vec![],
-        ));
-    }
+    ];
+    let results = cases
+        .into_iter()
+        .map(|(spec, enc, seed)| check_standard(spec, 44_100, enc, seed, &default_opts, false))
+        .collect();
     assert_batch(results);
 }
 
 #[test]
 fn live_channel_layouts_octave_traps_and_non440_tuning() {
-    let mut results = Vec::new();
-    for (spec, enc, seed) in [
+    let default_opts = RunOptions::default();
+    let cases = [
         (FixtureSpec::Mono1Ch, WavEncoding::Pcm16, 1001),
         (FixtureSpec::WideStereo2Ch, WavEncoding::Pcm16, 1002),
         (FixtureSpec::HalfTimeTrap72, WavEncoding::Pcm16, 1003),
         (FixtureSpec::DoubleTimeTrap176, WavEncoding::Pcm16, 1004),
         (FixtureSpec::Tuning432Hz, WavEncoding::Pcm24, 1005),
         (FixtureSpec::Tuning445Hz, WavEncoding::Pcm24, 1006),
-    ] {
-        results.push(check_variant(
-            spec,
-            44_100,
-            enc,
-            seed,
-            &RunOptions::default(),
-            true,
-            |_| vec![],
-        ));
-    }
+    ];
+    let results = cases
+        .into_iter()
+        .map(|(spec, enc, seed)| check_standard(spec, 44_100, enc, seed, &default_opts, true))
+        .collect();
     assert_batch(results);
 }
 
 #[test]
 fn live_s1_edm_trim_buildup_and_pcm24_export() {
-    // S1: decode -> trim buildup [7.5..22.5s] -> analyze(Auto) -> render -> export(Pcm24) -> audit
     let opts = RunOptions {
-        config: AnalysisConfig {
-            mode: AnalysisMode::Auto,
-            max_crossfade_ms: None,
-            min_loop_sec: None,
-        },
         trim_range: Some((7.5, 22.5)),
         export_format: WavFormat::Pcm24,
         ..Default::default()
@@ -472,14 +407,14 @@ fn live_s1_edm_trim_buildup_and_pcm24_export() {
         &opts,
         true,
         |rep| {
-            let mut e = Vec::new();
             if (rep.analysis.duration_sec - 15.0).abs() > 0.05 {
-                e.push(format!(
+                vec![format!(
                     "trimmed duration expected ~15.0s, got {:.3}s",
                     rep.analysis.duration_sec
-                ));
+                )]
+            } else {
+                Vec::new()
             }
-            e
         },
     );
     assert_batch(vec![res]);
@@ -531,14 +466,13 @@ fn live_s3_s5_analysis_modes_and_max_crossfade_1200ms() {
         },
         ..Default::default()
     };
-    let r_voc = check_variant(
+    let r_voc = check_standard(
         FixtureSpec::PopVocalWideDouble115,
         44_100,
         WavEncoding::Pcm24,
         1202,
         &voc_cfg,
         true,
-        |_| vec![],
     );
 
     let r_orch = check_variant(
@@ -583,7 +517,6 @@ fn live_s3_s5_analysis_modes_and_max_crossfade_1200ms() {
 
 #[test]
 fn live_s7_rubato_snap_to_zero_crossing_and_dc_snap() {
-    // S7: RubatoPiano with snap_to_zero_crossing + DcOffsetTrack snap accuracy
     let snap_opts = RunOptions {
         snap_start: true,
         snap_end: true,
@@ -602,12 +535,11 @@ fn live_s7_rubato_snap_to_zero_crossing_and_dc_snap() {
             if ds > 0.016 || de > 0.016 {
                 vec![format!("snap moved beyond ±15ms: ds={ds:.4}s de={de:.4}s")]
             } else {
-                vec![]
+                Vec::new()
             }
         },
     );
 
-    // DC-offset track snap test: verify snap_to_zero_crossing removes DC and stays near center
     let dc_fx = generate_fixture(FixtureSpec::DcOffsetTrack, 44_100, WavEncoding::Float32, 1302)
         .expect("dc fixture");
     let dc_audio = decode_audio_file(dc_fx.wav.path()).expect("decode dc");
@@ -630,25 +562,28 @@ fn live_s7_rubato_snap_to_zero_crossing_and_dc_snap() {
 
 #[test]
 fn live_wav_format_roundtrips_pcm16_pcm24_float32_and_96khz() {
-    let mut results = Vec::new();
-    for &(fmt, enc, sr, spec, seed) in &[
+    let cases = [
         (WavFormat::Pcm16, WavEncoding::Pcm16, 44_100, FixtureSpec::Techno132Driving, 1401),
         (WavFormat::Pcm24, WavEncoding::Pcm24, 44_100, FixtureSpec::Techno132Driving, 1402),
         (WavFormat::Float32, WavEncoding::Float32, 44_100, FixtureSpec::Techno132Driving, 1403),
         (WavFormat::Pcm24, WavEncoding::Pcm24, 96_000, FixtureSpec::AmbientPads30s, 1404),
-    ] {
-        let opts = RunOptions {
-            export_format: fmt,
-            ..Default::default()
-        };
-        results.push(check_variant(spec, sr, enc, seed, &opts, false, |rep| {
-            if rep.rendered.sample_rate != sr {
-                vec![format!("sample_rate mismatch: {} != {}", rep.rendered.sample_rate, sr)]
-            } else {
-                vec![]
-            }
-        }));
-    }
+    ];
+    let results = cases
+        .into_iter()
+        .map(|(fmt, enc, sr, spec, seed)| {
+            let opts = RunOptions {
+                export_format: fmt,
+                ..Default::default()
+            };
+            check_variant(spec, sr, enc, seed, &opts, false, |rep| {
+                if rep.rendered.sample_rate != sr {
+                    vec![format!("sample_rate mismatch: {} != {}", rep.rendered.sample_rate, sr)]
+                } else {
+                    Vec::new()
+                }
+            })
+        })
+        .collect();
     assert_batch(results);
 }
 
@@ -658,7 +593,6 @@ fn live_cancellation_preview_consistency_and_edge_errors() {
         .expect("short fixture");
     let audio = decode_audio_file(fx.wav.path()).expect("decode");
 
-    // 1. Cancellation token honored
     let cancel_true = AtomicBool::new(true);
     let cancelled = find_musical_loops_with_config(
         &audio,
@@ -672,7 +606,6 @@ fn live_cancellation_preview_consistency_and_edge_errors() {
         cancelled
     );
 
-    // 2. Normal analysis + preview/render duration consistency + invalid trim error
     let cancel_false = AtomicBool::new(false);
     let res = find_musical_loops_with_config(
         &audio,
