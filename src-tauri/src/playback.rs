@@ -1,11 +1,11 @@
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{
-    FromSample, I24, OutputCallbackInfo, SampleFormat, SizedSample, Stream, StreamConfig,
-    SupportedStreamConfig, U24,
+    ErrorKind, FromSample, I24, OutputCallbackInfo, SampleFormat, SizedSample, Stream,
+    StreamConfig, SupportedStreamConfig, U24,
 };
 use serde::Serialize;
 
@@ -39,6 +39,54 @@ impl PlaybackMode {
     }
 }
 
+const STREAM_ERR_NONE: u8 = 0;
+const STREAM_ERR_DEVICE_NOT_AVAILABLE: u8 = 1;
+const STREAM_ERR_STREAM_INVALIDATED: u8 = 2;
+const STREAM_ERR_HOST_UNAVAILABLE: u8 = 3;
+const STREAM_ERR_DEVICE_BUSY: u8 = 4;
+const STREAM_ERR_PERMISSION_DENIED: u8 = 5;
+const STREAM_ERR_RESOURCE_EXHAUSTED: u8 = 6;
+const STREAM_ERR_UNSUPPORTED_CONFIG: u8 = 7;
+const STREAM_ERR_UNSUPPORTED_OPERATION: u8 = 8;
+const STREAM_ERR_INVALID_INPUT: u8 = 9;
+const STREAM_ERR_BACKEND: u8 = 10;
+const STREAM_ERR_OTHER: u8 = 11;
+
+fn cpal_error_to_code(err: &cpal::Error) -> u8 {
+    match err.kind() {
+        // Non-fatal notifications where CPAL keeps the stream running.
+        ErrorKind::DeviceChanged | ErrorKind::RealtimeDenied | ErrorKind::Xrun => STREAM_ERR_NONE,
+        ErrorKind::DeviceNotAvailable => STREAM_ERR_DEVICE_NOT_AVAILABLE,
+        ErrorKind::StreamInvalidated => STREAM_ERR_STREAM_INVALIDATED,
+        ErrorKind::HostUnavailable => STREAM_ERR_HOST_UNAVAILABLE,
+        ErrorKind::DeviceBusy => STREAM_ERR_DEVICE_BUSY,
+        ErrorKind::PermissionDenied => STREAM_ERR_PERMISSION_DENIED,
+        ErrorKind::ResourceExhausted => STREAM_ERR_RESOURCE_EXHAUSTED,
+        ErrorKind::UnsupportedConfig => STREAM_ERR_UNSUPPORTED_CONFIG,
+        ErrorKind::UnsupportedOperation => STREAM_ERR_UNSUPPORTED_OPERATION,
+        ErrorKind::InvalidInput => STREAM_ERR_INVALID_INPUT,
+        ErrorKind::BackendError => STREAM_ERR_BACKEND,
+        ErrorKind::Other | _ => STREAM_ERR_OTHER,
+    }
+}
+
+fn stream_error_message(code: u8) -> Option<&'static str> {
+    match code {
+        STREAM_ERR_NONE => None,
+        STREAM_ERR_DEVICE_NOT_AVAILABLE => Some("Audio output device is no longer available"),
+        STREAM_ERR_STREAM_INVALIDATED => Some("Audio output stream was invalidated"),
+        STREAM_ERR_HOST_UNAVAILABLE => Some("Audio host subsystem is unavailable"),
+        STREAM_ERR_DEVICE_BUSY => Some("Audio output device is busy"),
+        STREAM_ERR_PERMISSION_DENIED => Some("Permission denied for audio output device"),
+        STREAM_ERR_RESOURCE_EXHAUSTED => Some("Audio subsystem resource limit reached"),
+        STREAM_ERR_UNSUPPORTED_CONFIG => Some("Audio output stream configuration is unsupported"),
+        STREAM_ERR_UNSUPPORTED_OPERATION => Some("Unsupported audio output operation"),
+        STREAM_ERR_INVALID_INPUT => Some("Invalid audio output parameter"),
+        STREAM_ERR_BACKEND => Some("Audio backend error"),
+        _ => Some("Audio output stream error"),
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaybackState {
@@ -48,28 +96,42 @@ pub struct PlaybackState {
     pub loop_offset_sec: f64,
     pub loop_duration_sec: f64,
     pub audio_available: bool,
+    pub audio_error: Option<String>,
 }
 
 struct PlaybackAtomics {
+    // Single-writer seqlock sequence counter (even = quiescent, odd = write in progress).
+    // Only the real-time audio engine writes the seqlock fields.
+    seq: AtomicU64,
     playing: AtomicBool,
     mode: AtomicU8,
     position_bits: AtomicU64,
     loop_offset_bits: AtomicU64,
     loop_duration_bits: AtomicU64,
+    applied_cmd_seq: AtomicU64,
     volume_bits: AtomicU32,
     audio_available: AtomicBool,
+    playback_halted: AtomicBool,
+    stream_error_code: AtomicU8,
+    // Control-plane error message; never accessed from CPAL data or error callbacks.
+    setup_error: Mutex<Option<String>>,
 }
 
 impl PlaybackAtomics {
     fn new() -> Self {
         Self {
+            seq: AtomicU64::new(0),
             playing: AtomicBool::new(false),
             mode: AtomicU8::new(PlaybackMode::Idle.to_u8()),
             position_bits: AtomicU64::new(0.0f64.to_bits()),
             loop_offset_bits: AtomicU64::new(0.0f64.to_bits()),
             loop_duration_bits: AtomicU64::new(0.0f64.to_bits()),
+            applied_cmd_seq: AtomicU64::new(0),
             volume_bits: AtomicU32::new(0.85f32.to_bits()),
             audio_available: AtomicBool::new(false),
+            playback_halted: AtomicBool::new(false),
+            stream_error_code: AtomicU8::new(STREAM_ERR_NONE),
+            setup_error: Mutex::new(None),
         }
     }
 
@@ -87,15 +149,136 @@ impl PlaybackAtomics {
         clamped
     }
 
-    fn snapshot(&self) -> PlaybackState {
-        PlaybackState {
-            playing: self.playing.load(Ordering::Relaxed),
-            mode: PlaybackMode::from_u8(self.mode.load(Ordering::Relaxed)),
-            position_sec: f64::from_bits(self.position_bits.load(Ordering::Relaxed)),
-            loop_offset_sec: f64::from_bits(self.loop_offset_bits.load(Ordering::Relaxed)),
-            loop_duration_sec: f64::from_bits(self.loop_duration_bits.load(Ordering::Relaxed)),
-            audio_available: self.audio_available.load(Ordering::Relaxed),
+    fn is_audio_available(&self) -> bool {
+        let raw_available = self.audio_available.load(Ordering::Acquire);
+        let halted = self.playback_halted.load(Ordering::Acquire);
+        let stream_code = self.stream_error_code.load(Ordering::Acquire);
+        raw_available && !halted && stream_code == STREAM_ERR_NONE
+    }
+
+    fn has_fatal_stream_error(&self) -> bool {
+        self.stream_error_code.load(Ordering::Acquire) != STREAM_ERR_NONE
+    }
+
+    // Real-time safe: performs only lock-free atomic stores with no allocation or blocking.
+    fn record_stream_error(&self, err: &cpal::Error) {
+        let code = cpal_error_to_code(err);
+        if code == STREAM_ERR_NONE {
+            return;
         }
+        self.stream_error_code.store(code, Ordering::Release);
+        self.playback_halted.store(true, Ordering::Release);
+        self.audio_available.store(false, Ordering::Release);
+    }
+
+    fn mark_available(&self) {
+        if let Ok(mut guard) = self.setup_error.lock() {
+            *guard = None;
+        }
+        self.stream_error_code
+            .store(STREAM_ERR_NONE, Ordering::Release);
+        self.playback_halted.store(false, Ordering::Release);
+        self.audio_available.store(true, Ordering::Release);
+    }
+
+    fn mark_unavailable(&self, message: impl Into<String>) {
+        if let Ok(mut guard) = self.setup_error.lock() {
+            *guard = Some(message.into());
+        }
+        self.playback_halted.store(true, Ordering::Release);
+        self.audio_available.store(false, Ordering::Release);
+    }
+
+    fn mark_unavailable_if_no_error(&self, message: impl Into<String>) {
+        if self.stream_error_code.load(Ordering::Acquire) == STREAM_ERR_NONE
+            && let Ok(mut guard) = self.setup_error.lock()
+            && guard.is_none()
+        {
+            *guard = Some(message.into());
+        }
+        self.playback_halted.store(true, Ordering::Release);
+        self.audio_available.store(false, Ordering::Release);
+    }
+
+    fn mark_stopped(&self) {
+        self.playback_halted.store(true, Ordering::Release);
+        self.audio_available.store(false, Ordering::Release);
+    }
+
+    fn snapshot(&self) -> PlaybackState {
+        self.snapshot_with_seq().0
+    }
+
+    fn snapshot_with_seq(&self) -> (PlaybackState, u64) {
+        let mut spins = 0u32;
+        let (raw_playing, mode, position_sec, loop_offset_sec, loop_duration_sec, applied_seq) =
+            loop {
+                let seq1 = self.seq.load(Ordering::Acquire);
+                if seq1 & 1 != 0 {
+                    spins = spins.wrapping_add(1);
+                    if spins & 63 == 0 {
+                        thread::yield_now();
+                    } else {
+                        std::hint::spin_loop();
+                    }
+                    continue;
+                }
+
+                let playing = self.playing.load(Ordering::Relaxed);
+                let mode = PlaybackMode::from_u8(self.mode.load(Ordering::Relaxed));
+                let position_sec = f64::from_bits(self.position_bits.load(Ordering::Relaxed));
+                let loop_offset_sec = f64::from_bits(self.loop_offset_bits.load(Ordering::Relaxed));
+                let loop_duration_sec =
+                    f64::from_bits(self.loop_duration_bits.load(Ordering::Relaxed));
+                let applied_seq = self.applied_cmd_seq.load(Ordering::Relaxed);
+
+                fence(Ordering::Acquire);
+                let seq2 = self.seq.load(Ordering::Relaxed);
+                if seq1 == seq2 {
+                    break (
+                        playing,
+                        mode,
+                        position_sec,
+                        loop_offset_sec,
+                        loop_duration_sec,
+                        applied_seq,
+                    );
+                }
+
+                spins = spins.wrapping_add(1);
+                if spins & 63 == 0 {
+                    thread::yield_now();
+                } else {
+                    std::hint::spin_loop();
+                }
+            };
+
+        let raw_available = self.audio_available.load(Ordering::Acquire);
+        let halted = self.playback_halted.load(Ordering::Acquire);
+        let stream_code = self.stream_error_code.load(Ordering::Acquire);
+
+        let audio_available = raw_available && !halted && stream_code == STREAM_ERR_NONE;
+        let playing = raw_playing && !halted && stream_code == STREAM_ERR_NONE;
+        let audio_error = if stream_code != STREAM_ERR_NONE {
+            stream_error_message(stream_code).map(str::to_string)
+        } else if !audio_available {
+            self.setup_error.lock().ok().and_then(|guard| guard.clone())
+        } else {
+            None
+        };
+
+        (
+            PlaybackState {
+                playing,
+                mode,
+                position_sec,
+                loop_offset_sec,
+                loop_duration_sec,
+                audio_available,
+                audio_error,
+            },
+            applied_seq,
+        )
     }
 
     fn store_all(
@@ -105,7 +288,14 @@ impl PlaybackAtomics {
         position_sec: f64,
         loop_offset_sec: f64,
         loop_duration_sec: f64,
+        applied_cmd_seq: u64,
     ) {
+        let playing = playing && mode != PlaybackMode::Idle;
+        let seq = self.seq.load(Ordering::Relaxed);
+        debug_assert!(seq & 1 == 0);
+        self.seq.store(seq.wrapping_add(1), Ordering::Relaxed);
+        fence(Ordering::Release);
+
         self.playing.store(playing, Ordering::Relaxed);
         self.mode.store(mode.to_u8(), Ordering::Relaxed);
         self.position_bits
@@ -114,10 +304,14 @@ impl PlaybackAtomics {
             .store(loop_offset_sec.to_bits(), Ordering::Relaxed);
         self.loop_duration_bits
             .store(loop_duration_sec.to_bits(), Ordering::Relaxed);
+        self.applied_cmd_seq
+            .store(applied_cmd_seq, Ordering::Relaxed);
+
+        self.seq.store(seq.wrapping_add(2), Ordering::Release);
     }
 
-    fn store_idle(&self) {
-        self.store_all(false, PlaybackMode::Idle, 0.0, 0.0, 0.0);
+    fn store_idle(&self, applied_cmd_seq: u64) {
+        self.store_all(false, PlaybackMode::Idle, 0.0, 0.0, 0.0, applied_cmd_seq);
     }
 }
 
@@ -146,14 +340,63 @@ enum CallbackCommand {
     Reset,
 }
 
+struct SequencedCommand {
+    seq: u64,
+    command: CallbackCommand,
+}
+
 enum ControllerCommand {
-    Forward(CallbackCommand),
+    Forward(SequencedCommand),
     Shutdown,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PendingState {
+    seq: u64,
+    playing: bool,
+    mode: PlaybackMode,
+    position_sec: f64,
+    loop_offset_sec: f64,
+    loop_duration_sec: f64,
+}
+
+impl PendingState {
+    fn idle(seq: u64) -> Self {
+        Self {
+            seq,
+            playing: false,
+            mode: PlaybackMode::Idle,
+            position_sec: 0.0,
+            loop_offset_sec: 0.0,
+            loop_duration_sec: 0.0,
+        }
+    }
+}
+
+fn handle_ready_wait_result(
+    atomics: &PlaybackAtomics,
+    result: Result<(), mpsc::RecvTimeoutError>,
+) {
+    match result {
+        Ok(()) => {}
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            atomics.mark_unavailable(
+                "Timed out waiting for audio output device initialization",
+            );
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            atomics.mark_unavailable_if_no_error(
+                "Audio controller thread exited during initialization",
+            );
+        }
+    }
 }
 
 pub struct PlaybackController {
     tx: mpsc::Sender<ControllerCommand>,
     atomics: Arc<PlaybackAtomics>,
+    next_cmd_seq: AtomicU64,
+    pending: Mutex<Option<PendingState>>,
     thread_handle: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -164,28 +407,96 @@ impl PlaybackController {
         let (ready_tx, ready_rx) = mpsc::channel::<()>();
         let atomics_bg = Arc::clone(&atomics);
 
-        let handle = thread::Builder::new()
+        let handle = match thread::Builder::new()
             .name("seamforge-audio".to_string())
             .spawn(move || {
                 audio_controller_loop(rx, atomics_bg, ready_tx);
-            })
-            .ok();
-
-        let _ = ready_rx.recv_timeout(std::time::Duration::from_secs(4));
+            }) {
+            Ok(handle) => {
+                handle_ready_wait_result(
+                    &atomics,
+                    ready_rx.recv_timeout(std::time::Duration::from_secs(4)),
+                );
+                Some(handle)
+            }
+            Err(err) => {
+                atomics.mark_unavailable(format!("Failed to start audio thread: {err}"));
+                None
+            }
+        };
 
         Self {
             tx,
             atomics,
+            next_cmd_seq: AtomicU64::new(1),
+            pending: Mutex::new(None),
             thread_handle: Mutex::new(handle),
         }
     }
 
-    fn send(&self, cmd: CallbackCommand) {
-        let _ = self.tx.send(ControllerCommand::Forward(cmd));
+    #[cfg(test)]
+    fn from_parts(tx: mpsc::Sender<ControllerCommand>, atomics: Arc<PlaybackAtomics>) -> Self {
+        Self {
+            tx,
+            atomics,
+            next_cmd_seq: AtomicU64::new(1),
+            pending: Mutex::new(None),
+            thread_handle: Mutex::new(None),
+        }
+    }
+
+    fn set_pending(&self, state: PendingState) {
+        if let Ok(mut pending) = self.pending.lock() {
+            *pending = Some(state);
+        }
+    }
+
+    fn clear_pending(&self) {
+        if let Ok(mut pending) = self.pending.lock() {
+            *pending = None;
+        }
+    }
+
+    fn send(&self, command: CallbackCommand) -> Option<u64> {
+        let seq = self.next_cmd_seq.fetch_add(1, Ordering::Relaxed);
+        match self.tx.send(ControllerCommand::Forward(SequencedCommand {
+            seq,
+            command,
+        })) {
+            Ok(()) => Some(seq),
+            Err(_) => {
+                self.clear_pending();
+                self.atomics
+                    .mark_unavailable_if_no_error("Audio controller thread is not running");
+                None
+            }
+        }
     }
 
     pub fn get_state(&self) -> PlaybackState {
-        self.atomics.snapshot()
+        let (snap, applied_seq) = self.atomics.snapshot_with_seq();
+        if !snap.audio_available {
+            self.clear_pending();
+            return snap;
+        }
+        if let Ok(mut pending) = self.pending.lock()
+            && let Some(expected) = *pending
+        {
+            if applied_seq >= expected.seq {
+                *pending = None;
+            } else {
+                return PlaybackState {
+                    playing: expected.playing,
+                    mode: expected.mode,
+                    position_sec: expected.position_sec,
+                    loop_offset_sec: expected.loop_offset_sec,
+                    loop_duration_sec: expected.loop_duration_sec,
+                    audio_available: snap.audio_available,
+                    audio_error: snap.audio_error,
+                };
+            }
+        }
+        snap
     }
 
     pub fn play_loop(
@@ -193,13 +504,24 @@ impl PlaybackController {
         buffer: Arc<RenderedLoop>,
         start_from_sec: Option<f64>,
     ) -> PlaybackState {
-        if !self.atomics.audio_available.load(Ordering::Relaxed) {
+        if !self.atomics.is_audio_available() {
+            self.clear_pending();
             return self.atomics.snapshot();
+        }
+        let loop_frames = buffer.channels.first().map_or(0, Vec::len);
+        if loop_frames == 0 || buffer.sample_rate == 0 {
+            if let Some(seq) = self.send(CallbackCommand::PlayLoop {
+                buffer,
+                start_from_sec,
+            }) {
+                self.set_pending(PendingState::idle(seq));
+            }
+            return self.get_state();
         }
         let offset = match start_from_sec {
             Some(pos_sec) => source_sec_to_loop_offset(&buffer, pos_sec),
             None => {
-                let st = self.atomics.snapshot();
+                let st = self.get_state();
                 if st.mode == PlaybackMode::Loop && st.loop_offset_sec < buffer.duration {
                     st.loop_offset_sec.max(0.0)
                 } else {
@@ -208,52 +530,97 @@ impl PlaybackController {
             }
         };
         let pos_sec = loop_offset_to_source_sec(&buffer, offset);
-        self.atomics
-            .store_all(true, PlaybackMode::Loop, pos_sec, offset, buffer.duration);
-        self.send(CallbackCommand::PlayLoop {
+        let duration = buffer.duration;
+        if let Some(seq) = self.send(CallbackCommand::PlayLoop {
             buffer,
             start_from_sec,
-        });
-        self.atomics.snapshot()
+        }) {
+            self.set_pending(PendingState {
+                seq,
+                playing: true,
+                mode: PlaybackMode::Loop,
+                position_sec: pos_sec,
+                loop_offset_sec: offset,
+                loop_duration_sec: duration,
+            });
+        }
+        self.get_state()
     }
 
     pub fn update_loop_buffer(&self, buffer: Arc<RenderedLoop>) {
-        let st = self.atomics.snapshot();
-        if st.mode == PlaybackMode::Loop {
-            let offset = if buffer.duration > 0.0 {
-                st.loop_offset_sec.rem_euclid(buffer.duration)
+        let current = self.get_state();
+        let loop_frames = buffer.channels.first().map_or(0, Vec::len);
+        let next_pending = if current.mode == PlaybackMode::Loop {
+            if loop_frames == 0 || buffer.sample_rate == 0 {
+                PendingState::idle(0)
             } else {
-                0.0
-            };
-            let pos = loop_offset_to_source_sec(&buffer, offset);
-            self.atomics.store_all(
-                st.playing,
-                PlaybackMode::Loop,
-                pos,
-                offset,
-                buffer.duration,
-            );
+                let offset = if buffer.duration > 0.0 {
+                    current.loop_offset_sec.rem_euclid(buffer.duration)
+                } else {
+                    0.0
+                };
+                let pos = loop_offset_to_source_sec(&buffer, offset);
+                PendingState {
+                    seq: 0,
+                    playing: current.playing,
+                    mode: PlaybackMode::Loop,
+                    position_sec: pos,
+                    loop_offset_sec: offset,
+                    loop_duration_sec: buffer.duration,
+                }
+            }
         } else {
-            self.atomics
-                .loop_duration_bits
-                .store(buffer.duration.to_bits(), Ordering::Relaxed);
+            PendingState {
+                seq: 0,
+                playing: current.playing,
+                mode: current.mode,
+                position_sec: current.position_sec,
+                loop_offset_sec: current.loop_offset_sec,
+                loop_duration_sec: buffer.duration,
+            }
+        };
+        if let Some(seq) = self.send(CallbackCommand::UpdateLoopBuffer { buffer })
+            && current.audio_available
+        {
+            self.set_pending(PendingState {
+                seq,
+                ..next_pending
+            });
         }
-        self.send(CallbackCommand::UpdateLoopBuffer { buffer });
     }
 
     pub fn audition_seam(&self, buffer: Arc<RenderedLoop>, lead_seconds: f64) -> PlaybackState {
-        if !self.atomics.audio_available.load(Ordering::Relaxed) {
+        if !self.atomics.is_audio_available() {
+            self.clear_pending();
             return self.atomics.snapshot();
+        }
+        let loop_frames = buffer.channels.first().map_or(0, Vec::len);
+        if loop_frames == 0 || buffer.sample_rate == 0 {
+            if let Some(seq) = self.send(CallbackCommand::AuditionSeam {
+                buffer,
+                lead_seconds,
+            }) {
+                self.set_pending(PendingState::idle(seq));
+            }
+            return self.get_state();
         }
         let offset = compute_audition_offset(&buffer, lead_seconds);
         let pos = loop_offset_to_source_sec(&buffer, offset);
-        self.atomics
-            .store_all(true, PlaybackMode::Loop, pos, offset, buffer.duration);
-        self.send(CallbackCommand::AuditionSeam {
+        let duration = buffer.duration;
+        if let Some(seq) = self.send(CallbackCommand::AuditionSeam {
             buffer,
             lead_seconds,
-        });
-        self.atomics.snapshot()
+        }) {
+            self.set_pending(PendingState {
+                seq,
+                playing: true,
+                mode: PlaybackMode::Loop,
+                position_sec: pos,
+                loop_offset_sec: offset,
+                loop_duration_sec: duration,
+            });
+        }
+        self.get_state()
     }
 
     pub fn play_trim_preview(
@@ -263,8 +630,20 @@ impl PlaybackController {
         end_sec: f64,
         from_sec: Option<f64>,
     ) -> PlaybackState {
-        if !self.atomics.audio_available.load(Ordering::Relaxed) {
+        if !self.atomics.is_audio_available() {
+            self.clear_pending();
             return self.atomics.snapshot();
+        }
+        if audio.frame_count() == 0 || audio.sample_rate == 0 {
+            if let Some(seq) = self.send(CallbackCommand::PlayTrim {
+                audio,
+                start_sec,
+                end_sec,
+                from_sec,
+            }) {
+                self.set_pending(PendingState::idle(seq));
+            }
+            return self.get_state();
         }
         let s = start_sec.clamp(0.0, audio.duration);
         let e = end_sec.clamp(s, audio.duration);
@@ -273,21 +652,39 @@ impl PlaybackController {
             Some(f) if f >= s && f < e => f,
             _ => s,
         };
-        self.atomics
-            .store_all(true, PlaybackMode::Trim, pos, (pos - s).max(0.0), dur);
-        self.send(CallbackCommand::PlayTrim {
+        if let Some(seq) = self.send(CallbackCommand::PlayTrim {
             audio,
             start_sec: s,
             end_sec: e,
             from_sec,
-        });
-        self.atomics.snapshot()
+        }) {
+            self.set_pending(PendingState {
+                seq,
+                playing: true,
+                mode: PlaybackMode::Trim,
+                position_sec: pos,
+                loop_offset_sec: (pos - s).max(0.0),
+                loop_duration_sec: dur,
+            });
+        }
+        self.get_state()
     }
 
     pub fn pause(&self) -> PlaybackState {
-        self.atomics.playing.store(false, Ordering::Relaxed);
-        self.send(CallbackCommand::Pause);
-        self.atomics.snapshot()
+        let current = self.get_state();
+        if let Some(seq) = self.send(CallbackCommand::Pause)
+            && current.audio_available
+        {
+            self.set_pending(PendingState {
+                seq,
+                playing: false,
+                mode: current.mode,
+                position_sec: current.position_sec,
+                loop_offset_sec: current.loop_offset_sec,
+                loop_duration_sec: current.loop_duration_sec,
+            });
+        }
+        self.get_state()
     }
 
     pub fn seek(&self, position_sec: f64) -> PlaybackState {
@@ -296,13 +693,21 @@ impl PlaybackController {
         } else {
             0.0
         };
-        self.atomics
-            .position_bits
-            .store(clamped.to_bits(), Ordering::Relaxed);
-        self.send(CallbackCommand::Seek {
+        let current = self.get_state();
+        if let Some(seq) = self.send(CallbackCommand::Seek {
             position_sec: clamped,
-        });
-        self.atomics.snapshot()
+        }) && current.audio_available
+        {
+            self.set_pending(PendingState {
+                seq,
+                playing: current.playing,
+                mode: current.mode,
+                position_sec: clamped,
+                loop_offset_sec: current.loop_offset_sec,
+                loop_duration_sec: current.loop_duration_sec,
+            });
+        }
+        self.get_state()
     }
 
     pub fn set_volume(&self, volume: f32) -> f32 {
@@ -310,12 +715,18 @@ impl PlaybackController {
     }
 
     pub fn reset(&self) {
-        self.atomics.store_idle();
-        self.send(CallbackCommand::Reset);
+        if let Some(seq) = self.send(CallbackCommand::Reset) {
+            if self.atomics.is_audio_available() {
+                self.set_pending(PendingState::idle(seq));
+            } else {
+                self.clear_pending();
+            }
+        }
     }
 
     pub fn shutdown(&self) {
-        self.atomics.playing.store(false, Ordering::Relaxed);
+        self.clear_pending();
+        self.atomics.mark_stopped();
         let _ = self.tx.send(ControllerCommand::Shutdown);
         if let Ok(mut guard) = self.thread_handle.lock()
             && let Some(handle) = guard.take()
@@ -382,18 +793,30 @@ fn compute_audition_offset(buffer: &RenderedLoop, lead_seconds: f64) -> f64 {
     (buffer.duration - lead).max(0.0)
 }
 
+fn forward_callback_command(
+    cb_tx: &mpsc::Sender<SequencedCommand>,
+    cb_cmd: SequencedCommand,
+    atomics: &PlaybackAtomics,
+) -> bool {
+    if cb_tx.send(cb_cmd).is_err() {
+        atomics.mark_unavailable_if_no_error("Audio output stream stopped accepting commands");
+        return false;
+    }
+    true
+}
+
 fn audio_controller_loop(
     rx: mpsc::Receiver<ControllerCommand>,
     atomics: Arc<PlaybackAtomics>,
     ready_tx: mpsc::Sender<()>,
 ) {
-    let stream_and_tx = match create_output_stream(Arc::clone(&atomics)) {
+    let mut stream_and_tx = match create_output_stream(Arc::clone(&atomics)) {
         Ok(pair) => {
-            atomics.audio_available.store(true, Ordering::Relaxed);
+            atomics.mark_available();
             Some(pair)
         }
-        Err(_) => {
-            atomics.audio_available.store(false, Ordering::Relaxed);
+        Err(err) => {
+            atomics.mark_unavailable(err.to_string());
             None
         }
     };
@@ -403,8 +826,14 @@ fn audio_controller_loop(
     while let Ok(cmd) = rx.recv() {
         match cmd {
             ControllerCommand::Forward(cb_cmd) => {
-                if let Some((_, ref cb_tx)) = stream_and_tx {
-                    let _ = cb_tx.send(cb_cmd);
+                let failed = match stream_and_tx {
+                    Some((_, ref cb_tx)) => !forward_callback_command(cb_tx, cb_cmd, &atomics),
+                    None => false,
+                };
+                if failed && let Some((stream, cb_tx)) = stream_and_tx.take() {
+                    drop(cb_tx);
+                    let _ = stream.pause();
+                    drop(stream);
                 }
             }
             ControllerCommand::Shutdown => break,
@@ -420,7 +849,7 @@ fn audio_controller_loop(
 
 fn create_output_stream(
     atomics: Arc<PlaybackAtomics>,
-) -> Result<(Stream, mpsc::Sender<CallbackCommand>), AppError> {
+) -> Result<(Stream, mpsc::Sender<SequencedCommand>), AppError> {
     let default_host = cpal::default_host();
     let default_id = default_host.id();
     let mut hosts = vec![default_host];
@@ -460,7 +889,7 @@ fn create_output_stream(
 fn open_device_stream(
     device: &cpal::Device,
     atomics: Arc<PlaybackAtomics>,
-) -> Result<(Stream, mpsc::Sender<CallbackCommand>), AppError> {
+) -> Result<(Stream, mpsc::Sender<SequencedCommand>), AppError> {
     let mut last_err: Option<AppError> = None;
 
     if let Ok(supported) = device.default_output_config() {
@@ -531,10 +960,10 @@ fn open_stream_with_config(
     device: &cpal::Device,
     supported: SupportedStreamConfig,
     atomics: Arc<PlaybackAtomics>,
-) -> Result<(Stream, mpsc::Sender<CallbackCommand>), AppError> {
+) -> Result<(Stream, mpsc::Sender<SequencedCommand>), AppError> {
     let sample_format = supported.sample_format();
     let config: StreamConfig = supported.into();
-    let (cb_tx, cb_rx) = mpsc::channel::<CallbackCommand>();
+    let (cb_tx, cb_rx) = mpsc::channel::<SequencedCommand>();
 
     let stream = match sample_format {
         SampleFormat::F32 => build_typed_stream::<f32>(device, config, cb_rx, atomics)?,
@@ -565,7 +994,7 @@ fn open_stream_with_config(
 fn build_typed_stream<T>(
     device: &cpal::Device,
     config: StreamConfig,
-    cb_rx: mpsc::Receiver<CallbackCommand>,
+    cb_rx: mpsc::Receiver<SequencedCommand>,
     atomics: Arc<PlaybackAtomics>,
 ) -> Result<Stream, AppError>
 where
@@ -573,18 +1002,21 @@ where
 {
     let device_sr = (config.sample_rate as f64).max(1.0);
     let out_channels = (config.channels as usize).max(1);
+    let err_atomics = Arc::clone(&atomics);
     let mut engine = AudioEngineState::new(device_sr, out_channels, atomics);
 
     device
         .build_output_stream(
             config,
             move |data: &mut [T], _info: &OutputCallbackInfo| {
-                while let Ok(cmd) = cb_rx.try_recv() {
-                    engine.handle_command(cmd);
+                while let Ok(sequenced) = cb_rx.try_recv() {
+                    engine.handle_sequenced_command(sequenced);
                 }
                 engine.render(data);
             },
-            |_err: cpal::Error| {},
+            move |err: cpal::Error| {
+                err_atomics.record_stream_error(&err);
+            },
             None,
         )
         .map_err(|err| AppError::AudioDevice(err.to_string()))
@@ -595,6 +1027,7 @@ struct AudioEngineState {
     out_channels: usize,
     fade_len: usize,
     atomics: Arc<PlaybackAtomics>,
+    last_cmd_seq: u64,
 
     mode: PlaybackMode,
     playing: bool,
@@ -626,6 +1059,7 @@ impl AudioEngineState {
             out_channels,
             fade_len,
             atomics,
+            last_cmd_seq: 0,
             mode: PlaybackMode::Idle,
             playing: false,
             pausing: false,
@@ -643,6 +1077,22 @@ impl AudioEngineState {
             prev_out: vec![0.0; out_channels],
             xfade_hold: vec![0.0; out_channels],
         }
+    }
+
+    fn reset_to_idle(&mut self) {
+        self.playing = false;
+        self.pausing = false;
+        self.mode = PlaybackMode::Idle;
+        self.src_pos = 0.0;
+        self.gain_ramp = 0.0;
+        self.xfade_remaining = 0;
+        self.prev_out.fill(0.0);
+        self.publish_atomics();
+    }
+
+    fn handle_sequenced_command(&mut self, sequenced: SequencedCommand) {
+        self.last_cmd_seq = sequenced.seq;
+        self.handle_command(sequenced.command);
     }
 
     fn trigger_continuity_fade(&mut self) {
@@ -670,11 +1120,8 @@ impl AudioEngineState {
                 start_from_sec,
             } => {
                 let loop_frames = buffer.channels.first().map_or(0, Vec::len);
-                if loop_frames == 0 {
-                    self.playing = false;
-                    self.pausing = false;
-                    self.mode = PlaybackMode::Idle;
-                    self.publish_atomics();
+                if loop_frames == 0 || buffer.sample_rate == 0 {
+                    self.reset_to_idle();
                     return;
                 }
 
@@ -699,13 +1146,22 @@ impl AudioEngineState {
             }
             CallbackCommand::UpdateLoopBuffer { buffer } => {
                 let loop_frames = buffer.channels.first().map_or(0, Vec::len);
+                if loop_frames == 0 || buffer.sample_rate == 0 {
+                    self.loop_buf = None;
+                    if self.mode == PlaybackMode::Loop {
+                        self.reset_to_idle();
+                    } else {
+                        self.publish_atomics();
+                    }
+                    return;
+                }
                 let old_sr = self
                     .loop_buf
                     .as_ref()
                     .map_or(buffer.sample_rate, |b| b.sample_rate);
                 let cur_offset_sec = self.src_pos / old_sr.max(1) as f64;
 
-                if loop_frames > 0 && self.mode == PlaybackMode::Loop {
+                if self.mode == PlaybackMode::Loop {
                     self.src_pos = (cur_offset_sec * buffer.sample_rate as f64)
                         .rem_euclid(loop_frames as f64);
                     if self.playing && !self.pausing {
@@ -720,7 +1176,8 @@ impl AudioEngineState {
                 lead_seconds,
             } => {
                 let loop_frames = buffer.channels.first().map_or(0, Vec::len);
-                if loop_frames == 0 {
+                if loop_frames == 0 || buffer.sample_rate == 0 {
+                    self.reset_to_idle();
                     return;
                 }
                 let offset = compute_audition_offset(&buffer, lead_seconds);
@@ -738,6 +1195,7 @@ impl AudioEngineState {
             } => {
                 let total = audio.frame_count();
                 if total == 0 || audio.sample_rate == 0 {
+                    self.reset_to_idle();
                     return;
                 }
                 let sr = audio.sample_rate as f64;
@@ -765,7 +1223,7 @@ impl AudioEngineState {
                 if self.playing && !self.pausing {
                     self.pausing = true;
                 }
-                self.atomics.playing.store(false, Ordering::Relaxed);
+                self.publish_atomics();
             }
             CallbackCommand::Seek { position_sec } => {
                 match self.mode {
@@ -798,16 +1256,13 @@ impl AudioEngineState {
                 self.publish_atomics();
             }
             CallbackCommand::Reset => {
-                self.playing = false;
-                self.pausing = false;
-                self.mode = PlaybackMode::Idle;
                 self.loop_buf = None;
                 self.trim_audio = None;
-                self.src_pos = 0.0;
-                self.gain_ramp = 0.0;
-                self.xfade_remaining = 0;
-                self.prev_out.fill(0.0);
-                self.publish_atomics();
+                self.trim_start_idx = 0;
+                self.trim_end_idx = 0;
+                self.trim_start_sec = 0.0;
+                self.trim_end_sec = 0.0;
+                self.reset_to_idle();
             }
         }
     }
@@ -816,6 +1271,14 @@ impl AudioEngineState {
     where
         T: SizedSample + FromSample<f32>,
     {
+        if self.atomics.has_fatal_stream_error() {
+            if self.playing || self.mode != PlaybackMode::Idle {
+                self.reset_to_idle();
+            }
+            fill_silence(output);
+            self.prev_out.fill(0.0);
+            return;
+        }
         if !self.playing {
             fill_silence(output);
             self.prev_out.fill(0.0);
@@ -957,9 +1420,10 @@ impl AudioEngineState {
                         pos,
                         offset,
                         buf.duration,
+                        self.last_cmd_seq,
                     );
                 } else {
-                    self.atomics.store_idle();
+                    self.atomics.store_idle(self.last_cmd_seq);
                 }
             }
             PlaybackMode::Trim => {
@@ -968,14 +1432,20 @@ impl AudioEngineState {
                     let pos = (self.src_pos / sr).clamp(self.trim_start_sec, self.trim_end_sec);
                     let offset = (pos - self.trim_start_sec).max(0.0);
                     let dur = (self.trim_end_sec - self.trim_start_sec).max(0.0);
-                    self.atomics
-                        .store_all(is_playing, PlaybackMode::Trim, pos, offset, dur);
+                    self.atomics.store_all(
+                        is_playing,
+                        PlaybackMode::Trim,
+                        pos,
+                        offset,
+                        dur,
+                        self.last_cmd_seq,
+                    );
                 } else {
-                    self.atomics.store_idle();
+                    self.atomics.store_idle(self.last_cmd_seq);
                 }
             }
             PlaybackMode::Idle => {
-                self.atomics.store_idle();
+                self.atomics.store_idle(self.last_cmd_seq);
             }
         }
     }
@@ -1140,5 +1610,355 @@ mod tests {
         assert!((last_l - 0.5).abs() < 1e-3, "expected ~0.5 L, got {last_l}");
         assert!((last_r + 0.5).abs() < 1e-3, "expected ~-0.5 R, got {last_r}");
         assert!(atomics.snapshot().playing);
+    }
+
+    fn make_test_loop(frames: usize) -> Arc<RenderedLoop> {
+        let sr = 48_000u32;
+        let duration = frames as f64 / sr as f64;
+        Arc::new(RenderedLoop {
+            channels: vec![vec![0.25; frames], vec![-0.25; frames]],
+            sample_rate: sr,
+            duration,
+            source_start_sec: 0.0,
+            source_end_sec: duration,
+            fade_samples: 0,
+        })
+    }
+
+    fn make_test_audio(frames: usize) -> Arc<AudioData> {
+        let sr = 48_000u32;
+        let duration = frames as f64 / sr as f64;
+        Arc::new(AudioData {
+            channels: vec![vec![0.25; frames]],
+            sample_rate: sr,
+            duration,
+            file_name: "test.wav".to_string(),
+            file_path: "test.wav".to_string(),
+            bit_depth: Some(16),
+            format_label: "WAV".to_string(),
+        })
+    }
+
+    #[test]
+    fn empty_buffer_play_loop_audition_seam_and_play_trim_reset_to_idle() {
+        let atomics = Arc::new(PlaybackAtomics::new());
+        let mut engine = AudioEngineState::new(48_000.0, 2, Arc::clone(&atomics));
+        let valid_loop = make_test_loop(4800);
+        let empty_loop = make_test_loop(0);
+        let empty_audio = make_test_audio(0);
+
+        engine.handle_command(CallbackCommand::PlayLoop {
+            buffer: Arc::clone(&valid_loop),
+            start_from_sec: Some(0.05),
+        });
+        assert!(atomics.snapshot().playing);
+        assert_eq!(atomics.snapshot().mode, PlaybackMode::Loop);
+
+        engine.handle_command(CallbackCommand::AuditionSeam {
+            buffer: Arc::clone(&empty_loop),
+            lead_seconds: 1.0,
+        });
+        let snap = atomics.snapshot();
+        assert_eq!(snap.mode, PlaybackMode::Idle);
+        assert!(!snap.playing);
+        assert_eq!(snap.position_sec, 0.0);
+        assert_eq!(snap.loop_offset_sec, 0.0);
+        assert_eq!(snap.loop_duration_sec, 0.0);
+        assert_eq!(engine.src_pos, 0.0);
+
+        engine.handle_command(CallbackCommand::PlayLoop {
+            buffer: Arc::clone(&valid_loop),
+            start_from_sec: Some(0.05),
+        });
+        assert!(atomics.snapshot().playing);
+
+        engine.handle_command(CallbackCommand::PlayTrim {
+            audio: empty_audio,
+            start_sec: 0.0,
+            end_sec: 0.0,
+            from_sec: None,
+        });
+        let snap = atomics.snapshot();
+        assert_eq!(snap.mode, PlaybackMode::Idle);
+        assert!(!snap.playing);
+        assert_eq!(snap.position_sec, 0.0);
+        assert_eq!(snap.loop_offset_sec, 0.0);
+        assert_eq!(snap.loop_duration_sec, 0.0);
+        assert_eq!(engine.src_pos, 0.0);
+
+        engine.handle_command(CallbackCommand::PlayLoop {
+            buffer: valid_loop,
+            start_from_sec: Some(0.05),
+        });
+        assert!(atomics.snapshot().playing);
+
+        engine.handle_command(CallbackCommand::PlayLoop {
+            buffer: empty_loop,
+            start_from_sec: None,
+        });
+        let snap = atomics.snapshot();
+        assert_eq!(snap.mode, PlaybackMode::Idle);
+        assert!(!snap.playing);
+        assert_eq!(snap.position_sec, 0.0);
+        assert_eq!(snap.loop_duration_sec, 0.0);
+        assert_eq!(engine.src_pos, 0.0);
+    }
+
+    #[test]
+    fn disconnected_controller_commands_clear_playing_and_mark_audio_unavailable() {
+        let valid_loop = make_test_loop(4800);
+        let valid_audio = make_test_audio(4800);
+
+        for case in 0..3 {
+            let atomics = Arc::new(PlaybackAtomics::new());
+            atomics.mark_available();
+            let (tx, rx) = mpsc::channel::<ControllerCommand>();
+            drop(rx);
+            let controller = PlaybackController::from_parts(tx, Arc::clone(&atomics));
+
+            let state = match case {
+                0 => controller.play_loop(Arc::clone(&valid_loop), Some(0.0)),
+                1 => controller.audition_seam(Arc::clone(&valid_loop), 0.5),
+                _ => controller.play_trim_preview(Arc::clone(&valid_audio), 0.0, 0.05, Some(0.0)),
+            };
+
+            assert!(!state.playing, "case {case} should not leave playing=true");
+            assert!(
+                !state.audio_available,
+                "case {case} should mark audio_available=false"
+            );
+            assert!(
+                state.audio_error.is_some(),
+                "case {case} should record audio_error"
+            );
+
+            let polled = controller.get_state();
+            assert!(!polled.playing);
+            assert!(!polled.audio_available);
+            assert!(polled.audio_error.is_some());
+
+            let raw = atomics.snapshot();
+            assert!(!raw.playing);
+            assert!(!raw.audio_available);
+            assert!(raw.audio_error.is_some());
+        }
+    }
+
+    #[test]
+    fn disconnected_stream_channel_marks_audio_unavailable_and_stops_playing() {
+        let atomics = Arc::new(PlaybackAtomics::new());
+        atomics.mark_available();
+        atomics.store_all(true, PlaybackMode::Loop, 1.5, 0.5, 4.0, 1);
+
+        let (cb_tx, cb_rx) = mpsc::channel::<SequencedCommand>();
+        drop(cb_rx);
+
+        let forwarded = forward_callback_command(
+            &cb_tx,
+            SequencedCommand {
+                seq: 2,
+                command: CallbackCommand::Pause,
+            },
+            &atomics,
+        );
+        assert!(!forwarded);
+
+        let snap = atomics.snapshot();
+        assert!(!snap.playing);
+        assert!(!snap.audio_available);
+        assert!(snap.audio_error.is_some());
+    }
+
+    #[test]
+    fn playback_atomics_seqlock_prevents_torn_reads_under_contention() {
+        let atomics = Arc::new(PlaybackAtomics::new());
+        atomics.mark_available();
+        let done = Arc::new(AtomicBool::new(false));
+
+        let writer_atomics = Arc::clone(&atomics);
+        let writer_done = Arc::clone(&done);
+        let writer = thread::spawn(move || {
+            for i in 0u64..120_000 {
+                match i % 3 {
+                    0 => writer_atomics.store_idle(i),
+                    1 => {
+                        let k = (i % 1000) as f64;
+                        writer_atomics.store_all(
+                            true,
+                            PlaybackMode::Loop,
+                            k + 1.0,
+                            k * 0.5,
+                            k + 10.0,
+                            i,
+                        );
+                    }
+                    _ => {
+                        let k = (i % 1000) as f64;
+                        writer_atomics.store_all(
+                            true,
+                            PlaybackMode::Trim,
+                            k + 2.0,
+                            k * 0.25,
+                            k + 20.0,
+                            i,
+                        );
+                    }
+                }
+            }
+            writer_done.store(true, Ordering::Release);
+        });
+
+        let mut observed = 0usize;
+        while !done.load(Ordering::Acquire) || observed < 1000 {
+            let snap = atomics.snapshot();
+            observed += 1;
+            if snap.playing {
+                assert_ne!(snap.mode, PlaybackMode::Idle);
+            }
+            match snap.mode {
+                PlaybackMode::Idle => {
+                    assert!(!snap.playing);
+                    assert_eq!(snap.position_sec, 0.0);
+                    assert_eq!(snap.loop_offset_sec, 0.0);
+                    assert_eq!(snap.loop_duration_sec, 0.0);
+                }
+                PlaybackMode::Loop => {
+                    assert!(snap.playing);
+                    let k = snap.position_sec - 1.0;
+                    assert!(
+                        (snap.loop_duration_sec - (k + 10.0)).abs() < 1e-9,
+                        "torn loop duration: {snap:?}"
+                    );
+                    assert!(
+                        (snap.loop_offset_sec - (k * 0.5)).abs() < 1e-9,
+                        "torn loop offset: {snap:?}"
+                    );
+                }
+                PlaybackMode::Trim => {
+                    assert!(snap.playing);
+                    let k = snap.position_sec - 2.0;
+                    assert!(
+                        (snap.loop_duration_sec - (k + 20.0)).abs() < 1e-9,
+                        "torn trim duration: {snap:?}"
+                    );
+                    assert!(
+                        (snap.loop_offset_sec - (k * 0.25)).abs() < 1e-9,
+                        "torn trim offset: {snap:?}"
+                    );
+                }
+            }
+        }
+
+        writer.join().expect("writer thread panicked");
+        assert!(observed >= 1000);
+    }
+
+    #[test]
+    fn cpal_error_code_mapping_and_stream_error_surfacing() {
+        let fatal_kinds = [
+            ErrorKind::DeviceNotAvailable,
+            ErrorKind::StreamInvalidated,
+            ErrorKind::HostUnavailable,
+            ErrorKind::DeviceBusy,
+            ErrorKind::PermissionDenied,
+            ErrorKind::ResourceExhausted,
+            ErrorKind::UnsupportedConfig,
+            ErrorKind::UnsupportedOperation,
+            ErrorKind::InvalidInput,
+            ErrorKind::BackendError,
+            ErrorKind::Other,
+        ];
+        for kind in fatal_kinds {
+            let code = cpal_error_to_code(&cpal::Error::new(kind));
+            assert_ne!(code, STREAM_ERR_NONE, "expected fatal code for {kind:?}");
+            let msg = stream_error_message(code);
+            assert!(
+                msg.is_some_and(|text| !text.is_empty()),
+                "expected message for {kind:?}"
+            );
+        }
+
+        for non_fatal in [
+            ErrorKind::DeviceChanged,
+            ErrorKind::RealtimeDenied,
+            ErrorKind::Xrun,
+        ] {
+            let code = cpal_error_to_code(&cpal::Error::new(non_fatal));
+            assert_eq!(code, STREAM_ERR_NONE, "expected non-fatal code for {non_fatal:?}");
+        }
+
+        let atomics = Arc::new(PlaybackAtomics::new());
+        atomics.mark_available();
+        atomics.store_all(true, PlaybackMode::Loop, 1.0, 0.5, 4.0, 1);
+
+        atomics.record_stream_error(&cpal::Error::new(ErrorKind::RealtimeDenied));
+        let still_ok = atomics.snapshot();
+        assert!(still_ok.playing);
+        assert!(still_ok.audio_available);
+        assert!(still_ok.audio_error.is_none());
+
+        atomics.record_stream_error(&cpal::Error::new(ErrorKind::DeviceNotAvailable));
+        let failed = atomics.snapshot();
+        assert!(!failed.playing);
+        assert!(!failed.audio_available);
+        assert_eq!(
+            failed.audio_error.as_deref(),
+            Some("Audio output device is no longer available")
+        );
+    }
+
+    #[test]
+    fn device_open_and_init_errors_surface_and_serialize_in_camel_case() {
+        let atomics = PlaybackAtomics::new();
+        atomics.mark_unavailable(AppError::AudioDevice("No audio output device found".to_string()).to_string());
+        let snap = atomics.snapshot();
+        assert!(!snap.audio_available);
+        assert!(!snap.playing);
+        assert_eq!(
+            snap.audio_error.as_deref(),
+            Some("Audio device error: No audio output device found")
+        );
+
+        let json = serde_json::to_value(&snap).expect("PlaybackState should serialize");
+        assert_eq!(json["playing"], false);
+        assert_eq!(json["mode"], "idle");
+        assert_eq!(json["positionSec"], 0.0);
+        assert_eq!(json["loopOffsetSec"], 0.0);
+        assert_eq!(json["loopDurationSec"], 0.0);
+        assert_eq!(json["audioAvailable"], false);
+        assert_eq!(
+            json["audioError"],
+            "Audio device error: No audio output device found"
+        );
+
+        let timeout_atomics = PlaybackAtomics::new();
+        handle_ready_wait_result(&timeout_atomics, Err(mpsc::RecvTimeoutError::Timeout));
+        let timeout_snap = timeout_atomics.snapshot();
+        assert!(!timeout_snap.audio_available);
+        assert!(
+            timeout_snap
+                .audio_error
+                .as_deref()
+                .is_some_and(|m| m.contains("Timed out"))
+        );
+
+        let disconnected_atomics = PlaybackAtomics::new();
+        handle_ready_wait_result(
+            &disconnected_atomics,
+            Err(mpsc::RecvTimeoutError::Disconnected),
+        );
+        let disconnected_snap = disconnected_atomics.snapshot();
+        assert!(!disconnected_snap.audio_available);
+        assert!(
+            disconnected_snap
+                .audio_error
+                .as_deref()
+                .is_some_and(|m| m.contains("exited"))
+        );
+
+        timeout_atomics.mark_available();
+        let recovered = timeout_atomics.snapshot();
+        assert!(recovered.audio_available);
+        assert!(recovered.audio_error.is_none());
     }
 }
