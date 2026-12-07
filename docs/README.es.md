@@ -7,7 +7,7 @@
 **Estudio de escritorio de precisión para bucles musicales sin cortes** · *por **Aviello Studio***
 
 [![CI](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml/badge.svg)](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v2.2.2-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
+[![Release](https://img.shields.io/badge/Release-v0.8.3-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-5da3e0.svg)](../LICENSE)
 ![Platform: Windows · macOS · Linux](https://img.shields.io/badge/Platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-272b33.svg)
 ![Stack: Tauri v2 + Rust](https://img.shields.io/badge/Stack-Tauri%20v2%20%2B%20Rust-191c21.svg)
@@ -27,13 +27,13 @@ DSP multihilo en Rust · Etiquetas WAV de bucle e Intro+Bucle · Windows, macOS 
 
 ## Descripción general
 
-**SeamForge v2.1** localiza automáticamente puntos de bucle musicalmente coherentes en pistas rítmicas, vocales, orquestales y ambientales, alinea la fase estéreo en el empalme, muestra el cruce en un osciloscopio en tiempo real y exporta archivos WAV limpios a la frecuencia de muestreo original — 100 % sin conexión, sin DLL externas y con 6 idiomas integrados.
+**SeamForge v0.8** localiza automáticamente puntos de bucle musicalmente coherentes en pistas rítmicas, vocales, orquestales y ambientales, alinea la fase estéreo en el empalme, muestra el cruce en un osciloscopio en tiempo real y exporta archivos WAV limpios a la frecuencia de muestreo original — 100 % sin conexión, sin DLL externas y con 6 idiomas integrados.
 
-Reescrito de Electron a **Tauri v2 + Rust**, la versión v2 reduce la huella portátil en Windows de **~350 MB a 8.33 MB** (**~42× más ligero**, `3.48 MB` en ZIP) mientras cuadruplica la resolución temporal del análisis STFT de **46.4 ms a 11.6 ms** (**4× más preciso**).
+Reescrito de Electron a **Tauri v2 + Rust**, la arquitectura actual reduce la huella portátil en Windows de **~350 MB a 8.33 MB** (**~42× más ligero**, `3.48 MB` en ZIP) mientras cuadruplica la resolución temporal del análisis STFT de **46.4 ms a 11.6 ms** (**4× más preciso**).
 
 <div align="center">
 
-![Comparativa de arquitectura y tamaño de SeamForge v2](comparison-chart.svg)
+![Comparativa de arquitectura y tamaño de SeamForge v0.8](comparison-chart.svg)
 
 </div>
 
@@ -41,7 +41,7 @@ Reescrito de Electron a **Tauri v2 + Rust**, la versión v2 reduce la huella por
 
 ## Comparativa
 
-| Característica | **SeamForge v2** | SeamForge v1 (anterior) | PyMusicLooper | Audacity |
+| Característica | **SeamForge v0.8** | SeamForge (Electron anterior) | PyMusicLooper | Audacity |
 | :--- | :--- | :--- | :--- | :--- |
 | **Stack y tamaño** | Tauri v2 + Rust (`8.33 MB` EXE único, `3.48 MB` ZIP) | Electron + JS (`~350 MB` portátil + caché IA opcional de `5.7 GB`) | CLI en Python / TUI opcional (requiere Python + NumPy/SciPy/librosa) | C++ / wxWidgets (instalación de `~120+ MB`) |
 | **Motor DSP** | Rust multihilo (`rustfft` + `rayon`), paso de `11.6 ms` (`hop=512`), modos Auto / Ritmo / Vocal / Ambiente | JS monohilo (`Meyda`), paso de `46.4 ms` (`hop=2048`) | Análisis musical de bucles y ataques en Python (`librosa` / SciPy) | Editor de audio general (búsqueda manual de bucles) |

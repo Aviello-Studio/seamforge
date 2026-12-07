@@ -7,7 +7,7 @@
 **Precision desktop studio for seamless musical audio loops** · *by **Aviello Studio***
 
 [![CI](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml/badge.svg)](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v2.2.2-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
+[![Release](https://img.shields.io/badge/Release-v0.8.3-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-5da3e0.svg)](LICENSE)
 ![Platform: Windows · macOS · Linux](https://img.shields.io/badge/Platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-272b33.svg)
 ![Stack: Tauri v2 + Rust](https://img.shields.io/badge/Stack-Tauri%20v2%20%2B%20Rust-191c21.svg)
@@ -27,7 +27,7 @@ Offline multi-threaded Rust DSP · Game-ready WAV loop tags & Intro+Loop export 
 
 ## Overview
 
-**SeamForge v2.2** automatically discovers musically coherent loop boundaries in audio and video files across rhythmic, vocal, orchestral, and ambient material, aligns stereo phase at the splice point, renders a real-time seam oscilloscope, and exports clean WAV files with game-engine loop markers (`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`) or split `Intro + Loop` tracks at the exact original sample rate — 100% offline across **Windows, macOS, and Linux**, with 6 built-in UI languages.
+**SeamForge v0.8** automatically discovers musically coherent loop boundaries in audio and video files across rhythmic, vocal, orchestral, and ambient material, aligns stereo phase at the splice point, renders a real-time seam oscilloscope, and exports clean WAV files with game-engine loop markers (`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`) or split `Intro + Loop` tracks at the exact original sample rate — 100% offline across **Windows, macOS, and Linux**, with 6 built-in UI languages.
 
 Built on **Tauri v2 + Rust** (relying on the OS WebView2/WebKit runtime instead of bundling Chromium or a Python/ML runtime), the portable Windows build is **8.35 MiB** (`3.50 MiB` zipped) and runs a multi-threaded Rust STFT pipeline at `hop = 512` (`11.6 ms` at 44.1 kHz).
 
@@ -35,7 +35,7 @@ Built on **Tauri v2 + Rust** (relying on the OS WebView2/WebKit runtime instead 
 
 ## Comparison
 
-| Capability | **SeamForge v2.2** | SeamForge v1 (Legacy) | PyMusicLooper | Audacity |
+| Capability | **SeamForge v0.8** | SeamForge (Legacy Electron) | PyMusicLooper | Audacity |
 | :--- | :--- | :--- | :--- | :--- |
 | **Stack & Footprint** | Tauri v2 + Rust (`8.35 MiB` Windows EXE, `3.50 MiB` ZIP; uses OS WebView2; macOS & Linux builds) | Electron + JS (bundled Chromium + optional AI stem cache) | Python CLI / optional TUI (requires Python + NumPy/SciPy/librosa) | C++ / wxWidgets (`~120+ MiB` desktop install) |
 | **DSP Analysis Engine** | Multi-threaded Rust (`rustfft` + `rayon`), `11.6 ms` hop (`hop=512`), multi-genre Auto / Rhythm / Vocal / Ambient engine | Single-threaded JS (`Meyda`), `46.4 ms` hop (`hop=2048`) | Python music loop & onset analysis (`librosa` / SciPy) | General-purpose audio editing (manual loop hunting) |

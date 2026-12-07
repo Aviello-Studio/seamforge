@@ -7,7 +7,7 @@
 **Präzisions-Desktop-Studio für nahtlose musikalische Audio-Loops** · *von **Aviello Studio***
 
 [![CI](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml/badge.svg)](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v2.2.2-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
+[![Release](https://img.shields.io/badge/Release-v0.8.3-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-5da3e0.svg)](../LICENSE)
 ![Platform: Windows · macOS · Linux](https://img.shields.io/badge/Platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-272b33.svg)
 ![Stack: Tauri v2 + Rust](https://img.shields.io/badge/Stack-Tauri%20v2%20%2B%20Rust-191c21.svg)
@@ -27,13 +27,13 @@ Offline-Rust-DSP · Game-Engine WAV-Loop-Tags & Intro+Loop-Export · Windows, ma
 
 ## Überblick
 
-**SeamForge v2.1** findet automatisch musikalisch stimmige Loop-Grenzen in rhythmischen, vokalen, orchestralen und Ambient-Aufnahmen, richtet die Stereophase am Übergang präzise aus, visualisiert die Schnittstelle live im Oszilloskop und exportiert saubere WAV-Dateien in exakter Original-Abtastrate — 100 % offline, ohne externe DLLs und mit 6 integrierten UI-Sprachen.
+**SeamForge v0.8** findet automatisch musikalisch stimmige Loop-Grenzen in rhythmischen, vokalen, orchestralen und Ambient-Aufnahmen, richtet die Stereophase am Übergang präzise aus, visualisiert die Schnittstelle live im Oszilloskop und exportiert saubere WAV-Dateien in exakter Original-Abtastrate — 100 % offline, ohne externe DLLs und mit 6 integrierten UI-Sprachen.
 
 Durch die Neuentwicklung von Electron auf **Tauri v2 + Rust** sinkt der portable Windows-Footprint von **~350 MB auf 8.33 MB** (**~42× kleiner**, `3.48 MB` als ZIP), während die zeitliche STFT-Auflösung von **46.4 ms auf 11.6 ms** vervierfacht wird (**4× feiner**).
 
 <div align="center">
 
-![SeamForge v2 Architektur- und Größenvergleich](comparison-chart.svg)
+![SeamForge v0.8 Architektur- und Größenvergleich](comparison-chart.svg)
 
 </div>
 
@@ -41,7 +41,7 @@ Durch die Neuentwicklung von Electron auf **Tauri v2 + Rust** sinkt der portable
 
 ## Vergleich
 
-| Funktion | **SeamForge v2** | SeamForge v1 (Altversion) | PyMusicLooper | Audacity |
+| Funktion | **SeamForge v0.8** | SeamForge (Altversion Electron) | PyMusicLooper | Audacity |
 | :--- | :--- | :--- | :--- | :--- |
 | **Stack & Größe** | Tauri v2 + Rust (`8.33 MB` Einzel-EXE, `3.48 MB` ZIP) | Electron + JS (`~350 MB` Ordner + opt. `5.7 GB` KI-Cache) | Python-CLI / opt. TUI (erfordert Python + NumPy/SciPy/librosa) | C++ / wxWidgets (`~120+ MB` Desktop-Installation) |
 | **DSP-Analyse-Engine** | Multithreaded Rust (`rustfft` + `rayon`), `11.6 ms` Hop (`hop=512`), Auto / Rhythmus / Vokal / Ambient-Engine | Singlethreaded JS (`Meyda`), `46.4 ms` Hop (`hop=2048`) | Python-Musikanalyse für Loops & Onsets (`librosa` / SciPy) | Allgemeiner Audioeditor (manuelle Loop-Suche) |

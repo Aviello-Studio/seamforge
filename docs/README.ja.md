@@ -7,7 +7,7 @@
 **シームレスな音楽オーディオループを作るための高精度デスクトップスタジオ** · *by **Aviello Studio***
 
 [![CI](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml/badge.svg)](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v2.2.2-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
+[![Release](https://img.shields.io/badge/Release-v0.8.3-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-5da3e0.svg)](../LICENSE)
 ![Platform: Windows · macOS · Linux](https://img.shields.io/badge/Platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-272b33.svg)
 ![Stack: Tauri v2 + Rust](https://img.shields.io/badge/Stack-Tauri%20v2%20%2B%20Rust-191c21.svg)
@@ -27,13 +27,13 @@
 
 ## 概要
 
-**SeamForge v2.1** は、リズム・ボーカル・オーケストラ・アンビエント音源から音楽的に自然なループ境界を自動検出し、つなぎ目のステレオ位相を精密に整合、リアルタイムのシーム・オシロスコープで視覚化しながら、元のサンプルレートのままクリーンな WAV を書き出せるデスクトップスタジオです。完全オフライン動作、追加 DLL 不要、6 言語 UI を標準搭載しています。
+**SeamForge v0.8** は、リズム・ボーカル・オーケストラ・アンビエント音源から音楽的に自然なループ境界を自動検出し、つなぎ目のステレオ位相を精密に整合、リアルタイムのシーム・オシロスコープで視覚化しながら、元のサンプルレートのままクリーンな WAV を書き出せるデスクトップスタジオです。完全オフライン動作、追加 DLL 不要、6 言語 UI を標準搭載しています。
 
 Electron から **Tauri v2 + Rust** へ全面刷新したことで、Windows ポータブル版の容量は **約 350 MB から 8.33 MB**（**約 42 分の 1**、ZIP 版は `3.48 MB`）へ大幅に軽量化され、STFT の時間分解能も **46.4 ms から 11.6 ms**（**4 倍の高精細化**）を実現しました。
 
 <div align="center">
 
-![SeamForge v2 アーキテクチャおよび容量比較](comparison-chart.svg)
+![SeamForge v0.8 アーキテクチャおよび容量比較](comparison-chart.svg)
 
 </div>
 
@@ -41,7 +41,7 @@ Electron から **Tauri v2 + Rust** へ全面刷新したことで、Windows ポ
 
 ## 機能比較
 
-| 項目 | **SeamForge v2** | SeamForge v1（旧版） | PyMusicLooper | Audacity |
+| 項目 | **SeamForge v0.8** | SeamForge（旧 Electron 版） | PyMusicLooper | Audacity |
 | :--- | :--- | :--- | :--- | :--- |
 | **構成・サイズ** | Tauri v2 + Rust（`8.33 MB` 単体 EXE、`3.48 MB` ZIP） | Electron + JS（`約 350 MB` + 任意 `5.7 GB` AI キャッシュ） | Python CLI / 任意 TUI（Python + NumPy/SciPy/librosa が必要） | C++ / wxWidgets（`約 120 MB 以上` のインストール） |
 | **DSP 解析エンジン** | マルチスレッド Rust（`rustfft` + `rayon`）、`11.6 ms` ステップ（`hop=512`）、自動 / リズム / ボーカル / アンビエント対応 | シングルスレッド JS（`Meyda`）、`46.4 ms` ステップ（`hop=2048`） | Python による音楽ループ・オンセット解析（`librosa` / SciPy） | 汎用オーディオ編集（ループ点は手動探索） |

@@ -7,7 +7,7 @@
 **专为无缝音乐循环打造的高精度桌面音频工作室** · *由 **Aviello Studio** 打造*
 
 [![CI](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml/badge.svg)](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v2.2.2-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
+[![Release](https://img.shields.io/badge/Release-v0.8.3-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-5da3e0.svg)](../LICENSE)
 ![Platform: Windows · macOS · Linux](https://img.shields.io/badge/Platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-272b33.svg)
 ![Stack: Tauri v2 + Rust](https://img.shields.io/badge/Stack-Tauri%20v2%20%2B%20Rust-191c21.svg)
@@ -27,13 +27,13 @@
 
 ## 项目简介
 
-**SeamForge v2.1** 能够自动在节奏、人声、管弦乐与氛围音轨中定位音乐结构契合的循环切点，在接缝处自动对齐立体声相位，提供实时接缝示波器叠加视图，并以原始采样率无损导出干净的 WAV 文件——完全离线运行，零外部 DLL 依赖，内置 6 种界面语言。
+**SeamForge v0.8** 能够自动在节奏、人声、管弦乐与氛围音轨中定位音乐结构契合的循环切点，在接缝处自动对齐立体声相位，提供实时接缝示波器叠加视图，并以原始采样率无损导出干净的 WAV 文件——完全离线运行，零外部 DLL 依赖，内置 6 种界面语言。
 
-从 Electron 全面重构为 **Tauri v2 + Rust** 后，v2 将 Windows 便携版体积从 **~350 MB 缩减至 8.33 MB**（**缩小约 42 倍**，ZIP 压缩包仅 `3.48 MB`），同时将 STFT 时间分辨率从 **46.4 ms 提升至 11.6 ms**（**精细度提升 4 倍**）。
+从 Electron 全面重构为 **Tauri v2 + Rust** 后，新架构将 Windows 便携版体积从 **~350 MB 缩减至 8.33 MB**（**缩小约 42 倍**，ZIP 压缩包仅 `3.48 MB`），同时将 STFT 时间分辨率从 **46.4 ms 提升至 11.6 ms**（**精细度提升 4 倍**）。
 
 <div align="center">
 
-![SeamForge v2 架构与体积对比](comparison-chart.svg)
+![SeamForge v0.8 架构与体积对比](comparison-chart.svg)
 
 </div>
 
@@ -41,7 +41,7 @@
 
 ## 工具对比
 
-| 特性 | **SeamForge v2** | SeamForge v1（旧版） | PyMusicLooper | Audacity |
+| 特性 | **SeamForge v0.8** | SeamForge（旧版 Electron） | PyMusicLooper | Audacity |
 | :--- | :--- | :--- | :--- | :--- |
 | **技术栈与体积** | Tauri v2 + Rust（`8.33 MB` 单文件 EXE，`3.48 MB` ZIP） | Electron + JS（`~350 MB` 目录 + 可选 `5.7 GB` AI 缓存） | Python CLI / 可选 TUI（需 Python + NumPy/SciPy/librosa） | C++ / wxWidgets（`~120+ MB` 桌面安装包） |
 | **DSP 分析引擎** | 多线程 Rust（`rustfft` + `rayon`），`11.6 ms` 步长（`hop=512`），自动 / 节奏 / 人声 / 氛围多流派引擎 | 单线程 JS（`Meyda`），`46.4 ms` 步长（`hop=2048`） | Python 音乐循环与起音分析（`librosa` / SciPy） | 通用音频编辑（需手动寻找循环点） |

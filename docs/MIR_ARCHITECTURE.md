@@ -1,8 +1,8 @@
-# SeamForge v2 — Pure-Rust MIR & Audio Looping Architecture
+# SeamForge — Pure-Rust MIR & Audio Looping Architecture
 
 ## 1. Purpose & MIT Provenance Policy
 
-SeamForge v2 is an MIT-licensed desktop studio for precision musical audio looping built on Tauri v2, Rust (edition 2024, MSRV 1.90), and React 19.
+SeamForge is an MIT-licensed desktop studio for precision musical audio looping built on Tauri v2, Rust (edition 2024, MSRV 1.90), and React 19.
 
 To keep MIT licensing straightforward and run natively without shipping neural runtimes or copyleft libraries, the audio/MIR core is written from scratch in pure Rust under three engineering constraints:
 
@@ -27,7 +27,7 @@ To keep MIT licensing straightforward and run natively without shipping neural r
 
 ### 2.2 Genre-by-Genre Failure Root Causes
 
-| Genre / Scenario | Primary Failure Mechanism in Legacy / External Loopers | SeamForge v2 Mitigation |
+| Genre / Scenario | Primary Failure Mechanism in Legacy / External Loopers | SeamForge Mitigation |
 | :--- | :--- | :--- |
 | **Electronic (EDM, DnB, Phonk, Techno)** | A-weighting hides 30–80 Hz sub-bass; `120 BPM` prior or unconditional `<105 BPM` 2x promotion flips 75 BPM phonk to 150 BPM or 174 BPM DnB to 87 BPM; short `<18 ms` lag windows miss one full 40 Hz cycle (25 ms). | Unweighted `20–120 Hz` sub-bass features (`4096`-pt long window), octave-disambiguated `[40, 220]` BPM comb scoring kick/snare backbeat alternation, $\pm 30\text{ ms}$ low-band NCC WSOLA lag lock + dual-band crossover. |
 | **Pop / Vocal / Rap** | Chroma-only matching jumps across different lyrics on identical 4-chord progressions; naive M/S ratios fail on mono tracks (false positives on piano/guitar) and double-tracked wide vocals (false negatives); `<70 ms` crossfades clip breaths/reverb. | Multi-cue SVAD (`300–3400 Hz` sub-bass-immune ratio, vocal flatness, `80–500 Hz` autocorrelation HNR, `ΔMFCC` trajectory + context-gated consonant mask); symmetric pre+post context scoring; vocal/consonant boundary guardrail. |

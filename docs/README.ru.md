@@ -7,7 +7,7 @@
 **Настольная студия для создания бесшовных музыкальных аудиопетель** · *от **Aviello Studio***
 
 [![CI](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml/badge.svg)](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v2.2.2-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
+[![Release](https://img.shields.io/badge/Release-v0.8.3-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-5da3e0.svg)](../LICENSE)
 ![Platform: Windows · macOS · Linux](https://img.shields.io/badge/Platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-272b33.svg)
 ![Stack: Tauri v2 + Rust](https://img.shields.io/badge/Stack-Tauri%20v2%20%2B%20Rust-191c21.svg)
@@ -27,7 +27,7 @@
 
 ## О проекте
 
-**SeamForge v2.2** автоматически находит музыкально согласованные границы петли в ритмичных, вокальных, оркестровых и эмбиент-треках, выравнивает стереофазу в точке склейки, показывает стык на осциллографе в реальном времени и экспортирует чистый WAV с игровыми метками повтора (`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`) или раздельными файлами `Intro + Loop` в исходной частоте дискретизации — полностью офлайн на **Windows, macOS и Linux** с 6 встроенными языками интерфейса.
+**SeamForge v0.8** автоматически находит музыкально согласованные границы петли в ритмичных, вокальных, оркестровых и эмбиент-треках, выравнивает стереофазу в точке склейки, показывает стык на осциллографе в реальном времени и экспортирует чистый WAV с игровыми метками повтора (`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`) или раздельными файлами `Intro + Loop` в исходной частоте дискретизации — полностью офлайн на **Windows, macOS и Linux** с 6 встроенными языками интерфейса.
 
 Приложение собрано на **Tauri v2 + Rust** и использует системный WebView2/WebKit вместо встроенного Chromium и Python/ML-рантаймов: portable-сборка для Windows весит **8.35 MiB** (`3.50 MiB` в ZIP-архиве), а многопоточный Rust-конвейер работает с шагом STFT `hop = 512` (`11.6 мс` при 44.1 кГц).
 
@@ -35,7 +35,7 @@
 
 ## Сравнение
 
-| Возможность | **SeamForge v2.2** | SeamForge v1 (предыдущая) | PyMusicLooper | Audacity |
+| Возможность | **SeamForge v0.8** | SeamForge (Legacy Electron) | PyMusicLooper | Audacity |
 | :--- | :--- | :--- | :--- | :--- |
 | **Стек и размер** | Tauri v2 + Rust (`8.35 MiB` EXE, `3.50 MiB` ZIP; системный WebView2; сборки macOS и Linux) | Electron + JS (встроенный Chromium + опц. ИИ-кэш) | Python CLI / опц. TUI (нужен Python + NumPy/SciPy/librosa) | C++ / wxWidgets (`~120+ MiB` установка) |
 | **DSP-движок** | Многопоточный Rust (`rustfft` + `rayon`), шаг `11.6 мс` (`hop=512`), режимы Авто / Ритм / Вокал / Эмбиент | Однопоточный JS (`Meyda`), шаг `46.4 мс` (`hop=2048`) | Анализ музыкальных петель на Python (`librosa` / SciPy) | Универсальный аудиоредактор (ручной поиск стыка) |
