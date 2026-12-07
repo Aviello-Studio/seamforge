@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import type { AnalysisStageKey } from '../api/types'
 
 export type Locale = 'en' | 'ru' | 'zh' | 'ja' | 'es' | 'de'
 
@@ -218,12 +219,13 @@ export interface TranslationMap {
 
   stagePrepare: string
   stageStft: string
+  stageHpss: string
+  stageChromaVocal: string
   stageTempo: string
-  stageHarmony: string
-  stageSimilarity: string
   stageSearch: string
   stagePhase: string
   stageSelect: string
+  stageRendering: string
   stageDone: string
 }
 
@@ -429,12 +431,13 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
 
     stagePrepare: 'Preparing audio signal',
     stageStft: 'Spectral analysis (STFT)',
+    stageHpss: 'Separating harmonics and percussion',
+    stageChromaVocal: 'Analyzing harmony and vocals',
     stageTempo: 'Detecting tempo and beat grid',
-    stageHarmony: 'Analyzing harmony and meter',
-    stageSimilarity: 'Building musical similarity matrix',
     stageSearch: 'Searching musical loops',
     stagePhase: 'Phase-aligning stereo channels',
     stageSelect: 'Selecting best loops',
+    stageRendering: 'Rendering seamless loop',
     stageDone: 'Analysis complete',
   },
 
@@ -639,12 +642,13 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
 
     stagePrepare: 'Подготовка аудиосигнала',
     stageStft: 'Спектральный анализ (STFT)',
+    stageHpss: 'Разделение гармоник и перкуссии',
+    stageChromaVocal: 'Анализ гармонии и вокала',
     stageTempo: 'Определение темпа и ритмической сетки',
-    stageHarmony: 'Анализ гармонии и размера такта',
-    stageSimilarity: 'Построение матрицы музыкальной похожести',
     stageSearch: 'Поиск музыкальных петель',
     stagePhase: 'Фазовая подгонка стереоканалов',
     stageSelect: 'Отбор лучших петель',
+    stageRendering: 'Рендеринг бесшовной петли',
     stageDone: 'Анализ завершён',
   },
 
@@ -849,12 +853,13 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
 
     stagePrepare: '准备音频信号',
     stageStft: '频谱分析 (STFT)',
+    stageHpss: '分离和声与打击乐',
+    stageChromaVocal: '分析和声与人声',
     stageTempo: '检测速度与节拍网格',
-    stageHarmony: '分析和声与拍号',
-    stageSimilarity: '构建音乐相似度矩阵',
     stageSearch: '搜索音乐循环',
     stagePhase: '立体声相位对齐',
     stageSelect: '筛选最佳循环',
+    stageRendering: '渲染无缝循环',
     stageDone: '分析完成',
   },
 
@@ -1059,12 +1064,13 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
 
     stagePrepare: '音声信号を準備中',
     stageStft: 'スペクトル解析 (STFT)',
+    stageHpss: '和声と打楽器を分離中',
+    stageChromaVocal: '和声とボーカルを解析中',
     stageTempo: 'テンポと拍グリッドを検出中',
-    stageHarmony: '和声と拍子を解析中',
-    stageSimilarity: '音楽類似度行列を構築中',
     stageSearch: '音楽ループを探索中',
     stagePhase: 'ステレオ位相を精密調整中',
     stageSelect: '最適なループを選定中',
+    stageRendering: 'シームレスループを生成中',
     stageDone: '解析完了',
   },
 
@@ -1269,12 +1275,13 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
 
     stagePrepare: 'Preparando señal de audio',
     stageStft: 'Análisis espectral (STFT)',
+    stageHpss: 'Separando armónicos y percusión',
+    stageChromaVocal: 'Analizando armonía y voz',
     stageTempo: 'Detectando tempo y rejilla rítmica',
-    stageHarmony: 'Analizando armonía y compás',
-    stageSimilarity: 'Construyendo matriz de similitud musical',
     stageSearch: 'Buscando bucles musicales',
     stagePhase: 'Alineación de fase estéreo',
     stageSelect: 'Seleccionando los mejores bucles',
+    stageRendering: 'Renderizando bucle sin cortes',
     stageDone: 'Análisis completado',
   },
 
@@ -1479,28 +1486,30 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
 
     stagePrepare: 'Audiosignal wird vorbereitet',
     stageStft: 'Spektralanalyse (STFT)',
+    stageHpss: 'Harmonische und Perkussion werden getrennt',
+    stageChromaVocal: 'Harmonie und Gesang werden analysiert',
     stageTempo: 'Tempo und Beat-Raster werden erkannt',
-    stageHarmony: 'Harmonie und Taktart werden analysiert',
-    stageSimilarity: 'Musikalische Ähnlichkeitsmatrix wird erstellt',
     stageSearch: 'Suche nach musikalischen Loops',
     stagePhase: 'Phasenausrichtung der Stereokanäle',
     stageSelect: 'Beste Loops werden ausgewählt',
+    stageRendering: 'Nahtloser Loop wird gerendert',
     stageDone: 'Analyse abgeschlossen',
   },
 }
 
 const STORAGE_KEY = 'seamforge.locale'
 
-export const BACKEND_STAGE_KEY_MAP: Record<string, keyof TranslationMap> = {
-  'Подготовка аудиосигнала': 'stagePrepare',
-  'Спектральный анализ (STFT)': 'stageStft',
-  'Определение темпа и ритмической сетки': 'stageTempo',
-  'Анализ гармонии и размера такта': 'stageHarmony',
-  'Построение матрицы музыкальной похожести': 'stageSimilarity',
-  'Поиск музыкальных петель': 'stageSearch',
-  'Фазовая подгонка стереоканалов': 'stagePhase',
-  'Отбор лучших петель': 'stageSelect',
-  'Анализ завершён': 'stageDone',
+export const BACKEND_STAGE_KEY_MAP: Record<AnalysisStageKey, keyof TranslationMap> = {
+  preparing: 'stagePrepare',
+  features: 'stageStft',
+  hpss: 'stageHpss',
+  chromaVocal: 'stageChromaVocal',
+  tempo: 'stageTempo',
+  candidates: 'stageSearch',
+  seamAlign: 'stagePhase',
+  ranking: 'stageSelect',
+  rendering: 'stageRendering',
+  done: 'stageDone',
 }
 
 export function isSupportedLocale(value: string): value is Locale {
@@ -1535,8 +1544,10 @@ export function interpolate(template: string, vars: Record<string, string | numb
 
 export function translateAnalysisStage(stage: string, t: TranslationMap): string {
   if (!stage) return ''
-  const key = BACKEND_STAGE_KEY_MAP[stage]
-  return key ? t[key] : stage
+  if (Object.hasOwn(BACKEND_STAGE_KEY_MAP, stage)) {
+    return t[BACKEND_STAGE_KEY_MAP[stage as AnalysisStageKey]]
+  }
+  return stage
 }
 
 export function formatBarsLocalized(bars: number, locale: Locale): string {

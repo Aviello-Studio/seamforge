@@ -24,20 +24,6 @@ export function formatTimeDetailed(seconds: number): string {
   return formatClock(seconds, 1000, 3)
 }
 
-export function formatSampleRate(hz: number): string {
-  if (!Number.isFinite(hz) || hz <= 0) {
-    return '0 Гц'
-  }
-  if (hz < 1000) {
-    return `${Math.round(hz)} Гц`
-  }
-  const khz = hz / 1000
-  if (Number.isInteger(khz)) {
-    return `${khz} кГц`
-  }
-  return `${Number(khz.toFixed(2))} кГц`
-}
-
 export function defaultExportFileName(sourceName: string): string {
   const trimmed = sourceName.trim()
   if (!trimmed) {

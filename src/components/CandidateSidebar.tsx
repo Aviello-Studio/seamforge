@@ -197,9 +197,8 @@ export function CandidateSidebar({
             const conf = Math.round(clamp(candidate.confidence, 0, 100))
             const curveTitle =
               candidate.curve === 'constantGain' ? t.seamCurveLinear : t.seamCurveSmooth
-            const metrics = candidate.seamMetrics
-            const showVocalRiskCue = metrics !== undefined && toPercent(metrics.vocalCutRisk) >= 25
-            const vocalRiskTone = metrics ? classifyVocalCutRisk(metrics.vocalCutRisk) : ''
+            const showVocalRiskCue = toPercent(candidate.seamMetrics.vocalCutRisk) >= 25
+            const vocalRiskTone = classifyVocalCutRisk(candidate.seamMetrics.vocalCutRisk)
 
             return (
               <button

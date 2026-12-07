@@ -14,6 +14,7 @@ import {
   loadAudio,
   onAnalysisProgress,
   onFileDrop,
+  parseBackendError,
   pausePlayback,
   pickAudioFile,
   pickSaveWavPath,
@@ -71,6 +72,7 @@ function readSavedVolume(): number {
     const parsed = saved === null ? Number.NaN : Number(saved)
     return Number.isFinite(parsed) ? clamp(parsed, 0, 1) : 0.85
   } catch {
+    // localStorage may be unavailable in restricted webview contexts.
     return 0.85
   }
 }
@@ -101,6 +103,7 @@ function App() {
   const [isPlaying, setIsPlaying] = useState(false)
   const [playbackMode, setPlaybackMode] = useState<PlaybackMode>('idle')
   const [audioAvailable, setAudioAvailable] = useState(true)
+  const [audioError, setAudioError] = useState<string | null>(null)
   const [volume, setVolume] = useState<number>(readSavedVolume)
   const [muted, setMuted] = useState(false)
   const [exportMode, setExportMode] = useState<ExportMode>('loopOnly')
@@ -127,6 +130,7 @@ function App() {
     setIsPlaying(state.playing)
     setPlaybackMode(state.mode)
     setAudioAvailable(state.audioAvailable)
+    setAudioError(state.audioError ?? null)
     playheadRef.current = state.positionSec
     loopOffsetRef.current = state.loopOffsetSec
   }, [])
@@ -156,7 +160,7 @@ function App() {
         }
       } catch (error) {
         if (reqId === seamRequestIdRef.current) {
-          setStatusText(`${t.errorSeamRecalcPrefix}: ${String(error)}`)
+          setStatusText(`${t.errorSeamRecalcPrefix}: ${parseBackendError(error).message}`)
         }
       }
     },
@@ -202,10 +206,13 @@ function App() {
   }, [])
 
   useEffect(() => {
+    // Volume sync runs on mount and slider ticks; ignore backend errors when audio is unavailable.
     void setPlaybackVolume(muted ? 0 : volume).catch(() => undefined)
     try {
       window.localStorage.setItem('seamforge.volume', volume.toFixed(2))
-    } catch {}
+    } catch {
+      // Ignore storage quota or restricted-context failures.
+    }
   }, [muted, volume])
 
   const handleChangeVolume = (nextVolume: number) => {
@@ -252,12 +259,15 @@ function App() {
         playheadRef.current = state.positionSec
         loopOffsetRef.current = state.loopOffsetSec
         setAudioAvailable(state.audioAvailable)
+        setAudioError(state.audioError ?? null)
         if (!state.playing) {
           setIsPlaying(false)
           setPlaybackMode(state.mode)
           return
         }
-      } catch {}
+      } catch {
+        // Transient IPC poll failures self-heal on the next tick.
+      }
       if (!stopped) {
         timerId = window.setTimeout(() => void poll(), 24)
       }
@@ -276,6 +286,7 @@ function App() {
         setLoadError(t.errorUnsupportedFormat)
         return
       }
+      // Best-effort cleanup of prior analysis and playback before opening a new file.
       if (analyzing) {
         analysisRunIdRef.current += 1
         setAnalyzing(false)
@@ -293,12 +304,8 @@ function App() {
         setPendingAudio(summary)
         setStatusText(interpolate(t.statusOpenedHint, { fileName: summary.fileName }))
       } catch (error) {
-        const message =
-          typeof error === 'string'
-            ? error
-            : error instanceof Error
-              ? error.message
-              : t.errorDecodeFailed
+        const parsed = parseBackendError(error)
+        const message = parsed.message || t.errorDecodeFailed
         setLoadError(message)
         setStatusText(`${t.errorLoadPrefix}: ${message}`)
       } finally {
@@ -319,7 +326,7 @@ function App() {
       })
       if (path) await openPath(path)
     } catch (error) {
-      setLoadError(`${t.errorOpenDialogPrefix}: ${String(error)}`)
+      setLoadError(`${t.errorOpenDialogPrefix}: ${parseBackendError(error).message}`)
     }
   }, [isLoadingFile, openPath, t])
 
@@ -335,7 +342,12 @@ function App() {
     setProgressStage('')
     setIsPlaying(false)
     setPlaybackMode('idle')
-    await clearAudio().catch(() => undefined)
+    let clearError: string | null = null
+    try {
+      await clearAudio()
+    } catch (error) {
+      clearError = parseBackendError(error).message
+    }
     playheadRef.current = 0
     loopOffsetRef.current = 0
     setAudio(null)
@@ -348,7 +360,7 @@ function App() {
     setAnalysis(null)
     setSelectedCandidateId(null)
     setLoadError(null)
-    setStatusText(t.statusReady)
+    setStatusText(clearError || t.statusReady)
   }
 
   const handleConfirmAction = async () => {
@@ -400,6 +412,7 @@ function App() {
   }, [audio, isLoadingFile, openPath, pendingAudio, t])
 
   const handleCancelTrim = async () => {
+    // Best-effort teardown when dismissing the trim modal.
     await pausePlayback().catch(() => undefined)
     await cancelTrim().catch(() => undefined)
     setIsPlaying(false)
@@ -409,6 +422,7 @@ function App() {
   }
 
   const handleConfirmTrim = async (trimStart: number, trimEnd: number) => {
+    // Best-effort pause of trim preview before applying the trim.
     await pausePlayback().catch(() => undefined)
     setIsPlaying(false)
     setPlaybackMode('idle')
@@ -427,7 +441,7 @@ function App() {
       setStatusText('')
       await syncSeamNow(0, trimmed.duration, 40, 'constantGain')
     } catch (error) {
-      setStatusText(`${t.errorTrimPrefix}: ${String(error)}`)
+      setStatusText(`${t.errorTrimPrefix}: ${parseBackendError(error).message}`)
     }
   }
 
@@ -435,12 +449,18 @@ function App() {
     async (candidate: LoopCandidate) => {
       const auditionPoint = await applyCandidate(candidate)
       if (isPlaying) {
-        const state = await playLoop(auditionPoint).catch(() => null)
-        if (state) applyPlaybackState(state)
+        try {
+          const state = await playLoop(auditionPoint)
+          applyPlaybackState(state)
+          setStatusText('')
+        } catch (error) {
+          setStatusText(`${t.errorPlaybackPrefix}: ${parseBackendError(error).message}`)
+        }
+      } else {
+        setStatusText('')
       }
-      setStatusText('')
     },
-    [applyCandidate, applyPlaybackState, isPlaying],
+    [applyCandidate, applyPlaybackState, isPlaying, t],
   )
 
   const handleAnalyze = async (modeOverride?: AnalysisMode) => {
@@ -463,11 +483,11 @@ function App() {
       }
     } catch (error) {
       if (runId === analysisRunIdRef.current) {
-        const msg = String(error)
-        if (msg.includes('отменён') || msg.toLowerCase().includes('cancel')) {
+        const parsed = parseBackendError(error)
+        if (parsed.kind === 'cancelled') {
           setStatusText(t.statusAnalysisCancelled)
         } else {
-          setStatusText(`${t.errorAnalysisPrefix}: ${msg}`)
+          setStatusText(`${t.errorAnalysisPrefix}: ${parsed.message}`)
         }
       }
     } finally {
@@ -492,8 +512,12 @@ function App() {
     setAnalyzing(false)
     setProgress(0)
     setProgressStage('')
-    await cancelAnalysis().catch(() => undefined)
-    setStatusText(t.statusAnalysisCancelled)
+    try {
+      await cancelAnalysis()
+      setStatusText(t.statusAnalysisCancelled)
+    } catch (error) {
+      setStatusText(`${t.errorAnalysisPrefix}: ${parseBackendError(error).message}`)
+    }
   }
 
   const handleChangeBounds = (nextStart: number, nextEnd: number) => {
@@ -524,7 +548,7 @@ function App() {
       else handleChangeEnd(snapped)
       flashStatus(t.statusSnappedZeroCrossing, 2200)
     } catch (error) {
-      flashStatus(`${t.errorSnapPrefix}: ${String(error)}`, 4000)
+      flashStatus(`${t.errorSnapPrefix}: ${parseBackendError(error).message}`, 4000)
     }
   }
 
@@ -555,7 +579,7 @@ function App() {
         applyPlaybackState(await playLoop(from))
       }
     } catch (error) {
-      setStatusText(`${t.errorPlaybackPrefix}: ${String(error)}`)
+      setStatusText(`${t.errorPlaybackPrefix}: ${parseBackendError(error).message}`)
     }
   }, [applyPlaybackState, audio, end, isPlaying, playbackMode, start, t])
 
@@ -565,7 +589,7 @@ function App() {
       applyPlaybackState(await auditionSeam(2.5))
       setStatusText('')
     } catch (error) {
-      flashStatus(`${t.errorAuditionPrefix}: ${String(error)}`, 4500)
+      flashStatus(`${t.errorAuditionPrefix}: ${parseBackendError(error).message}`, 4500)
     }
   }, [applyPlaybackState, audio, flashStatus, t])
 
@@ -579,7 +603,9 @@ function App() {
         const state = await seekPlayback(clamped)
         playheadRef.current = state.positionSec
         loopOffsetRef.current = state.loopOffsetSec
-      } catch {}
+      } catch (error) {
+        setStatusText(`${t.errorPlaybackPrefix}: ${parseBackendError(error).message}`)
+      }
     }
   }
 
@@ -587,15 +613,16 @@ function App() {
     try {
       applyPlaybackState(await playTrimPreview(trimStart, trimEnd, fromSec ?? trimStart))
     } catch (error) {
-      setStatusText(`${t.errorAuditionPrefix}: ${String(error)}`)
+      setStatusText(`${t.errorAuditionPrefix}: ${parseBackendError(error).message}`)
     }
   }
 
   const handleTrimPausePreview = async () => {
     try {
       applyPlaybackState(await pausePlayback())
-    } catch {
+    } catch (error) {
       setIsPlaying(false)
+      setStatusText(`${t.errorPlaybackPrefix}: ${parseBackendError(error).message}`)
     }
   }
 
@@ -631,7 +658,7 @@ function App() {
         flashStatus(interpolate(t.statusExportSaved, { fileName: savedName }), 4500)
       }
     } catch (error) {
-      setStatusText(`${t.errorExportPrefix}: ${String(error)}`)
+      setStatusText(`${t.errorExportPrefix}: ${parseBackendError(error).message}`)
     } finally {
       setExporting(false)
     }
@@ -781,6 +808,7 @@ function App() {
           <TransportBar
             isPlaying={isPlaying && playbackMode === 'loop'}
             audioAvailable={audioAvailable}
+            audioError={audioError}
             playheadRef={playheadRef}
             loopOffsetRef={loopOffsetRef}
             start={start}

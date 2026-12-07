@@ -8,6 +8,7 @@ import type {
   AnalysisProgressEvent,
   AnalysisResult,
   AudioSummary,
+  BackendErrorKind,
   CrossfadeCurve,
   ExportMode,
   ExportResult,
@@ -15,6 +16,60 @@ import type {
   SeamPreviewData,
   WavFormat,
 } from './types'
+
+const BACKEND_ERROR_KINDS: ReadonlySet<BackendErrorKind> = new Set([
+  'io',
+  'decode',
+  'dsp',
+  'noAudioLoaded',
+  'noLoopRendered',
+  'invalidParams',
+  'audioDevice',
+  'cancelled',
+  'internal',
+])
+
+function isBackendErrorKind(value: string): value is BackendErrorKind {
+  return BACKEND_ERROR_KINDS.has(value as BackendErrorKind)
+}
+
+export interface ParsedBackendError {
+  kind: BackendErrorKind | null
+  message: string
+}
+
+export function parseBackendError(err: unknown): ParsedBackendError {
+  if (typeof err === 'string') {
+    return { kind: null, message: err }
+  }
+  if (err instanceof Error) {
+    return { kind: null, message: err.message || err.name }
+  }
+  if (err !== null && typeof err === 'object') {
+    const record = err as Record<string, unknown>
+    const kind =
+      typeof record.kind === 'string' && isBackendErrorKind(record.kind) ? record.kind : null
+    if (typeof record.message === 'string') {
+      return { kind, message: record.message }
+    }
+    if (kind !== null) {
+      return { kind, message: kind }
+    }
+    try {
+      const serialized = JSON.stringify(err)
+      if (serialized && serialized !== '{}') {
+        return { kind: null, message: serialized }
+      }
+    } catch {
+      // Fall through when an error object is not JSON-serializable.
+    }
+    return { kind: null, message: 'Unknown error' }
+  }
+  if (err == null) {
+    return { kind: null, message: '' }
+  }
+  return { kind: null, message: String(err) }
+}
 
 export const AUDIO_EXTENSIONS = ['wav', 'flac', 'mp3', 'ogg', 'm4a', 'aac', 'aiff', 'aif', 'opus', 'wma']
 export const VIDEO_EXTENSIONS = ['mp4', 'mov', 'mkv', 'webm', 'avi', 'wmv', 'm4v', '3gp', 'mpeg', 'mpg']
@@ -150,10 +205,6 @@ export async function getPlaybackState(): Promise<PlaybackState> {
 export async function setPlaybackVolume(volume: number): Promise<number> {
   if (!isTauriRuntime()) return volume
   return invoke<number>('set_playback_volume', { volume })
-}
-
-export async function exportWav(outputPath: string, format: WavFormat): Promise<string> {
-  return invoke<string>('export_wav', { outputPath, format })
 }
 
 export async function exportLoop(

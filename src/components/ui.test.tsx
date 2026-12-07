@@ -210,7 +210,7 @@ describe('SeamInspector SSR smoke', () => {
       <I18nProvider initialLocale="en">
         <SeamInspector
           preview={null}
-          seamMetrics={{ ...SAMPLE_CANDIDATE.seamMetrics!, vocalCutRisk: 0.05 }}
+          seamMetrics={{ ...SAMPLE_CANDIDATE.seamMetrics, vocalCutRisk: 0.05 }}
           regime="beatlessContinuous"
           start={2.0}
           end={3.0}
@@ -289,11 +289,15 @@ describe('TransportBar SSR smoke', () => {
     exporting = false,
     defaultExportMenuOpen = false,
     start = 1.0,
+    audioAvailable = true,
+    audioError = null,
   }: {
     exportMode: ExportMode
     exporting?: boolean
     defaultExportMenuOpen?: boolean
     start?: number
+    audioAvailable?: boolean
+    audioError?: string | null
   }) {
     const playheadRef = useRef(2.0)
     const loopOffsetRef = useRef(0.5)
@@ -301,7 +305,8 @@ describe('TransportBar SSR smoke', () => {
       <I18nProvider initialLocale="en">
         <TransportBar
           isPlaying={false}
-          audioAvailable={true}
+          audioAvailable={audioAvailable}
+          audioError={audioError}
           playheadRef={playheadRef}
           loopOffsetRef={loopOffsetRef}
           start={start}
@@ -363,5 +368,23 @@ describe('TransportBar SSR smoke', () => {
     )
     expect(exportingHtml).toMatch(/<button[^>]*disabled=""[^>]*aria-label="Export settings"/)
     expect(exportingHtml).toContain('Exporting…')
+  })
+
+  it('surfaces audioError details when audio output is unavailable', () => {
+    const detailedHtml = renderToStaticMarkup(
+      <TransportHarness
+        exportMode="loopOnly"
+        audioAvailable={false}
+        audioError="WASAPI device unplugged"
+      />,
+    )
+    expect(detailedHtml).toContain('Audio output device unavailable: WASAPI device unplugged')
+    expect(detailedHtml).toContain('title="Audio output device unavailable: WASAPI device unplugged"')
+
+    const genericHtml = renderToStaticMarkup(
+      <TransportHarness exportMode="loopOnly" audioAvailable={false} audioError={null} />,
+    )
+    expect(genericHtml).toContain('Audio output device unavailable')
+    expect(genericHtml).not.toContain('Audio output device unavailable:')
   })
 })

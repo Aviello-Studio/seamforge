@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 import {
   clamp,
   defaultExportFileName,
-  formatSampleRate,
   formatTime,
   formatTimeDetailed,
 } from './format'
@@ -50,23 +49,6 @@ describe('formatTimeDetailed', () => {
     expect(formatTimeDetailed(12.3456)).toBe('0:12.346')
     expect(formatTimeDetailed(59.9996)).toBe('1:00.000')
     expect(formatTimeDetailed(183.042)).toBe('3:03.042')
-  })
-})
-
-describe('formatSampleRate', () => {
-  it('formats standard audio sample rates cleanly', () => {
-    expect(formatSampleRate(44100)).toBe('44.1 кГц')
-    expect(formatSampleRate(48000)).toBe('48 кГц')
-    expect(formatSampleRate(96000)).toBe('96 кГц')
-    expect(formatSampleRate(22050)).toBe('22.05 кГц')
-    expect(formatSampleRate(192000)).toBe('192 кГц')
-  })
-
-  it('handles low and invalid rates safely', () => {
-    expect(formatSampleRate(800)).toBe('800 Гц')
-    expect(formatSampleRate(0)).toBe('0 Гц')
-    expect(formatSampleRate(-48000)).toBe('0 Гц')
-    expect(formatSampleRate(Number.NaN)).toBe('0 Гц')
   })
 })
 

@@ -20,6 +20,7 @@ import { VolumeControl } from './VolumeControl'
 export interface TransportBarProps {
   isPlaying: boolean
   audioAvailable: boolean
+  audioError?: string | null
   playheadRef: React.MutableRefObject<number>
   loopOffsetRef: React.MutableRefObject<number>
   start: number
@@ -46,6 +47,7 @@ export interface TransportBarProps {
 export function TransportBar({
   isPlaying,
   audioAvailable,
+  audioError = null,
   playheadRef,
   loopOffsetRef,
   start,
@@ -208,6 +210,10 @@ export function TransportBar({
   const activeFormat =
     wavFormatOptions.find((opt) => opt.format === exportFormat) ?? wavFormatOptions[1]
   const ActiveModeIcon = activeMode.icon
+  const audioUnavailableDetail =
+    audioError && audioError.trim().length > 0
+      ? `${t.transportAudioUnavailable}: ${audioError.trim()}`
+      : t.transportAudioUnavailable
 
   return (
     <footer className="transport-bar" aria-label={t.transportRegionAria}>
@@ -217,7 +223,7 @@ export function TransportBar({
           className={`btn btn--secondary transport-play-btn ${isPlaying ? 'is-playing' : ''}`}
           onClick={onTogglePlay}
           disabled={disabled || !audioAvailable}
-          title={!audioAvailable ? t.transportAudioUnavailable : t.transportPlayTitle}
+          title={!audioAvailable ? audioUnavailableDetail : t.transportPlayTitle}
         >
           {isPlaying ? (
             <Pause size={14} strokeWidth={2} aria-hidden="true" />
@@ -233,7 +239,7 @@ export function TransportBar({
           className="btn btn--ghost transport-seam-btn"
           onClick={onAuditionSeam}
           disabled={disabled || !audioAvailable}
-          title={t.transportSeamTitle}
+          title={!audioAvailable ? audioUnavailableDetail : t.transportSeamTitle}
         >
           <Repeat size={14} strokeWidth={1.85} aria-hidden="true" />
           <span>{t.transportSeam}</span>
@@ -287,8 +293,8 @@ export function TransportBar({
           }}
         />
         {!audioAvailable ? (
-          <div className="transport-status is-warning" title={t.transportAudioUnavailable}>
-            {t.transportAudioUnavailable}
+          <div className="transport-status is-warning" title={audioUnavailableDetail}>
+            {audioUnavailableDetail}
           </div>
         ) : statusText ? (
           <div className="transport-status" title={statusText}>

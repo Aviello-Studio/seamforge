@@ -2,6 +2,34 @@ export type CrossfadeCurve = 'constantGain' | 'equalPower'
 
 export type AnalysisRegime = 'metered' | 'elasticRubato' | 'beatlessContinuous'
 
+export type AnalysisStageKey =
+  | 'preparing'
+  | 'features'
+  | 'hpss'
+  | 'chromaVocal'
+  | 'tempo'
+  | 'candidates'
+  | 'seamAlign'
+  | 'ranking'
+  | 'rendering'
+  | 'done'
+
+export type BackendErrorKind =
+  | 'io'
+  | 'decode'
+  | 'dsp'
+  | 'noAudioLoaded'
+  | 'noLoopRendered'
+  | 'invalidParams'
+  | 'audioDevice'
+  | 'cancelled'
+  | 'internal'
+
+export interface BackendError {
+  kind: BackendErrorKind
+  message: string
+}
+
 export type AnalysisMode = 'auto' | 'rhythmic' | 'vocal' | 'ambient'
 
 export interface AnalysisConfig {
@@ -59,8 +87,8 @@ export interface LoopCandidate {
   curve: CrossfadeCurve
   bars: number | null
   diagnostics: CandidateDiagnostics
-  seamMetrics?: SeamMetrics
-  barPhase?: number
+  seamMetrics: SeamMetrics
+  barPhase: number
 }
 
 export interface AnalysisResult {
@@ -68,12 +96,12 @@ export interface AnalysisResult {
   beatsPerBar: number
   beatTimes: number[]
   candidates: LoopCandidate[]
-  downbeatOffset?: number
-  regime?: AnalysisRegime
-  meterConfidence?: number
-  bpmConfidence?: number
-  durationSec?: number
-  sampleRate?: number
+  downbeatOffset: number
+  regime: AnalysisRegime
+  meterConfidence: number
+  bpmConfidence: number
+  durationSec: number
+  sampleRate: number
 }
 
 export interface AnalysisProgressEvent {
@@ -101,4 +129,5 @@ export interface PlaybackState {
   loopOffsetSec: number
   loopDurationSec: number
   audioAvailable: boolean
+  audioError?: string | null
 }

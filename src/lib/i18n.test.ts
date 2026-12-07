@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import type { AnalysisStageKey } from '../api/types'
 import {
   BACKEND_STAGE_KEY_MAP,
   formatBarsLocalized,
@@ -33,34 +34,52 @@ describe('i18n translations', () => {
     }
   })
 
-  it('maps backend Russian stage labels to localized strings', () => {
-    expect(translateAnalysisStage('Спектральный анализ (STFT)', TRANSLATIONS.en)).toBe(
-      'Spectral analysis (STFT)',
-    )
-    expect(translateAnalysisStage('Отбор лучших петель', TRANSLATIONS.en)).toBe(
-      'Selecting best loops',
-    )
-    expect(translateAnalysisStage('Анализ завершён', TRANSLATIONS.ja)).toBe('解析完了')
-    expect(translateAnalysisStage('Custom stage', TRANSLATIONS.de)).toBe('Custom stage')
-
-    const expectedStages = [
-      'Подготовка аудиосигнала',
-      'Спектральный анализ (STFT)',
-      'Определение темпа и ритмической сетки',
-      'Анализ гармонии и размера такта',
-      'Построение матрицы музыкальной похожести',
-      'Поиск музыкальных петель',
-      'Фазовая подгонка стереоканалов',
-      'Отбор лучших петель',
-      'Анализ завершён',
+  it('maps all 10 canonical ASCII stage keys to distinct localized strings across all 6 locales', () => {
+    const canonicalStages: AnalysisStageKey[] = [
+      'preparing',
+      'features',
+      'hpss',
+      'chromaVocal',
+      'tempo',
+      'candidates',
+      'seamAlign',
+      'ranking',
+      'rendering',
+      'done',
     ]
-    expect(Object.keys(BACKEND_STAGE_KEY_MAP).sort()).toEqual([...expectedStages].sort())
+    expect(Object.keys(BACKEND_STAGE_KEY_MAP).sort()).toEqual([...canonicalStages].sort())
 
-    for (const stage of expectedStages) {
-      for (const locale of EXPECTED_LOCALES.filter((l) => l !== 'ru')) {
+    expect(translateAnalysisStage('features', TRANSLATIONS.en)).toBe('Spectral analysis (STFT)')
+    expect(translateAnalysisStage('hpss', TRANSLATIONS.en)).toBe(
+      'Separating harmonics and percussion',
+    )
+    expect(translateAnalysisStage('chromaVocal', TRANSLATIONS.ru)).toBe(
+      'Анализ гармонии и вокала',
+    )
+    expect(translateAnalysisStage('done', TRANSLATIONS.ja)).toBe('解析完了')
+    expect(translateAnalysisStage('Custom stage', TRANSLATIONS.de)).toBe('Custom stage')
+    expect(translateAnalysisStage('toString', TRANSLATIONS.en)).toBe('toString')
+
+    const cyrillicRe = /[А-Яа-яЁё]/
+    for (const locale of EXPECTED_LOCALES) {
+      const seen = new Set<string>()
+      for (const stage of canonicalStages) {
         const translated = translateAnalysisStage(stage, TRANSLATIONS[locale])
+        expect(translated.trim().length, `${locale}.${stage} should be non-empty`).toBeGreaterThan(
+          0,
+        )
         expect(translated, `${locale} should translate "${stage}"`).not.toBe(stage)
+        if (locale !== 'ru') {
+          expect(
+            cyrillicRe.test(translated),
+            `${locale}.${stage} should not leak Russian text`,
+          ).toBe(false)
+        }
+        seen.add(translated)
       }
+      expect(seen.size, `${locale} should have 10 distinct stage labels`).toBe(
+        canonicalStages.length,
+      )
     }
   })
 })
@@ -118,15 +137,27 @@ describe('formatChannelLabel', () => {
 })
 
 describe('formatSampleRateLocalized', () => {
-  it('uses кГц/Гц for Russian and kHz/Hz for other locales', () => {
+  it('uses кГц/Гц for Russian and kHz/Hz for other locales across standard and edge rates', () => {
     expect(formatSampleRateLocalized(44100, 'ru')).toBe('44.1 кГц')
     expect(formatSampleRateLocalized(48000, 'ru')).toBe('48 кГц')
+    expect(formatSampleRateLocalized(96000, 'ru')).toBe('96 кГц')
+    expect(formatSampleRateLocalized(22050, 'ru')).toBe('22.05 кГц')
+    expect(formatSampleRateLocalized(192000, 'ru')).toBe('192 кГц')
     expect(formatSampleRateLocalized(800, 'ru')).toBe('800 Гц')
+    expect(formatSampleRateLocalized(0, 'ru')).toBe('0 Гц')
+    expect(formatSampleRateLocalized(-48000, 'ru')).toBe('0 Гц')
+    expect(formatSampleRateLocalized(Number.NaN, 'ru')).toBe('0 Гц')
 
     for (const locale of ['en', 'zh', 'ja', 'es', 'de'] as const) {
       expect(formatSampleRateLocalized(44100, locale)).toBe('44.1 kHz')
       expect(formatSampleRateLocalized(48000, locale)).toBe('48 kHz')
+      expect(formatSampleRateLocalized(96000, locale)).toBe('96 kHz')
+      expect(formatSampleRateLocalized(22050, locale)).toBe('22.05 kHz')
+      expect(formatSampleRateLocalized(192000, locale)).toBe('192 kHz')
       expect(formatSampleRateLocalized(800, locale)).toBe('800 Hz')
+      expect(formatSampleRateLocalized(0, locale)).toBe('0 Hz')
+      expect(formatSampleRateLocalized(-48000, locale)).toBe('0 Hz')
+      expect(formatSampleRateLocalized(Number.NaN, locale)).toBe('0 Hz')
     }
   })
 })
