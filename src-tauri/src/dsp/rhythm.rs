@@ -95,9 +95,9 @@ pub(crate) fn analyze_rhythm(
     let mut prev_mid = 0.0f64;
     let mut prev_hi = 0.0f64;
     for (i, f) in feat.frames.iter().enumerate() {
-        let e_sub = (1.0 + 2000.0 * 10.0f64.powf(f.bands4[0] as f64 / 20.0)).ln();
-        let e_mid = (1.0 + 2000.0 * 10.0f64.powf(f.bands4[1] as f64 / 20.0)).ln();
-        let e_hi = (1.0 + 2000.0 * 10.0f64.powf(f.bands4[3] as f64 / 20.0)).ln();
+        let e_sub = db_to_log_energy(f.bands4[0]);
+        let e_mid = db_to_log_energy(f.bands4[1]);
+        let e_hi = db_to_log_energy(f.bands4[3]);
         if i > 0 {
             let sub_rel = (f.bands4[0] - (f.rms_db - 24.0)) as f64;
             let hi_rel = (f.bands4[3] - (f.rms_db - 30.0)) as f64;
@@ -149,8 +149,8 @@ pub(crate) fn analyze_rhythm(
     let odf_drum = &norm_odfs[4];
     let odf_hat = &norm_odfs[5];
 
-    let low_ms = odf_low.iter().map(|&v| v * v).sum::<f64>() / n.max(1) as f64;
-    let drum_ms = odf_drum.iter().map(|&v| v * v).sum::<f64>() / n.max(1) as f64;
+    let low_ms = mean_square(odf_low);
+    let drum_ms = mean_square(odf_drum);
     let perc_factor = smoothstep((low_ms.max(drum_ms) - 0.008) / 0.015);
     let mut onset_flux = vec![0.0f64; n];
     for i in 0..n {
@@ -166,10 +166,7 @@ pub(crate) fn analyze_rhythm(
 
     if peak_rms_db < -65.0 {
         let beat_times = build_uniform_markers(duration);
-        let beat_frames: Vec<usize> = beat_times
-            .iter()
-            .map(|&t| ((t * fps).round() as usize).min(n - 1))
-            .collect();
+        let beat_frames = times_to_frames(&beat_times, fps, n);
         let beat_features = build_beat_features(&feat.frames, &onset_flux, &beat_frames, fps);
         return Ok(RhythmAnalysis {
             bpm: 120.0,
@@ -217,7 +214,7 @@ pub(crate) fn analyze_rhythm(
             let a_low = compute_unbiased_acf(odf_low, max_l);
             let lo = target.saturating_sub(beat_rad).max(1);
             let hi = (target + beat_rad).min(max_l);
-            a_low[lo..=hi].iter().copied().fold(0.0f64, f64::max)
+            max_in_range(&a_low, lo, hi + 1)
         } else {
             0.0
         }
@@ -253,11 +250,26 @@ pub(crate) fn analyze_rhythm(
         [odf_mel, odf_complex, odf_low, odf_infogain]
     };
     let fwd_hops = if mode == AnalysisMode::Vocal { 2usize } else { 4usize };
+    let refine_beats = |frames: &[usize]| -> Vec<f64> {
+        frames
+            .iter()
+            .map(|&f| {
+                refine_onset_time_sec(
+                    &pre.mono,
+                    pre.sample_rate as f64,
+                    f,
+                    feat.hop_size,
+                    feat.frame_size_main,
+                    duration,
+                    fwd_hops,
+                )
+            })
+            .collect()
+    };
     let tracker_outputs: Vec<Option<(Vec<usize>, Vec<f64>)>> = odf_refs
         .par_iter()
         .map(|odf| {
-            let ms_energy = odf.iter().map(|&v| v * v).sum::<f64>() / odf.len().max(1) as f64;
-            if ms_energy <= 0.012 {
+            if mean_square(odf) <= 0.012 {
                 return None;
             }
             let penalty_w = 4.0 + 10.0 * tempo_regularity.clamp(0.0, 1.0);
@@ -266,20 +278,7 @@ pub(crate) fn analyze_rhythm(
             if frames_tracked.is_empty() {
                 return None;
             }
-            let times: Vec<f64> = frames_tracked
-                .iter()
-                .map(|&f| {
-                    refine_onset_time_sec(
-                        &pre.mono,
-                        pre.sample_rate as f64,
-                        f,
-                        feat.hop_size,
-                        feat.frame_size_main,
-                        duration,
-                        fwd_hops,
-                    )
-                })
-                .collect();
+            let times = refine_beats(&frames_tracked);
             Some((frames_tracked, times))
         })
         .collect();
@@ -302,10 +301,7 @@ pub(crate) fn analyze_rhythm(
         }
     }
 
-    let any_amp_odf_active = [0usize, 2, 3].iter().any(|&idx| {
-        let o = &norm_odfs[idx];
-        o.iter().map(|&v| v * v).sum::<f64>() / o.len().max(1) as f64 > 0.012
-    });
+    let any_amp_odf_active = [0usize, 2, 3].iter().any(|&idx| mean_square(&norm_odfs[idx]) > 0.012);
     let (conf_agree, winner_idx) =
         mutual_agreement_gate(&active_trackers, duration, conf_peak, low_tracker_idx);
 
@@ -315,20 +311,7 @@ pub(crate) fn analyze_rhythm(
     } else {
         let penalty_w = 4.0 + 10.0 * tempo_regularity.clamp(0.0, 1.0);
         let bf = track_beats_dp_adaptive(&onset_flux, &frame_rms, period_frames, penalty_w);
-        let bt = bf
-            .iter()
-            .map(|&f| {
-                refine_onset_time_sec(
-                    &pre.mono,
-                    pre.sample_rate as f64,
-                    f,
-                    feat.hop_size,
-                    feat.frame_size_main,
-                    duration,
-                    fwd_hops,
-                )
-            })
-            .collect();
+        let bt = refine_beats(&bf);
         (bf, bt)
     };
 
@@ -394,20 +377,7 @@ pub(crate) fn analyze_rhythm(
             };
             if rubato_bf.len() >= 4 && r_phys >= 0.42 && r_crest >= 7.0 && onset_crispness >= 5.0 {
                 beat_frames = rubato_bf;
-                beat_times = beat_frames
-                    .iter()
-                    .map(|&f| {
-                        refine_onset_time_sec(
-                            &pre.mono,
-                            pre.sample_rate as f64,
-                            f,
-                            feat.hop_size,
-                            feat.frame_size_main,
-                            duration,
-                            fwd_hops,
-                        )
-                    })
-                    .collect();
+                beat_times = refine_beats(&beat_frames);
                 AnalysisRegime::ElasticRubato
             } else {
                 AnalysisRegime::BeatlessContinuous
@@ -418,20 +388,7 @@ pub(crate) fn analyze_rhythm(
     } else if bpm_confidence < thresh_beat || ibi_cv > rubato_cv_thresh {
         if ibi_cv > rubato_cv_thresh {
             beat_frames = track_beats_dp_adaptive(&onset_flux, &frame_rms, period_frames, 3.5);
-            beat_times = beat_frames
-                .iter()
-                .map(|&f| {
-                    refine_onset_time_sec(
-                        &pre.mono,
-                        pre.sample_rate as f64,
-                        f,
-                        feat.hop_size,
-                        feat.frame_size_main,
-                        duration,
-                        fwd_hops,
-                    )
-                })
-                .collect();
+            beat_times = refine_beats(&beat_frames);
         }
         AnalysisRegime::ElasticRubato
     } else {
@@ -441,10 +398,7 @@ pub(crate) fn analyze_rhythm(
     if regime == AnalysisRegime::BeatlessContinuous {
         if beat_times.len() < 4 {
             beat_times = build_uniform_markers(duration);
-            beat_frames = beat_times
-                .iter()
-                .map(|&t| ((t * fps).round() as usize).min(n - 1))
-                .collect();
+            beat_frames = times_to_frames(&beat_times, fps, n);
         }
         let beat_features = build_beat_features(&feat.frames, &onset_flux, &beat_frames, fps);
         return Ok(RhythmAnalysis {
@@ -463,10 +417,11 @@ pub(crate) fn analyze_rhythm(
 
     let beat_features = build_beat_features(&feat.frames, &onset_flux, &beat_frames, fps);
     let mut sub_flux_raw = vec![0.0f64; n];
+    let mut prev_s = db_to_log_energy(feat.frames[0].bands4[0]);
     for i in 1..n {
-        let s0 = (1.0 + 2000.0 * 10.0f64.powf(feat.frames[i - 1].bands4[0] as f64 / 20.0)).ln();
-        let s1 = (1.0 + 2000.0 * 10.0f64.powf(feat.frames[i].bands4[0] as f64 / 20.0)).ln();
-        sub_flux_raw[i] = (s1 - s0).max(0.0);
+        let s1 = db_to_log_energy(feat.frames[i].bands4[0]);
+        sub_flux_raw[i] = (s1 - prev_s).max(0.0);
+        prev_s = s1;
     }
     let sub_int = integrate_window(&sub_flux_raw, atk_win);
     let mut meter_low = vec![0.0f64; n];
@@ -488,6 +443,37 @@ pub(crate) fn analyze_rhythm(
         onset_flux,
         beat_features,
     })
+}
+
+#[inline]
+fn db_to_log_energy(db: f32) -> f64 {
+    (1.0 + 2000.0 * 10.0f64.powf(db as f64 / 20.0)).ln()
+}
+
+#[inline]
+fn mean_square(vals: &[f64]) -> f64 {
+    vals.iter().map(|&v| v * v).sum::<f64>() / vals.len().max(1) as f64
+}
+
+#[inline]
+fn max_in_range(slice: &[f64], lo: usize, hi: usize) -> f64 {
+    slice[lo..hi].iter().copied().fold(0.0f64, f64::max)
+}
+
+#[inline]
+fn slice_median(src: &[f64], buf: &mut Vec<f64>) -> f64 {
+    buf.clear();
+    buf.extend_from_slice(src);
+    let mid = buf.len() / 2;
+    let (_, med_ref, _) = buf.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
+    *med_ref
+}
+
+fn times_to_frames(times: &[f64], fps: f64, n: usize) -> Vec<usize> {
+    times
+        .iter()
+        .map(|&t| ((t * fps).round() as usize).min(n - 1))
+        .collect()
 }
 
 fn build_uniform_markers(duration: f64) -> Vec<f64> {
@@ -613,15 +599,8 @@ fn beat_physical_impulse_score(
     for i in 0..n {
         let lo = i.saturating_sub(med_rad);
         let hi = (i + med_rad + 1).min(n);
-        buf.clear();
-        buf.extend_from_slice(&mel_int[lo..hi]);
-        let mid = buf.len() / 2;
-        let (_, m_bg_ref, _) = buf.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
-        let m_bg = *m_bg_ref;
-        buf.clear();
-        buf.extend_from_slice(&low_int[lo..hi]);
-        let (_, l_bg_ref, _) = buf.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
-        let l_bg = *l_bg_ref;
+        let m_bg = slice_median(&mel_int[lo..hi], &mut buf);
+        let l_bg = slice_median(&low_int[lo..hi], &mut buf);
         mel_ex[i] = (mel_int[i] - m_bg).max(0.0);
         low_ex[i] = (low_int[i] - l_bg).max(0.0);
     }
@@ -632,8 +611,7 @@ fn beat_physical_impulse_score(
     let mut comb_sorted = comb.clone();
     comb_sorted.sort_by(|a, b| a.total_cmp(b));
     let bg_med = comb_sorted[n / 2];
-    let p95 = comb_sorted[(n - 1) * 95 / 100];
-    let global_crest = p95 / (bg_med + 0.015);
+    let global_crest = comb_sorted[(n - 1) * 95 / 100] / (bg_med + 0.015);
 
     let mut beat_sum = 0.0f64;
     let mut sub_beat_cnt = 0usize;
@@ -641,9 +619,9 @@ fn beat_physical_impulse_score(
     for &bf in beat_frames {
         let lo = bf.saturating_sub(phys_rad).min(n.saturating_sub(1));
         let hi = (bf + phys_rad + 1).min(n);
-        let m_peak = mel_ex[lo..hi].iter().copied().fold(0.0f64, f64::max);
-        let l_peak = low_ex[lo..hi].iter().copied().fold(0.0f64, f64::max);
-        let c_peak = comb[lo..hi].iter().copied().fold(0.0f64, f64::max);
+        let m_peak = max_in_range(&mel_ex, lo, hi);
+        let l_peak = max_in_range(&low_ex, lo, hi);
+        let c_peak = max_in_range(&comb, lo, hi);
         let has_real_sub = frames[lo..hi]
             .iter()
             .any(|f| f.sub_bass_db > f.rms_db - 26.0);
@@ -657,14 +635,11 @@ fn beat_physical_impulse_score(
     }
     let phys_score = beat_sum / beat_frames.len() as f64;
     beat_peaks.sort_by(|a, b| a.total_cmp(b));
-    let beat_med = beat_peaks[beat_peaks.len() / 2];
-    let beat_snr = beat_med / (bg_med + 0.015);
+    let beat_snr = beat_peaks[beat_peaks.len() / 2] / (bg_med + 0.015);
     let low_crest = if sub_beat_cnt * 2 >= beat_frames.len() {
         let mut low_sorted = low_ex;
         low_sorted.sort_by(|a, b| a.total_cmp(b));
-        let low_med = low_sorted[n / 2];
-        let low_p95 = low_sorted[(n - 1) * 95 / 100];
-        low_p95 / (low_med + 0.015)
+        low_sorted[(n - 1) * 95 / 100] / (low_sorted[n / 2] + 0.015)
     } else {
         0.0
     };
@@ -762,9 +737,9 @@ fn compute_pulse_stats(
         }
         let lo = idx.saturating_sub(rad);
         let hi = (idx + rad + 1).min(n);
-        let d_pk = odf_drum[lo..hi].iter().copied().fold(0.0f64, f64::max);
-        let m_pk = odf_mix[lo..hi].iter().copied().fold(0.0f64, f64::max);
-        let h_pk = odf_hat[lo..hi].iter().copied().fold(0.0f64, f64::max);
+        let d_pk = max_in_range(odf_drum, lo, hi);
+        let m_pk = max_in_range(odf_mix, lo, hi);
+        let h_pk = max_in_range(odf_hat, lo, hi);
         let p_drum = smoothstep((d_pk - 0.05) / 0.15);
         let p_act = smoothstep((m_pk.max(d_pk) - 0.12) / 0.18);
         let hat_floor = if d_pk < 0.08 && bpm > 130.0 {
@@ -790,8 +765,8 @@ fn compute_pulse_stats(
         if mid_idx < n {
             let mlo = mid_idx.saturating_sub(rad);
             let mhi = (mid_idx + rad + 1).min(n);
-            let d_mid = odf_drum[mlo..mhi].iter().copied().fold(0.0f64, f64::max);
-            let l_mid = odf_low[mlo..mhi].iter().copied().fold(0.0f64, f64::max);
+            let d_mid = max_in_range(odf_drum, mlo, mhi);
+            let l_mid = max_in_range(odf_low, mlo, mhi);
             let md_pk = d_mid.max(low_mid_w * l_mid);
             mid_sum += smoothstep((md_pk - 0.08) / 0.18);
             mid_cnt += 1;
@@ -861,8 +836,9 @@ fn estimate_tempo_octave_aware(
     let a_mel = compute_unbiased_acf(odf_mel, max_acf_lag);
     let a_low = compute_unbiased_acf(odf_low, max_acf_lag);
     let a_drum = compute_unbiased_acf(odf_drum, max_acf_lag);
-    let drum_rms = (odf_drum.iter().map(|&v| v * v).sum::<f64>() / n as f64).sqrt();
+    let drum_rms = mean_square(odf_drum).sqrt();
     let drum_weight = smoothstep((drum_rms - 0.04) / 0.08);
+    let acf_pos = |idx: usize| -> f64 { a_mix.get(idx).copied().unwrap_or(0.0).max(0.0) };
 
     let (mut anchor_lag, mut raw_anchor_lag) = (min_lag, min_lag);
     let (mut best_init, mut best_raw_init) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
@@ -877,23 +853,10 @@ fn estimate_tempo_octave_aware(
             continue;
         }
         let prior = tempo_prior(60.0 * frames_per_sec / lag as f64);
-        let h1 = a_mix[lag].max(0.0);
-        let h2 = if lag * 2 <= max_acf_lag {
-            a_mix[lag * 2].max(0.0)
-        } else {
-            0.0
-        };
-        let h_half = if lag / 2 >= 1 {
-            a_mix[lag / 2].max(0.0)
-        } else {
-            0.0
-        };
-        let h3 = if lag * 3 <= max_acf_lag {
-            a_mix[lag * 3].max(0.0)
-        } else {
-            0.0
-        };
-        let raw_s = h1 + 0.30 * h2 + 0.20 * h_half + 0.12 * h3;
+        let raw_s = acf_pos(lag)
+            + 0.30 * acf_pos(lag * 2)
+            + 0.20 * acf_pos(lag / 2)
+            + 0.12 * acf_pos(lag * 3);
         let score = raw_s * prior;
         if score > best_init {
             best_init = score;
@@ -913,8 +876,8 @@ fn estimate_tempo_octave_aware(
     let snap_rad = ((0.025 * frames_per_sec).round() as usize).clamp(2, 6);
     let dedup_rad = (snap_rad as isize / 2).min(2);
     let mut cands: Vec<usize> = Vec::new();
-    for &seed in &[anchor_lag, raw_anchor_lag] {
-        for &r in &ratios {
+    let mut push_candidates = |seed: usize, scale_ratios: &[f64]| {
+        for &r in scale_ratios {
             let raw = (seed as f64 * r).round() as usize;
             if raw >= min_lag && raw <= max_lag {
                 let (snapped, _) = best_acf_around(&a_mix, raw, min_lag, max_lag, snap_rad);
@@ -926,7 +889,10 @@ fn estimate_tempo_octave_aware(
                 }
             }
         }
-    }
+    };
+    push_candidates(anchor_lag, &ratios);
+    push_candidates(raw_anchor_lag, &ratios);
+
     let fast_max_lag = (frames_per_sec * 60.0 / 110.0).ceil() as usize;
     let (mut fast_best, mut fast_val) = (min_lag, 0.0f64);
     for (l, &val) in a_mix.iter().enumerate().take(fast_max_lag.min(max_lag) + 1).skip(min_lag) {
@@ -936,18 +902,7 @@ fn estimate_tempo_octave_aware(
         }
     }
     if fast_val > 0.60 {
-        for &r in &[0.5f64, 1.0, 2.0] {
-            let raw = (fast_best as f64 * r).round() as usize;
-            if raw >= min_lag && raw <= max_lag {
-                let (snapped, _) = best_acf_around(&a_mix, raw, min_lag, max_lag, snap_rad);
-                if !cands
-                    .iter()
-                    .any(|&c| (c as isize - snapped as isize).abs() <= dedup_rad)
-                {
-                    cands.push(snapped);
-                }
-            }
-        }
+        push_candidates(fast_best, &[0.5, 1.0, 2.0]);
     }
     if cands.is_empty() {
         cands.push(anchor_lag);
@@ -958,18 +913,7 @@ fn estimate_tempo_octave_aware(
         let p = parabolic_lag(&a_mix, lag);
         let bpm = 60.0 * frames_per_sec / p;
         let prior = tempo_prior(bpm);
-        let h1 = a_mix[lag].max(0.0);
-        let h2 = if lag * 2 <= max_acf_lag {
-            a_mix[lag * 2].max(0.0)
-        } else {
-            0.0
-        };
-        let h_half = if lag / 2 >= 1 {
-            a_mix[lag / 2].max(0.0)
-        } else {
-            0.0
-        };
-        let a_mix_comb = h1 + 0.12 * h2 + 0.12 * h_half;
+        let a_mix_comb = acf_pos(lag) + 0.12 * acf_pos(lag * 2) + 0.12 * acf_pos(lag / 2);
         let s_acf = (1.0 - 0.15 * drum_weight) * a_mix_comb
             + 0.08 * drum_weight * a_drum[lag].max(0.0)
             + 0.07 * drum_weight * a_low[lag].max(0.0);
@@ -1007,21 +951,7 @@ fn estimate_tempo_octave_aware(
         }
     }
 
-    let delta = if best_lag > 1 && best_lag + 1 <= max_acf_lag {
-        let y_prev = a_mix[best_lag - 1];
-        let y_curr = a_mix[best_lag];
-        let y_next = a_mix[best_lag + 1];
-        let denom = y_prev - 2.0 * y_curr + y_next;
-        if denom < -1e-12 {
-            (0.5 * (y_prev - y_next) / denom).clamp(-0.5, 0.5)
-        } else {
-            0.0
-        }
-    } else {
-        0.0
-    };
-
-    let period_frames = (best_lag as f64 + delta).max(2.0);
+    let period_frames = parabolic_lag(&a_mix, best_lag).max(2.0);
     let bpm = (60.0 * frames_per_sec / period_frames).clamp(40.0, 220.0);
     let direct_peak_acf = a_mix[best_lag].max(0.85 * a_mel[best_lag]).clamp(0.0, 1.0);
 
@@ -1129,6 +1059,15 @@ fn track_beats_dp_adaptive(
     let max_step = (2.0 * period_frames)
         .round()
         .max(min_step as f64 + 1.0) as usize;
+    let penalties: Vec<f64> = (0..=max_step)
+        .map(|d| {
+            if d >= min_step {
+                penalty_weight * (d as f64 / period_frames).ln().powi(2)
+            } else {
+                0.0
+            }
+        })
+        .collect();
 
     let mut dp = vec![0.0f64; n];
     let mut back = vec![usize::MAX; n];
@@ -1140,9 +1079,7 @@ fn track_beats_dp_adaptive(
             let start_prev = t.saturating_sub(max_step);
             let end_prev = t - min_step;
             for prev in start_prev..=end_prev {
-                let ratio = (t - prev) as f64 / period_frames;
-                let penalty = penalty_weight * ratio.ln().powi(2);
-                let candidate = dp[prev] - penalty + local_onset[t];
+                let candidate = dp[prev] - penalties[t - prev] + local_onset[t];
                 if candidate > best_val {
                     best_val = candidate;
                     best_prev = prev;
@@ -1335,8 +1272,9 @@ fn mutual_agreement_gate(
     let trim_hi = (duration_sec - trim_sec).max(trim_lo + 0.2);
     let max_h = (MI_BINS as f64).log2();
 
-    let mut pair_scores = Vec::new();
-    let mut pair_weights = Vec::new();
+    let num_pairs = k * (k - 1) / 2;
+    let mut pair_scores = Vec::with_capacity(num_pairs);
+    let mut pair_weights = Vec::with_capacity(num_pairs);
     let mut per_tracker_sum = vec![0.0f64; k];
     let mut per_tracker_w = vec![0.0f64; k];
 
@@ -1347,20 +1285,16 @@ fn mutual_agreement_gate(
             let len_min = trackers[i].1.len().min(trackers[j].1.len()) as f64;
             let len_max = trackers[i].1.len().max(trackers[j].1.len()).max(1) as f64;
             let cnt_ratio = len_min / len_max;
+            let has_low = low_tracker_idx == Some(i) || low_tracker_idx == Some(j);
             let h_eff = if (0.40..=0.60).contains(&cnt_ratio) {
                 0.65 * h_ab.min(h_ba) + 0.35 * h_ab.max(h_ba)
-            } else if cnt_ratio < 0.85 && (low_tracker_idx == Some(i) || low_tracker_idx == Some(j))
-            {
+            } else if cnt_ratio < 0.85 && has_low {
                 0.60 * h_ab.min(h_ba) + 0.40 * h_ab.max(h_ba)
             } else {
                 h_ab.max(h_ba)
             };
             let i_sym = ((max_h - h_eff) / max_h).clamp(0.0, 1.0);
-            let pw = if low_tracker_idx == Some(i) || low_tracker_idx == Some(j) {
-                2.5
-            } else {
-                1.0
-            };
+            let pw = if has_low { 2.5 } else { 1.0 };
             pair_scores.push(i_sym);
             pair_weights.push(pw);
             per_tracker_sum[i] += i_sym * pw;
@@ -1518,10 +1452,7 @@ pub(crate) fn build_beat_features(
 
         let onset_lo = start.saturating_sub(1);
         let onset_hi = (start + 2).min(onset_flux.len());
-        let onset = onset_flux[onset_lo..onset_hi]
-            .iter()
-            .copied()
-            .fold(0.0f64, f64::max) as f32;
+        let onset = max_in_range(onset_flux, onset_lo, onset_hi) as f32;
 
         let vb_lo = start.saturating_sub(boundary_rad);
         let vb_hi = (start + boundary_rad + 1).min(total);
@@ -1612,26 +1543,25 @@ fn detect_meter_dbn(
 
     let phys_rad = ((0.032 * fps).round() as usize).clamp(1, 10);
     let med_rad = ((0.35 * fps).round() as usize).clamp(4, 60);
-    let (mut raw_low, mut raw_drum, mut raw_nov, mut raw_harm) = (
+    let (mut raw_low, mut raw_drum, mut d_nov, mut d_harm) = (
         vec![0.0; nb],
         vec![0.0; nb],
         vec![0.0; nb],
         vec![0.0; nb],
     );
+    let mut med_buf = Vec::with_capacity(med_rad * 2 + 1);
     for b in 0..nb {
         let bf = beat_frames[b].min(low_int.len() - 1);
         let lo = bf.saturating_sub(phys_rad);
         let hi = (bf + phys_rad + 1).min(low_int.len());
-        raw_low[b] = low_int[lo..hi].iter().copied().fold(0.0f64, f64::max);
-        raw_drum[b] = odf_drum[lo..hi].iter().copied().fold(0.0f64, f64::max);
-        let mix_pk = odf_mix[lo..hi].iter().copied().fold(0.0f64, f64::max);
+        raw_low[b] = max_in_range(low_int, lo, hi);
+        raw_drum[b] = max_in_range(odf_drum, lo, hi);
+        let mix_pk = max_in_range(odf_mix, lo, hi);
         let m_lo = bf.saturating_sub(med_rad);
         let m_hi = (bf + med_rad + 1).min(odf_mix.len());
-        let mut med_buf: Vec<f64> = odf_mix[m_lo..m_hi].to_vec();
-        let mid = med_buf.len() / 2;
-        let (_, med_ref, _) = med_buf.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
-        raw_nov[b] = (mix_pk / (*med_ref + 0.12)).clamp(0.0, 2.0) / 2.0;
-        raw_harm[b] = if b > 0 {
+        let med_val = slice_median(&odf_mix[m_lo..m_hi], &mut med_buf);
+        d_nov[b] = (mix_pk / (med_val + 0.12)).clamp(0.0, 2.0) / 2.0;
+        d_harm[b] = if b > 0 {
             1.0 - chroma_cosine(&beats[b - 1].chroma, &beats[b].chroma)
         } else {
             0.0
@@ -1650,8 +1580,6 @@ fn detect_meter_dbn(
     };
     let d_low = norm_by_p90(&raw_low, 0.02);
     let d_drum = norm_by_p90(&raw_drum, 0.05);
-    let d_nov = raw_nov;
-    let d_harm = raw_harm;
     let (u_low, u_drum, u_nov, u_harm) = (
         mod_gated_zscore(&d_low),
         mod_gated_zscore(&d_drum),
@@ -1675,12 +1603,9 @@ fn detect_meter_dbn(
             1.0
         }
     };
-    let rms_mod = |v: &[f64]| -> f64 {
-        (v.iter().map(|&x| x * x).sum::<f64>() / v.len().max(1) as f64).sqrt()
-    };
-    let low_mod = rms_mod(&u_low) > 0.10;
-    let drum_mod = rms_mod(&u_drum) > 0.10;
-    let harm_mod = rms_mod(&u_harm) > 0.10;
+    let low_mod = mean_square(&u_low).sqrt() > 0.10;
+    let drum_mod = mean_square(&u_drum).sqrt() > 0.10;
+    let harm_mod = mean_square(&u_harm).sqrt() > 0.10;
     if !low_mod && !drum_mod && !harm_mod {
         return (4, 0, 0.50);
     }
@@ -1751,54 +1676,55 @@ fn detect_meter_dbn(
         if nb < m + 2 || (m >= 7 && (m % 2 == 1 || m == 9) && nb < 2 * m) {
             continue;
         }
-        let mut weights = vec![0.0f64; m];
+        let mut weights = [0.0f64; 12];
         weights[0] = 1.0;
         if m >= 4 && m % 2 == 0 {
             weights[m / 2] = 0.20;
             let w_weak = -1.20 / (m - 2) as f64;
-            for (phi, w) in weights.iter_mut().enumerate() {
+            for (phi, w) in weights[..m].iter_mut().enumerate() {
                 if phi != 0 && phi != m / 2 {
                     *w = w_weak;
                 }
             }
         } else {
             let w_weak = -1.0 / (m - 1) as f64;
-            for w in weights.iter_mut().skip(1) {
-                *w = w_weak;
-            }
+            weights[1..m].fill(w_weak);
         }
 
-        let mut dp = vec![vec![f64::NEG_INFINITY; m]; nb];
-        let mut back = vec![vec![0usize; m]; nb];
+        let mut dp_prev = [f64::NEG_INFINITY; 12];
+        let mut dp_curr = [f64::NEG_INFINITY; 12];
+        let mut back = vec![0usize; nb * m];
         for phi in 0..m {
-            dp[0][phi] = weights[phi] * u_bar_accent[0];
+            dp_prev[phi] = weights[phi] * u_bar_accent[0];
         }
         for b in 1..nb {
+            let row = b * m;
             for phi in 0..m {
                 let emit = weights[phi] * u_bar_accent[b];
                 let (prev_normal, prev_stay, prev_skip) =
                     ((phi + m - 1) % m, phi, (phi + m - 2) % m);
-                let (mut best_p, mut best_v) = (prev_normal, dp[b - 1][prev_normal]);
-                let stay_v = dp[b - 1][prev_stay] - 7.0;
+                let (mut best_p, mut best_v) = (prev_normal, dp_prev[prev_normal]);
+                let stay_v = dp_prev[prev_stay] - 7.0;
                 if stay_v > best_v {
                     best_v = stay_v;
                     best_p = prev_stay;
                 }
                 if m > 2 {
-                    let skip_v = dp[b - 1][prev_skip] - 7.0;
+                    let skip_v = dp_prev[prev_skip] - 7.0;
                     if skip_v > best_v {
                         best_v = skip_v;
                         best_p = prev_skip;
                     }
                 }
-                dp[b][phi] = best_v + emit;
-                back[b][phi] = best_p;
+                dp_curr[phi] = best_v + emit;
+                back[row + phi] = best_p;
             }
+            dp_prev[..m].copy_from_slice(&dp_curr[..m]);
         }
 
         let mut cur_phi = 0usize;
-        let mut best_final = dp[nb - 1][0];
-        for (phi, &v) in dp[nb - 1].iter().enumerate().skip(1) {
+        let mut best_final = dp_prev[0];
+        for (phi, &v) in dp_prev[..m].iter().enumerate().skip(1) {
             if v > best_final {
                 best_final = v;
                 cur_phi = phi;
@@ -1807,16 +1733,15 @@ fn detect_meter_dbn(
         let mut path = vec![0usize; nb];
         path[nb - 1] = cur_phi;
         for b in (1..nb).rev() {
-            path[b - 1] = back[b][path[b]];
+            path[b - 1] = back[b * m + path[b]];
         }
 
-        let (mut phase_sum, mut phase_rhy_sum, mut phase_harm_sum, mut phase_cnt) = (
-            vec![0.0; m],
-            vec![0.0; m],
-            vec![0.0; m],
-            vec![0usize; m],
-        );
-        let (mut offset_votes, mut offset_downbeat_score) = (vec![0usize; m], vec![0.0f64; m]);
+        let mut phase_sum = [0.0f64; 12];
+        let mut phase_rhy_sum = [0.0f64; 12];
+        let mut phase_harm_sum = [0.0f64; 12];
+        let mut phase_cnt = [0usize; 12];
+        let mut offset_votes = [0usize; 12];
+        let mut offset_downbeat_score = [0.0f64; 12];
         for b in 0..nb {
             let p = path[b];
             if b > 0 && (b + 1 < nb || nb <= 6) {
@@ -1829,34 +1754,19 @@ fn detect_meter_dbn(
             let off = (b as isize - p as isize).rem_euclid(m as isize) as usize;
             offset_votes[off] += 1;
         }
-        let u_bar: Vec<f64> = (0..m)
-            .map(|p| {
-                if phase_cnt[p] > 0 {
-                    phase_sum[p] / phase_cnt[p] as f64
+        let phase_means = |sums: &[f64; 12]| -> [f64; 12] {
+            std::array::from_fn(|p| {
+                if p < m && phase_cnt[p] > 0 {
+                    sums[p] / phase_cnt[p] as f64
                 } else {
                     0.0
                 }
             })
-            .collect();
-        let u_rhy_bar: Vec<f64> = (0..m)
-            .map(|p| {
-                if phase_cnt[p] > 0 {
-                    phase_rhy_sum[p] / phase_cnt[p] as f64
-                } else {
-                    0.0
-                }
-            })
-            .collect();
-        let u_harm_bar: Vec<f64> = (0..m)
-            .map(|p| {
-                if phase_cnt[p] > 0 {
-                    phase_harm_sum[p] / phase_cnt[p] as f64
-                } else {
-                    0.0
-                }
-            })
-            .collect();
-        let u_max_other = u_bar[1..].iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        };
+        let u_bar = phase_means(&phase_sum);
+        let u_rhy_bar = phase_means(&phase_rhy_sum);
+        let u_harm_bar = phase_means(&phase_harm_sum);
+        let u_max_other = u_bar[1..m].iter().copied().fold(f64::NEG_INFINITY, f64::max);
         let contrast = if m == 4 {
             let u_mean_weak = 0.5 * (u_bar[1] + u_bar[3]);
             0.80 * (u_bar[0] - u_mean_weak) + 0.20 * (u_bar[0] - u_bar[2]).max(0.0)
@@ -1865,7 +1775,7 @@ fn detect_meter_dbn(
             0.82 * (u_bar[0] - u_mean_weak) + 0.18 * (u_bar[0] - u_bar[3]).max(0.0)
         } else if m >= 8 && m % 2 == 0 {
             let (mut weak_sum, mut weak_cnt) = (0.0, 0);
-            for (phi, &val) in u_bar.iter().enumerate() {
+            for (phi, &val) in u_bar[..m].iter().enumerate() {
                 if phi != 0 && phi != m / 2 {
                     weak_sum += val;
                     weak_cnt += 1;
@@ -1873,7 +1783,7 @@ fn detect_meter_dbn(
             }
             0.65 * (u_bar[0] - weak_sum / weak_cnt.max(1) as f64) + 0.35 * (u_bar[0] - u_max_other)
         } else if m >= 5 && m % 2 == 1 {
-            let u_mean_other = u_bar[1..].iter().sum::<f64>() / (m - 1).max(1) as f64;
+            let u_mean_other = u_bar[1..m].iter().sum::<f64>() / (m - 1).max(1) as f64;
             0.55 * (u_bar[0] - u_mean_other) + 0.45 * (u_bar[0] - u_max_other)
         } else {
             u_bar[0] - u_max_other
@@ -1885,10 +1795,8 @@ fn detect_meter_dbn(
             for div in [2usize, 3usize] {
                 if m % div == 0 && m / div >= 2 {
                     let step = m / div;
-                    if m == 6 && div == 2 && rhy_acf(3) < 0.20 && rhy_acf(6) >= 0.35 {
-                        continue;
-                    }
-                    if m == 6 && div == 3 && rhy_acf(2) < 0.20 && rhy_acf(6) >= 0.35 {
+                    let step_rhy_acf = rhy_acf(step);
+                    if m == 6 && step_rhy_acf < 0.20 && rhy_acf(6) >= 0.35 {
                         continue;
                     }
                     let (mut min_du, mut min_du_rhy, mut min_du_harm) =
@@ -1898,13 +1806,13 @@ fn detect_meter_dbn(
                         min_du_rhy = min_du_rhy.min(u_rhy_bar[0] - u_rhy_bar[k * step]);
                         min_du_harm = min_du_harm.min(u_harm_bar[0] - u_harm_bar[k * step]);
                     }
+                    let strong_4beat_subbar = m >= 8
+                        && m % 4 == 0
+                        && step_rhy_acf >= 0.70
+                        && r_bar_cache[step] >= 0.75;
                     let same_drum_subbar = even_drum_groove
-                        && rhy_acf(step) >= 0.45
-                        && (min_du_rhy < 0.55
-                            || (m >= 8
-                                && m % 4 == 0
-                                && rhy_acf(step) >= 0.70
-                                && r_bar_cache[step] >= 0.75));
+                        && step_rhy_acf >= 0.45
+                        && (min_du_rhy < 0.55 || strong_4beat_subbar);
                     let eff_du = if m >= 8 {
                         let base_du = min_du.min(min_du_rhy + 0.10);
                         if same_drum_subbar {
@@ -1934,12 +1842,7 @@ fn detect_meter_dbn(
                         0.62 * smoothstep((du_thresh - eff_du) / 0.35)
                             * smoothstep((dr_thresh - dr) / 0.09),
                     );
-                    if same_drum_subbar
-                        && m >= 8
-                        && m % 4 == 0
-                        && rhy_acf(step) >= 0.70
-                        && r_bar_cache[step] >= 0.75
-                    {
+                    if same_drum_subbar && strong_4beat_subbar {
                         sub_pen = sub_pen.max(0.62 * smoothstep((0.24 - raw_dr) / 0.10));
                     }
                 }
@@ -1971,12 +1874,12 @@ fn detect_meter_dbn(
         };
         let total_score =
             0.45 * contrast + 0.45 * r_bar - sub_pen - 0.04 * (m as f64).ln() + prior;
-        let modal_offset = offset_votes
+        let modal_offset = offset_votes[..m]
             .iter()
             .enumerate()
             .max_by_key(|&(_, &cnt)| cnt)
             .map_or(0, |(off, _)| off);
-        let best_db_off = offset_downbeat_score
+        let best_db_off = offset_downbeat_score[..m]
             .iter()
             .enumerate()
             .max_by(|a, b| a.1.total_cmp(b.1))
@@ -2028,6 +1931,196 @@ mod tests {
         analyze_rhythm(&pre, &feat, mode, &cancel).unwrap()
     }
 
+    struct TestLcg(u64);
+
+    impl TestLcg {
+        fn next_f64(&mut self) -> f64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((self.0 >> 33) as f64 / (u32::MAX as f64 / 2.0)) - 1.0
+        }
+    }
+
+    fn synth_phonk_trap(sr: u32, bpm: f64, dur: f64) -> Vec<f32> {
+        let beat_sec = 60.0 / bpm;
+        let total = (dur * sr as f64).round() as usize;
+        let mut sig = vec![0.0f32; total];
+        let mut lcg = TestLcg(0xDEAD_BEEF);
+        let mut hat_hp = 0.0f64;
+        let mut prev_n = 0.0f64;
+        for (i, s) in sig.iter_mut().enumerate() {
+            let t = i as f64 / sr as f64;
+            let in_beat_pos = (t % (beat_sec * 4.0)) / beat_sec;
+            let mut kick = 0.0;
+            for &kt in &[0.0, 2.5] {
+                let dt = (in_beat_pos - kt) * beat_sec;
+                if dt >= 0.0 && dt < 0.28 {
+                    kick += (2.0 * PI * (45.0 + 95.0 * (-dt * 40.0).exp()) * dt).sin()
+                        * (-dt * 14.0).exp()
+                        * 0.58;
+                }
+            }
+            let dt_snare = (in_beat_pos - 2.0) * beat_sec;
+            let snare = if dt_snare >= 0.0 && dt_snare < 0.15 {
+                (lcg.next_f64() * 0.25 + (2.0 * PI * 190.0 * dt_snare).sin() * 0.22)
+                    * (-dt_snare * 30.0).exp()
+            } else {
+                0.0
+            };
+            let sub16 = t % (beat_sec * 0.25);
+            let n_raw = lcg.next_f64();
+            hat_hp = 0.72 * (hat_hp + n_raw - prev_n);
+            prev_n = n_raw;
+            let hat = hat_hp * (-sub16 * 120.0).exp() * 0.22;
+            *s = (kick + snare + hat).clamp(-0.98, 0.98) as f32;
+        }
+        sig
+    }
+
+    fn synth_twostep_dnb(
+        sr: u32,
+        bpm: f64,
+        dur: f64,
+        with_hats_and_ghosts: bool,
+        reese_amp: f64,
+        lcg: &mut TestLcg,
+    ) -> Vec<f32> {
+        let beat_sec = 60.0 / bpm;
+        let total = (dur * sr as f64).round() as usize;
+        let chords = [
+            [220.0, 261.63, 329.63],
+            [196.0, 246.94, 293.66],
+            [174.61, 220.0, 261.63],
+            [164.81, 196.0, 246.94],
+        ];
+        let snares_full = [(1.0f64, 0.50f64), (3.0, 0.50), (1.75, 0.16), (3.75, 0.16)];
+        let snares_clean = [(1.0f64, 0.50f64), (3.0, 0.50)];
+        let snares: &[(f64, f64)] = if with_hats_and_ghosts {
+            &snares_full
+        } else {
+            &snares_clean
+        };
+        let mut hat_hp = 0.0f64;
+        let mut prev_n = 0.0f64;
+        let mut dnb = vec![0.0f32; total];
+        for (i, s) in dnb.iter_mut().enumerate() {
+            let t = i as f64 / sr as f64;
+            let bar_sec = beat_sec * 4.0;
+            let bar_idx = (t / bar_sec).floor() as usize;
+            let in_bar_beats = (t % bar_sec) / beat_sec;
+            let mut kick = 0.0;
+            for &kt in &[0.0f64, 2.5f64] {
+                let dt = (in_bar_beats - kt) * beat_sec;
+                if dt >= 0.0 && dt < 0.18 {
+                    kick += (2.0 * PI * (50.0 + 120.0 * (-dt * 65.0).exp()) * dt).sin()
+                        * (-dt * 38.0).exp()
+                        * 0.58;
+                }
+            }
+            let mut snare = 0.0;
+            for &(st, amp) in snares {
+                let dt = (in_bar_beats - st) * beat_sec;
+                if dt >= 0.0 && dt < 0.14 {
+                    snare += (lcg.next_f64() * 0.35 + (2.0 * PI * 210.0 * dt).sin() * 0.25)
+                        * (-dt * 32.0).exp()
+                        * amp
+                        * 2.0;
+                }
+            }
+            let hat = if with_hats_and_ghosts {
+                let n_raw = lcg.next_f64();
+                hat_hp = 0.72 * (hat_hp + n_raw - prev_n);
+                prev_n = n_raw;
+                hat_hp * (-(t % (beat_sec * 0.5)) * 110.0).exp() * 0.16
+            } else {
+                0.0
+            };
+            let ch = chords[bar_idx % 4];
+            let reese = (2.0 * PI * 55.0 * t).sin() * reese_amp
+                + ((2.0 * PI * ch[0] * t).sin() + (2.0 * PI * ch[1] * t).sin()) * 0.08;
+            *s = (kick + snare + hat + reese).clamp(-0.98, 0.98) as f32;
+        }
+        dnb
+    }
+
+    fn synth_2bar_pop(sr: u32, bpm: f64) -> Vec<f32> {
+        let beat_sec = 60.0 / bpm;
+        let total = (16.0 * sr as f64).round() as usize;
+        let chords = [[220.0, 261.63, 329.63], [174.61, 220.0, 261.63]];
+        let mut lcg = TestLcg(0x1357_2468);
+        let mut pop = vec![0.0f32; total];
+        for (i, s) in pop.iter_mut().enumerate() {
+            let t = i as f64 / sr as f64;
+            let b_idx = (t / beat_sec).floor() as usize;
+            let in_beat = t - b_idx as f64 * beat_sec;
+            let bar = (b_idx / 4) % 2;
+            let phase = b_idx % 4;
+            let kick = if phase == 0 || phase == 2 {
+                (2.0 * PI * (55.0 + 110.0 * (-in_beat * 48.0).exp()) * in_beat).sin()
+                    * (-in_beat * 28.0).exp()
+                    * 0.58
+            } else {
+                0.0
+            };
+            let snare = if phase == 1 || phase == 3 {
+                (lcg.next_f64() * 0.30 + (2.0 * PI * 200.0 * in_beat).sin() * 0.22)
+                    * (-in_beat * 30.0).exp()
+            } else {
+                0.0
+            };
+            let ch = chords[bar];
+            let pad = ((2.0 * PI * ch[0] * t).sin()
+                + 0.7 * (2.0 * PI * ch[1] * t).sin()
+                + 0.5 * (2.0 * PI * ch[2] * t).sin())
+                * 0.14;
+            *s = (kick + snare + pad).clamp(-0.98, 0.98) as f32;
+        }
+        pop
+    }
+
+    fn synth_slow_ballad(sr: u32, bpm: f64, dur: f64) -> Vec<f32> {
+        let beat_sec = 60.0 / bpm;
+        let total = (dur * sr as f64).round() as usize;
+        let chords = [
+            [261.63, 329.63, 392.00],
+            [220.00, 261.63, 329.63],
+            [174.61, 220.00, 261.63],
+            [196.00, 246.94, 293.66],
+        ];
+        let mut lcg = TestLcg(0xAAAA_5555);
+        let mut ballad = vec![0.0f32; total];
+        for (i, s) in ballad.iter_mut().enumerate() {
+            let t = i as f64 / sr as f64;
+            let b_idx = (t / beat_sec).floor() as usize;
+            let in_beat = t - b_idx as f64 * beat_sec;
+            let bar = (b_idx / 4) % 4;
+            let phase = b_idx % 4;
+            let kick = if phase == 0 || phase == 2 {
+                (2.0 * PI * (52.0 + 95.0 * (-in_beat * 42.0).exp()) * in_beat).sin()
+                    * (-in_beat * 22.0).exp()
+                    * 0.56
+            } else {
+                0.0
+            };
+            let snare = if phase == 1 || phase == 3 {
+                (lcg.next_f64() * 0.28 + (2.0 * PI * 195.0 * in_beat).sin() * 0.22)
+                    * (-in_beat * 26.0).exp()
+            } else {
+                0.0
+            };
+            let ch = chords[bar];
+            let pno = ((2.0 * PI * ch[0] * t).sin()
+                + 0.7 * (2.0 * PI * ch[1] * t).sin()
+                + 0.5 * (2.0 * PI * ch[2] * t).sin())
+                * 0.14
+                * (-in_beat * 2.5).exp();
+            *s = (kick + snare + pno).clamp(-0.98, 0.98) as f32;
+        }
+        ballad
+    }
+
     #[test]
     fn rhythm_dnb_174bpm_tracks_174_not_87() {
         let sr = 44_100u32;
@@ -2036,13 +2129,7 @@ mod tests {
         let dur = 16.0;
         let total = (dur * sr as f64).round() as usize;
         let mut sig = vec![0.0f32; total];
-        let mut lcg = 0x1122_3344u64;
-        let mut next_noise = || -> f64 {
-            lcg = lcg
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            ((lcg >> 33) as f64 / (u32::MAX as f64 / 2.0)) - 1.0
-        };
+        let mut lcg = TestLcg(0x1122_3344);
         for (i, s) in sig.iter_mut().enumerate() {
             let t = i as f64 / sr as f64;
             let beat_idx = (t / beat_sec).floor() as usize;
@@ -2056,7 +2143,7 @@ mod tests {
                 0.0
             };
             let snare = if b == 1 || b == 3 {
-                (next_noise() * 0.35 + (2.0 * PI * 215.0 * in_beat).sin() * 0.25)
+                (lcg.next_f64() * 0.35 + (2.0 * PI * 215.0 * in_beat).sin() * 0.25)
                     * (-in_beat * 34.0).exp()
             } else {
                 0.0
@@ -2082,53 +2169,7 @@ mod tests {
     #[test]
     fn rhythm_phonk_trap_75bpm_does_not_double_to_150() {
         let sr = 44_100u32;
-        let bpm = 75.0f64;
-        let beat_sec = 60.0 / bpm; // 0.8s
-        let dur = 19.2; // 6 bars
-        let total = (dur * sr as f64).round() as usize;
-        let mut sig = vec![0.0f32; total];
-        let mut lcg = 0xDEAD_BEEFu64;
-        let mut next_noise = || -> f64 {
-            lcg = lcg
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            ((lcg >> 33) as f64 / (u32::MAX as f64 / 2.0)) - 1.0
-        };
-        let mut hat_hp = 0.0f64;
-        let mut prev_n = 0.0f64;
-        for (i, s) in sig.iter_mut().enumerate() {
-            let t = i as f64 / sr as f64;
-            let bar_sec = beat_sec * 4.0;
-            let in_bar = t % bar_sec;
-            let in_beat_pos = in_bar / beat_sec;
-
-            let kick_times = [0.0, 2.5];
-            let mut kick = 0.0;
-            for &kt in &kick_times {
-                let dt = (in_beat_pos - kt) * beat_sec;
-                if dt >= 0.0 && dt < 0.28 {
-                    kick += (2.0 * PI * (45.0 + 95.0 * (-dt * 40.0).exp()) * dt).sin()
-                        * (-dt * 14.0).exp()
-                        * 0.58;
-                }
-            }
-
-            let dt_snare = (in_beat_pos - 2.0) * beat_sec;
-            let snare = if dt_snare >= 0.0 && dt_snare < 0.15 {
-                (next_noise() * 0.25 + (2.0 * PI * 190.0 * dt_snare).sin() * 0.22)
-                    * (-dt_snare * 30.0).exp()
-            } else {
-                0.0
-            };
-
-            let sub16 = t % (beat_sec * 0.25);
-            let n_raw = next_noise();
-            hat_hp = 0.72 * (hat_hp + n_raw - prev_n);
-            prev_n = n_raw;
-            let hat = hat_hp * (-sub16 * 120.0).exp() * 0.22;
-
-            *s = (kick + snare + hat).clamp(-0.98, 0.98) as f32;
-        }
+        let sig = synth_phonk_trap(sr, 75.0, 19.2);
         let r = run_stage2(vec![sig], sr, AnalysisMode::Auto);
         assert_eq!(r.regime, AnalysisRegime::Metered);
         assert!(
@@ -2233,13 +2274,7 @@ mod tests {
         }
 
         let mut sig = vec![0.0f32; total];
-        let mut lcg = 0xFACE_B00Cu64;
-        let mut next_noise = || -> f64 {
-            lcg = lcg
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            ((lcg >> 33) as f64 / (u32::MAX as f64 / 2.0)) - 1.0
-        };
+        let mut lcg = TestLcg(0xFACE_B00C);
         let mut cym_hp = 0.0f64;
         let mut prev_n = 0.0f64;
         let mut b_ptr = 0usize;
@@ -2255,7 +2290,7 @@ mod tests {
             let guitar = ((2.0 * PI * 110.0 * cur_t).sin() + 0.7 * (2.0 * PI * 165.0 * cur_t).sin())
                 .tanh()
                 * 0.24;
-            let n_raw = next_noise();
+            let n_raw = lcg.next_f64();
             cym_hp = 0.65 * (cym_hp + n_raw - prev_n);
             prev_n = n_raw;
             let cymbal = cym_hp * 0.14;
@@ -2353,55 +2388,8 @@ mod tests {
     #[test]
     fn rhythm_twostep_dnb_174_and_fast_odd_compound_avoid_quarter_and_third_collapse() {
         let sr = 44_100u32;
-        let bpm = 174.0f64;
-        let beat_sec = 60.0 / bpm;
-        let dur = 16.0f64;
-        let total = (dur * sr as f64).round() as usize;
-        let mut lcg = 0xBEEF_4321u64;
-        let mut next_noise = || -> f64 {
-            lcg = lcg
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            ((lcg >> 33) as f64 / (u32::MAX as f64 / 2.0)) - 1.0
-        };
-        let mut hat_hp = 0.0f64;
-        let mut prev_n = 0.0f64;
-        let mut dnb = vec![0.0f32; total];
-        let chords = [[220.0, 261.63, 329.63], [196.0, 246.94, 293.66], [174.61, 220.0, 261.63], [164.81, 196.0, 246.94]];
-        for (i, s) in dnb.iter_mut().enumerate() {
-            let t = i as f64 / sr as f64;
-            let bar_sec = beat_sec * 4.0;
-            let bar_idx = (t / bar_sec).floor() as usize;
-            let in_bar_beats = (t % bar_sec) / beat_sec;
-            let mut kick = 0.0;
-            for &kt in &[0.0f64, 2.5f64] {
-                let dt = (in_bar_beats - kt) * beat_sec;
-                if dt >= 0.0 && dt < 0.18 {
-                    kick += (2.0 * PI * (50.0 + 120.0 * (-dt * 65.0).exp()) * dt).sin()
-                        * (-dt * 38.0).exp()
-                        * 0.58;
-                }
-            }
-            let mut snare = 0.0;
-            for &(st, amp) in &[(1.0f64, 0.50f64), (3.0, 0.50), (1.75, 0.16), (3.75, 0.16)] {
-                let dt = (in_bar_beats - st) * beat_sec;
-                if dt >= 0.0 && dt < 0.14 {
-                    snare += (next_noise() * 0.35 + (2.0 * PI * 210.0 * dt).sin() * 0.25)
-                        * (-dt * 32.0).exp()
-                        * amp
-                        * 2.0;
-                }
-            }
-            let n_raw = next_noise();
-            hat_hp = 0.72 * (hat_hp + n_raw - prev_n);
-            prev_n = n_raw;
-            let in_eighth = t % (beat_sec * 0.5);
-            let hat = hat_hp * (-in_eighth * 110.0).exp() * 0.16;
-            let ch = chords[bar_idx % 4];
-            let reese = ((2.0 * PI * 55.0 * t).sin() * 0.24)
-                + ((2.0 * PI * ch[0] * t).sin() + (2.0 * PI * ch[1] * t).sin()) * 0.08;
-            *s = (kick + snare + hat + reese).clamp(-0.98, 0.98) as f32;
-        }
+        let mut lcg = TestLcg(0xBEEF_4321);
+        let dnb = synth_twostep_dnb(sr, 174.0, 16.0, true, 0.24, &mut lcg);
         let r_dnb = run_stage2(vec![dnb], sr, AnalysisMode::Auto);
         assert_eq!(
             r_dnb.regime,
@@ -2436,35 +2424,7 @@ mod tests {
         assert_eq!(r_68_fast.beats_per_bar, 6);
         assert_eq!(r_68_fast.downbeat_offset, 0);
 
-        // Two-step DnB 174 BPM WITHOUT ghost snares or hi-hats + 4-bar chord pad
-        let mut dnb_clean = vec![0.0f32; total];
-        for (i, s) in dnb_clean.iter_mut().enumerate() {
-            let t = i as f64 / sr as f64;
-            let bar_sec = beat_sec * 4.0;
-            let bar_idx = (t / bar_sec).floor() as usize;
-            let in_bar_beats = (t % bar_sec) / beat_sec;
-            let mut kick = 0.0;
-            for &kt in &[0.0f64, 2.5f64] {
-                let dt = (in_bar_beats - kt) * beat_sec;
-                if dt >= 0.0 && dt < 0.18 {
-                    kick += (2.0 * PI * (50.0 + 120.0 * (-dt * 65.0).exp()) * dt).sin()
-                        * (-dt * 38.0).exp()
-                        * 0.58;
-                }
-            }
-            let mut snare = 0.0;
-            for &st in &[1.0f64, 3.0f64] {
-                let dt = (in_bar_beats - st) * beat_sec;
-                if dt >= 0.0 && dt < 0.14 {
-                    snare += (next_noise() * 0.35 + (2.0 * PI * 210.0 * dt).sin() * 0.25)
-                        * (-dt * 32.0).exp();
-                }
-            }
-            let ch = chords[bar_idx % 4];
-            let reese = ((2.0 * PI * 55.0 * t).sin() * 0.24)
-                + ((2.0 * PI * ch[0] * t).sin() + (2.0 * PI * ch[1] * t).sin()) * 0.08;
-            *s = (kick + snare + reese).clamp(-0.98, 0.98) as f32;
-        }
+        let dnb_clean = synth_twostep_dnb(sr, 174.0, 16.0, false, 0.24, &mut lcg);
         let r_dnb_clean = run_stage2(vec![dnb_clean], sr, AnalysisMode::Auto);
         assert_eq!(r_dnb_clean.regime, AnalysisRegime::Metered);
         assert!(
@@ -2477,46 +2437,8 @@ mod tests {
     #[test]
     fn rhythm_four_four_with_two_bar_chords_does_not_inflate_to_eight_and_7_8_136_holds() {
         let sr = 44_100u32;
-        let bpm = 120.0f64;
-        let beat_sec = 60.0 / bpm;
-        let dur = 16.0f64;
-        let total = (dur * sr as f64).round() as usize;
-        let mut lcg = 0x1357_2468u64;
-        let mut next_noise = || -> f64 {
-            lcg = lcg
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            ((lcg >> 33) as f64 / (u32::MAX as f64 / 2.0)) - 1.0
-        };
         let chords = [[220.0, 261.63, 329.63], [174.61, 220.0, 261.63]];
-        let mut pop = vec![0.0f32; total];
-        for (i, s) in pop.iter_mut().enumerate() {
-            let t = i as f64 / sr as f64;
-            let b_idx = (t / beat_sec).floor() as usize;
-            let in_beat = t - b_idx as f64 * beat_sec;
-            let bar = (b_idx / 4) % 2;
-            let phase = b_idx % 4;
-            let kick = if phase == 0 || phase == 2 {
-                (2.0 * PI * (55.0 + 110.0 * (-in_beat * 48.0).exp()) * in_beat).sin()
-                    * (-in_beat * 28.0).exp()
-                    * 0.58
-            } else {
-                0.0
-            };
-            let snare = if phase == 1 || phase == 3 {
-                (next_noise() * 0.30 + (2.0 * PI * 200.0 * in_beat).sin() * 0.22)
-                    * (-in_beat * 30.0).exp()
-            } else {
-                0.0
-            };
-            let ch = chords[bar];
-            let pad = ((2.0 * PI * ch[0] * t).sin()
-                + 0.7 * (2.0 * PI * ch[1] * t).sin()
-                + 0.5 * (2.0 * PI * ch[2] * t).sin())
-                * 0.14;
-            *s = (kick + snare + pad).clamp(-0.98, 0.98) as f32;
-        }
-        let r_pop = run_stage2(vec![pop], sr, AnalysisMode::Auto);
+        let r_pop = run_stage2(vec![synth_2bar_pop(sr, 120.0)], sr, AnalysisMode::Auto);
         assert_eq!(r_pop.regime, AnalysisRegime::Metered);
         assert!(
             (r_pop.bpm - 120.0).abs() <= 2.0,
@@ -2539,7 +2461,6 @@ mod tests {
         assert_eq!(r_78.beats_per_bar, 7);
         assert_eq!(r_78.downbeat_offset, 2);
 
-        // 6/8 at 138 BPM with 2-bar alternating chords (must stay 6, not inflate to 12)
         let beat68 = 60.0 / 138.0;
         let tot68 = (beat68 * 6.0 * 10.0 * sr as f64).round() as usize;
         let mut sig68 = vec![0.0f32; tot68];
@@ -2579,55 +2500,7 @@ mod tests {
     #[test]
     fn rhythm_slow_ballad_62bpm_is_metered_and_cosine_ambient_pad_is_beatless_in_auto() {
         let sr = 44_100u32;
-
-        // 1. Clear 62 BPM drum+piano ballad (kick [0, 2], snare [1, 3], piano chords)
-        let bpm = 62.0f64;
-        let beat_sec = 60.0 / bpm;
-        let dur = 24.0f64;
-        let total = (dur * sr as f64).round() as usize;
-        let mut lcg = 0xAAAA_5555u64;
-        let mut next_noise = || -> f64 {
-            lcg = lcg
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            ((lcg >> 33) as f64 / (u32::MAX as f64 / 2.0)) - 1.0
-        };
-        let chords = [
-            [261.63, 329.63, 392.00],
-            [220.00, 261.63, 329.63],
-            [174.61, 220.00, 261.63],
-            [196.00, 246.94, 293.66],
-        ];
-        let mut ballad = vec![0.0f32; total];
-        for (i, s) in ballad.iter_mut().enumerate() {
-            let t = i as f64 / sr as f64;
-            let b_idx = (t / beat_sec).floor() as usize;
-            let in_beat = t - b_idx as f64 * beat_sec;
-            let bar = (b_idx / 4) % 4;
-            let phase = b_idx % 4;
-            let kick = if phase == 0 || phase == 2 {
-                (2.0 * PI * (52.0 + 95.0 * (-in_beat * 42.0).exp()) * in_beat).sin()
-                    * (-in_beat * 22.0).exp()
-                    * 0.56
-            } else {
-                0.0
-            };
-            let snare = if phase == 1 || phase == 3 {
-                (next_noise() * 0.28 + (2.0 * PI * 195.0 * in_beat).sin() * 0.22)
-                    * (-in_beat * 26.0).exp()
-            } else {
-                0.0
-            };
-            let pno_env = (-in_beat * 2.5).exp();
-            let ch = chords[bar];
-            let pno = ((2.0 * PI * ch[0] * t).sin()
-                + 0.7 * (2.0 * PI * ch[1] * t).sin()
-                + 0.5 * (2.0 * PI * ch[2] * t).sin())
-                * 0.14
-                * pno_env;
-            *s = (kick + snare + pno).clamp(-0.98, 0.98) as f32;
-        }
-        let r_ballad = run_stage2(vec![ballad], sr, AnalysisMode::Auto);
+        let r_ballad = run_stage2(vec![synth_slow_ballad(sr, 62.0, 24.0)], sr, AnalysisMode::Auto);
         assert_eq!(
             r_ballad.regime,
             AnalysisRegime::Metered,
@@ -2637,7 +2510,6 @@ mod tests {
         assert!((r_ballad.bpm - 62.0).abs() <= 2.0);
         assert_eq!(r_ballad.beats_per_bar, 4);
 
-        // 2. Smooth cosine-crossfaded pure-sine ambient pad (4.0s and 5.3s periods)
         for period_sec in [4.0f64, 5.3f64] {
             let n_amb = sr as usize * 18;
             let c0 = [174.61f64, 220.00, 261.63, 329.63];
@@ -2671,45 +2543,8 @@ mod tests {
     fn rhythm_phonk_trap_and_dnb_continuous_sweeps() {
         let sr = 44_100u32;
         for bpm in [72.0f64, 75.0, 80.0, 83.0, 85.0, 90.0] {
-            let beat_sec = 60.0 / bpm;
-            let total = (beat_sec * 24.0 * sr as f64).round() as usize;
-            let mut sig = vec![0.0f32; total];
-            let mut lcg = 0xDEAD_BEEFu64;
-            let mut next_noise = || -> f64 {
-                lcg = lcg
-                    .wrapping_mul(6364136223846793005)
-                    .wrapping_add(1442695040888963407);
-                ((lcg >> 33) as f64 / (u32::MAX as f64 / 2.0)) - 1.0
-            };
-            let mut hat_hp = 0.0f64;
-            let mut prev_n = 0.0f64;
-            for (i, s) in sig.iter_mut().enumerate() {
-                let t = i as f64 / sr as f64;
-                let in_beat_pos = (t % (beat_sec * 4.0)) / beat_sec;
-                let mut kick = 0.0;
-                for &kt in &[0.0, 2.5] {
-                    let dt = (in_beat_pos - kt) * beat_sec;
-                    if dt >= 0.0 && dt < 0.28 {
-                        kick += (2.0 * PI * (45.0 + 95.0 * (-dt * 40.0).exp()) * dt).sin()
-                            * (-dt * 14.0).exp()
-                            * 0.58;
-                    }
-                }
-                let dt_snare = (in_beat_pos - 2.0) * beat_sec;
-                let snare = if dt_snare >= 0.0 && dt_snare < 0.15 {
-                    (next_noise() * 0.25 + (2.0 * PI * 190.0 * dt_snare).sin() * 0.22)
-                        * (-dt_snare * 30.0).exp()
-                } else {
-                    0.0
-                };
-                let sub16 = t % (beat_sec * 0.25);
-                let n_raw = next_noise();
-                hat_hp = 0.72 * (hat_hp + n_raw - prev_n);
-                prev_n = n_raw;
-                let hat = hat_hp * (-sub16 * 120.0).exp() * 0.22;
-                *s = (kick + snare + hat).clamp(-0.98, 0.98) as f32;
-            }
-            let r = run_stage2(vec![sig], sr, AnalysisMode::Auto);
+            let dur = (60.0 / bpm) * 24.0;
+            let r = run_stage2(vec![synth_phonk_trap(sr, bpm, dur)], sr, AnalysisMode::Auto);
             assert_eq!(r.regime, AnalysisRegime::Metered);
             assert!(
                 (r.bpm - bpm).abs() <= 2.0,
@@ -2719,58 +2554,9 @@ mod tests {
             assert_eq!(r.beats_per_bar, 4);
         }
 
-        let chords = [
-            [220.0, 261.63, 329.63],
-            [196.0, 246.94, 293.66],
-            [174.61, 220.0, 261.63],
-            [164.81, 196.0, 246.94],
-        ];
         for bpm in [160.0f64, 164.0, 166.0, 170.0, 174.0, 178.0] {
-            let beat_sec = 60.0 / bpm;
-            let total = (16.0 * sr as f64).round() as usize;
-            let mut dnb = vec![0.0f32; total];
-            let mut lcg = 0xBEEF_4321u64;
-            let mut next_noise = || -> f64 {
-                lcg = lcg
-                    .wrapping_mul(6364136223846793005)
-                    .wrapping_add(1442695040888963407);
-                ((lcg >> 33) as f64 / (u32::MAX as f64 / 2.0)) - 1.0
-            };
-            let mut hat_hp = 0.0f64;
-            let mut prev_n = 0.0f64;
-            for (i, s) in dnb.iter_mut().enumerate() {
-                let t = i as f64 / sr as f64;
-                let bar_sec = beat_sec * 4.0;
-                let bar_idx = (t / bar_sec).floor() as usize;
-                let in_bar_beats = (t % bar_sec) / beat_sec;
-                let mut kick = 0.0;
-                for &kt in &[0.0f64, 2.5f64] {
-                    let dt = (in_bar_beats - kt) * beat_sec;
-                    if dt >= 0.0 && dt < 0.18 {
-                        kick += (2.0 * PI * (50.0 + 120.0 * (-dt * 65.0).exp()) * dt).sin()
-                            * (-dt * 38.0).exp()
-                            * 0.58;
-                    }
-                }
-                let mut snare = 0.0;
-                for &(st, amp) in &[(1.0f64, 0.50f64), (3.0, 0.50), (1.75, 0.16), (3.75, 0.16)] {
-                    let dt = (in_bar_beats - st) * beat_sec;
-                    if dt >= 0.0 && dt < 0.14 {
-                        snare += (next_noise() * 0.35 + (2.0 * PI * 210.0 * dt).sin() * 0.25)
-                            * (-dt * 32.0).exp()
-                            * amp
-                            * 2.0;
-                    }
-                }
-                let n_raw = next_noise();
-                hat_hp = 0.72 * (hat_hp + n_raw - prev_n);
-                prev_n = n_raw;
-                let hat = hat_hp * (-(t % (beat_sec * 0.5)) * 110.0).exp() * 0.16;
-                let ch = chords[bar_idx % 4];
-                let reese = (2.0 * PI * 55.0 * t).sin() * 0.34
-                    + ((2.0 * PI * ch[0] * t).sin() + (2.0 * PI * ch[1] * t).sin()) * 0.08;
-                *s = (kick + snare + hat + reese).clamp(-0.98, 0.98) as f32;
-            }
+            let mut lcg = TestLcg(0xBEEF_4321);
+            let dnb = synth_twostep_dnb(sr, bpm, 16.0, true, 0.34, &mut lcg);
             let r = run_stage2(vec![dnb], sr, AnalysisMode::Auto);
             assert_eq!(r.regime, AnalysisRegime::Metered);
             assert!(
@@ -2787,45 +2573,6 @@ mod tests {
     fn rhythm_meter_sweeps_2bar_uniform_compound_odd_and_192khz() {
         let sr = 44_100u32;
         let chords = [[220.0, 261.63, 329.63], [174.61, 220.0, 261.63]];
-        let synth_2bar_pop = |sample_rate: u32, bpm: f64| -> Vec<f32> {
-            let beat_sec = 60.0 / bpm;
-            let total = (16.0 * sample_rate as f64).round() as usize;
-            let mut lcg = 0x1357_2468u64;
-            let mut next_noise = || -> f64 {
-                lcg = lcg
-                    .wrapping_mul(6364136223846793005)
-                    .wrapping_add(1442695040888963407);
-                ((lcg >> 33) as f64 / (u32::MAX as f64 / 2.0)) - 1.0
-            };
-            let mut pop = vec![0.0f32; total];
-            for (i, s) in pop.iter_mut().enumerate() {
-                let t = i as f64 / sample_rate as f64;
-                let b_idx = (t / beat_sec).floor() as usize;
-                let in_beat = t - b_idx as f64 * beat_sec;
-                let bar = (b_idx / 4) % 2;
-                let phase = b_idx % 4;
-                let kick = if phase == 0 || phase == 2 {
-                    (2.0 * PI * (55.0 + 110.0 * (-in_beat * 48.0).exp()) * in_beat).sin()
-                        * (-in_beat * 28.0).exp()
-                        * 0.58
-                } else {
-                    0.0
-                };
-                let snare = if phase == 1 || phase == 3 {
-                    (next_noise() * 0.30 + (2.0 * PI * 200.0 * in_beat).sin() * 0.22)
-                        * (-in_beat * 30.0).exp()
-                } else {
-                    0.0
-                };
-                let ch = chords[bar];
-                let pad = ((2.0 * PI * ch[0] * t).sin()
-                    + 0.7 * (2.0 * PI * ch[1] * t).sin()
-                    + 0.5 * (2.0 * PI * ch[2] * t).sin())
-                    * 0.14;
-                *s = (kick + snare + pad).clamp(-0.98, 0.98) as f32;
-            }
-            pop
-        };
 
         for bpm in [105.0f64, 115.0, 125.0, 128.0, 132.0, 138.0] {
             let r = run_stage2(vec![synth_2bar_pop(sr, bpm)], sr, AnalysisMode::Auto);
@@ -2857,13 +2604,7 @@ mod tests {
         for bpm68 in [138.0f64, 165.0] {
             let beat68 = 60.0 / bpm68;
             let tot68 = (beat68 * 6.0 * 10.0 * sr as f64).round() as usize;
-            let mut lcg = 0x9988_7766u64;
-            let mut next_noise = || -> f64 {
-                lcg = lcg
-                    .wrapping_mul(6364136223846793005)
-                    .wrapping_add(1442695040888963407);
-                ((lcg >> 33) as f64 / (u32::MAX as f64 / 2.0)) - 1.0
-            };
+            let mut lcg = TestLcg(0x9988_7766);
             let mut hat_hp = 0.0f64;
             let mut prev_n = 0.0f64;
             let mut sig68 = vec![0.0f32; tot68];
@@ -2881,12 +2622,12 @@ mod tests {
                     0.0
                 };
                 let snare = if phase == 3 {
-                    (next_noise() * 0.25 + (2.0 * PI * 195.0 * in_beat).sin() * 0.20)
+                    (lcg.next_f64() * 0.25 + (2.0 * PI * 195.0 * in_beat).sin() * 0.20)
                         * (-in_beat * 30.0).exp()
                 } else {
                     0.0
                 };
-                let n_raw = next_noise();
+                let n_raw = lcg.next_f64();
                 hat_hp = 0.72 * (hat_hp + n_raw - prev_n);
                 prev_n = n_raw;
                 let hat = hat_hp * (-in_beat * 95.0).exp() * 0.14;
@@ -2910,52 +2651,9 @@ mod tests {
     #[test]
     fn rhythm_slow_ballad_sweep_and_beatless_ambient_variants() {
         let sr = 44_100u32;
-        let chords = [
-            [261.63, 329.63, 392.00],
-            [220.00, 261.63, 329.63],
-            [174.61, 220.00, 261.63],
-            [196.00, 246.94, 293.66],
-        ];
         for bpm in [52.0f64, 54.0, 56.0, 57.5, 59.0, 62.0, 66.0] {
-            let beat_sec = 60.0 / bpm;
             let dur = if bpm < 55.0 { 26.0 } else { 24.0 };
-            let total = (dur * sr as f64).round() as usize;
-            let mut lcg = 0xAAAA_5555u64;
-            let mut next_noise = || -> f64 {
-                lcg = lcg
-                    .wrapping_mul(6364136223846793005)
-                    .wrapping_add(1442695040888963407);
-                ((lcg >> 33) as f64 / (u32::MAX as f64 / 2.0)) - 1.0
-            };
-            let mut ballad = vec![0.0f32; total];
-            for (i, s) in ballad.iter_mut().enumerate() {
-                let t = i as f64 / sr as f64;
-                let b_idx = (t / beat_sec).floor() as usize;
-                let in_beat = t - b_idx as f64 * beat_sec;
-                let bar = (b_idx / 4) % 4;
-                let phase = b_idx % 4;
-                let kick = if phase == 0 || phase == 2 {
-                    (2.0 * PI * (52.0 + 95.0 * (-in_beat * 42.0).exp()) * in_beat).sin()
-                        * (-in_beat * 22.0).exp()
-                        * 0.56
-                } else {
-                    0.0
-                };
-                let snare = if phase == 1 || phase == 3 {
-                    (next_noise() * 0.28 + (2.0 * PI * 195.0 * in_beat).sin() * 0.22)
-                        * (-in_beat * 26.0).exp()
-                } else {
-                    0.0
-                };
-                let ch = chords[bar];
-                let pno = ((2.0 * PI * ch[0] * t).sin()
-                    + 0.7 * (2.0 * PI * ch[1] * t).sin()
-                    + 0.5 * (2.0 * PI * ch[2] * t).sin())
-                    * 0.14
-                    * (-in_beat * 2.5).exp();
-                *s = (kick + snare + pno).clamp(-0.98, 0.98) as f32;
-            }
-            let r = run_stage2(vec![ballad], sr, AnalysisMode::Auto);
+            let r = run_stage2(vec![synth_slow_ballad(sr, bpm, dur)], sr, AnalysisMode::Auto);
             assert_eq!(
                 r.regime,
                 AnalysisRegime::Metered,
@@ -2978,16 +2676,12 @@ mod tests {
         assert_eq!(r_drone.regime, AnalysisRegime::BeatlessContinuous);
         assert!(r_drone.bpm_confidence < 0.26);
 
-        let mut lcg = 0x1234_5678u64;
+        let mut lcg = TestLcg(0x1234_5678);
         let mut lp = 0.0f64;
         let ocean: Vec<f32> = (0..n_amb)
             .map(|i| {
                 let t = i as f64 / sr as f64;
-                lcg = lcg
-                    .wrapping_mul(6364136223846793005)
-                    .wrapping_add(1442695040888963407);
-                let n_raw = ((lcg >> 33) as f64 / (u32::MAX as f64 / 2.0)) - 1.0;
-                lp = 0.96 * lp + 0.04 * n_raw;
+                lp = 0.96 * lp + 0.04 * lcg.next_f64();
                 let swell = 0.45 + 0.40 * (2.0 * PI * 0.12 * t).sin();
                 (lp * swell * 0.5) as f32
             })
