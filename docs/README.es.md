@@ -15,7 +15,7 @@
 
 [English](../README.md) · [Русский](README.ru.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · **Español** · [Deutsch](README.de.md)
 
-DSP multihilo en Rust · Etiquetas WAV de bucle e Intro+Bucle · Windows, macOS y Linux · EXE portátil de 8.33 MB
+DSP multihilo en Rust · Etiquetas WAV de bucle e Intro+Bucle · Windows, macOS y Linux · EXE portátil de 8.34 MB
 
 <br/>
 
@@ -29,11 +29,11 @@ DSP multihilo en Rust · Etiquetas WAV de bucle e Intro+Bucle · Windows, macOS 
 
 **SeamForge v0.8** localiza automáticamente puntos de bucle musicalmente coherentes en pistas rítmicas, vocales, orquestales y ambientales, alinea la fase estéreo en el empalme, muestra el cruce en un osciloscopio en tiempo real y exporta archivos WAV limpios a la frecuencia de muestreo original — 100 % sin conexión, sin DLL externas y con 6 idiomas integrados.
 
-Reescrito de Electron a **Tauri v2 + Rust**, la arquitectura actual reduce la huella portátil en Windows de **~350 MB a 8.33 MB** (**~42× más ligero**, `3.48 MB` en ZIP) mientras cuadruplica la resolución temporal del análisis STFT de **46.4 ms a 11.6 ms** (**4× más preciso**).
+Construido con **Tauri v2 + Rust** (aprovechando el WebView2/WebKit del sistema operativo en lugar de empaquetar Chromium), el ejecutable portátil de Windows pesa **8.34 MB** (`3.49 MB` en ZIP) y ejecuta un flujo STFT multihilo en Rust con `hop = 512` (`11.6 ms` a 44.1 kHz).
 
 <div align="center">
 
-![Comparativa de arquitectura y tamaño de SeamForge v0.8](comparison-chart.svg)
+![Comparativa de tamaño y rendimiento DSP de SeamForge v0.8](comparison-chart.svg)
 
 </div>
 
@@ -41,15 +41,15 @@ Reescrito de Electron a **Tauri v2 + Rust**, la arquitectura actual reduce la hu
 
 ## Comparativa
 
-| Característica | **SeamForge v0.8** | SeamForge (Electron anterior) | PyMusicLooper | Audacity |
+| Característica | **SeamForge v0.8** | REAPER | PyMusicLooper | Audacity |
 | :--- | :--- | :--- | :--- | :--- |
-| **Stack y tamaño** | Tauri v2 + Rust (`8.33 MB` EXE único, `3.48 MB` ZIP) | Electron + JS (`~350 MB` portátil + caché IA opcional de `5.7 GB`) | CLI en Python / TUI opcional (requiere Python + NumPy/SciPy/librosa) | C++ / wxWidgets (instalación de `~120+ MB`) |
-| **Motor DSP** | Rust multihilo (`rustfft` + `rayon`), paso de `11.6 ms` (`hop=512`), modos Auto / Ritmo / Vocal / Ambiente | JS monohilo (`Meyda`), paso de `46.4 ms` (`hop=2048`) | Análisis musical de bucles y ataques en Python (`librosa` / SciPy) | Editor de audio general (búsqueda manual de bucles) |
-| **Búsqueda automática de bucles** | Hasta 8 candidatos (`Melodía`, `Ritmo`, `Sonido`, `Empalme`) + protección vocal + compases `2/4`–`12/8`, tempo libre y sin ritmo | Búsqueda básica de bucles | Sólida detección automática de bucles musicales | Selección manual (sin ranking por matriz de recurrencia) |
-| **Osciloscopio de empalme** | Superposición en vivo + Alineación/Suavidad + ajuste ±1/±10 ms + transición hasta `1200 ms` | Ninguno | Flujo en terminal / CLI (sin editor visual de osciloscopio) | Línea de tiempo de onda (sin superposición de fase en vivo) |
-| **Extracción directa de vídeo** | Nativa con `symphonia` (`symphonia-opus`) + Windows Media Foundation (10 contenedores, sin FFmpeg) | No (solo archivos de audio) | CLI orientado a audio (depende de decodificadores externos) | Requiere biblioteca FFmpeg opcional para la mayoría de vídeos |
-| **Reproducción y exportación** | WASAPI sin pausas (`cpal`), WAV `16-bit` (TPDF), `24-bit`, `32-bit float` a frecuencia original | Solo WAV `16-bit` remuestreado por Web Audio | Previsualización y exportación vía bibliotecas Python | Edición multipista y exportación completa |
-| **Idiomas de interfaz** | 6 integrados (`EN`, `RU`, `ZH`, `JA`, `ES`, `DE`) | Solo ruso | CLI en inglés | Interfaz de escritorio multilingüe |
+| **Stack y tamaño** | Tauri v2 + Rust (`8.34 MB` EXE único, `3.49 MB` ZIP; WebView2 del SO; macOS y Linux; MIT) | DAW nativo en C++ (`~70 MB` instalado; licencia comercial: `$60` reducida / `$225` comercial) | CLI en Python / TUI opcional (requiere Python + NumPy/SciPy/librosa; MIT) | C++ / wxWidgets (`~120 MB` instalado; GPL) |
+| **Motor DSP** | Rust multihilo (`rustfft` + `rayon`), paso de `11.6 ms` (`hop=512`), modos Auto / Ritmo / Vocal / Ambiente | Motor DAW multipista completo (FX, ReaScript, JSFX; edición manual de bucles) | Análisis musical de bucles y ataques en Python (`librosa` / SciPy) | Editor de audio general (búsqueda manual de bucles) |
+| **Búsqueda automática de bucles** | Hasta 8 candidatos compactos (puntuación global + protección vocal + compases `2/4`–`12/8`, tempo libre y sin ritmo) | Corte manual de ondas y bucles con línea de tiempo DAW, marcadores, regiones y ajuste a cuadrícula | Sólida detección automática de bucles musicales | Selección manual (sin ranking por matriz de recurrencia) |
+| **Osciloscopio de empalme** | Gráfico de empalme en vivo con zonas etiquetadas, curvas de crossfade y ajuste fino plegable (±1/±10 ms, hasta `1200 ms`) | Línea de tiempo multipista con curvas de crossfade editables (sin superposición de empalme en vivo) | Flujo en terminal / CLI (sin editor visual de osciloscopio) | Línea de tiempo de onda (sin superposición de fase en vivo) |
+| **Extracción directa de vídeo** | Nativa con `symphonia` (`symphonia-opus`) + WMF (Windows) / CoreAudio `afconvert` (macOS) + `ffmpeg` opcional | Decodificación de vídeo/audio mediante FFmpeg / VLC / backends del sistema | CLI orientado a audio (depende de decodificadores externos) | Requiere biblioteca FFmpeg opcional para la mayoría de vídeos |
+| **Reproducción y exportación** | WASAPI / CoreAudio / ALSA sin pausas (`cpal`), WAV `16/24/32-bit float` + etiquetas `smpl`+`ICMT` (`LOOPSTART`) + `Intro + Bucle` separado | Reproducción DAW multipista completa y exportación multiformato (WAV/FLAC/MP3/OGG + marcadores cue/región) | Previsualización y exportación vía bibliotecas Python | Edición multipista y exportación completa |
+| **Idiomas de interfaz** | 6 integrados (`EN`, `RU`, `ZH`, `JA`, `ES`, `DE`) | Inglés + paquetes de idioma de la comunidad | CLI en inglés | Interfaz de escritorio multilingüe |
 
 ---
 
@@ -109,8 +109,8 @@ flowchart LR
 Compilación portátil lista para Windows 10/11 (x64) — sin instalador, sin DLL adicionales y sin entornos externos:
 
 1. Abre **[GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases)**.
-2. Descarga `SeamForge-portable.zip` (`3.48 MB`) y extráelo en cualquier carpeta.
-3. Ejecuta `SeamForge.exe` (ejecutable autónomo de `8.33 MB`).
+2. Descarga `SeamForge-portable.zip` (`3.49 MB`) y extráelo en cualquier carpeta.
+3. Ejecuta `SeamForge.exe` (ejecutable autónomo de `8.34 MB`).
 
 ---
 

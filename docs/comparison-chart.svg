@@ -1,8 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 340" width="920" height="340" role="img" aria-label="SeamForge v0.8 vs Legacy Electron portable footprint and STFT temporal resolution comparison">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 340" width="920" height="340" role="img" aria-label="SeamForge v0.8 installed footprint comparison against Audacity and REAPER, and verified Rust DSP performance">
   <defs>
-    <linearGradient id="v1Bar" x1="0" y1="0" x2="1" y2="0">
+    <linearGradient id="greyBar" x1="0" y1="0" x2="1" y2="0">
       <stop offset="0%" stop-color="#4b5465"/>
       <stop offset="100%" stop-color="#353c48"/>
+    </linearGradient>
+    <linearGradient id="slateBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#5d697e"/>
+      <stop offset="100%" stop-color="#434c5e"/>
     </linearGradient>
     <linearGradient id="amberBar" x1="0" y1="0" x2="1" y2="0">
       <stop offset="0%" stop-color="#e59a3c"/>
@@ -25,72 +29,82 @@
   <g transform="translate(22, 16)">
     <rect x="0" y="0" width="22" height="22" rx="6" fill="#2a2117" stroke="#e59a3c" stroke-opacity="0.55" stroke-width="1"/>
     <path d="M4.5 11.5 L7.5 11.5 L9.5 6.5 L12.5 15.5 L14.5 10.5 L17.5 10.5" fill="none" stroke="#e59a3c" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-    <text x="32" y="15.5" class="sans" font-size="13.5" font-weight="600" fill="#eceff4">SeamForge v0.8 — Verified Architecture &amp; DSP Metrics</text>
+    <text x="32" y="15.5" class="sans" font-size="13.5" font-weight="600" fill="#eceff4">SeamForge v0.8 — Footprint &amp; Verified Rust DSP Performance</text>
   </g>
-  <text x="898" y="31.5" text-anchor="end" class="mono" font-size="11" fill="#8b949e">Legacy Electron vs v0.8 Tauri + Rust</text>
+  <text x="898" y="31.5" text-anchor="end" class="mono" font-size="11" fill="#8b949e">Tauri v2 + Rust · Windows x64</text>
 
-  <!-- Left Panel: Portable Footprint -->
+  <!-- Left Panel: Installed Footprint -->
   <rect x="20" y="54" width="432" height="216" rx="10" fill="#191c21" stroke="#272b33" stroke-width="1"/>
 
-  <text x="38" y="80" class="sans" font-size="14" font-weight="600" fill="#eceff4">Portable Footprint (MB)</text>
-  <text x="38" y="96" class="sans" font-size="11" fill="#8b949e">Verified Windows x64 build size — lower is lighter</text>
+  <text x="38" y="78" class="sans" font-size="14" font-weight="600" fill="#eceff4">Installed Footprint (MB)</text>
+  <text x="38" y="94" class="sans" font-size="11" fill="#8b949e">Typical Windows x64 footprint — lower is lighter</text>
 
-  <!-- 42x smaller callout pill -->
-  <rect x="338" y="65" width="96" height="24" rx="6" fill="#2a2117" stroke="#e59a3c" stroke-opacity="0.6" stroke-width="1"/>
-  <text x="386" y="81" text-anchor="middle" class="mono" font-size="11.5" font-weight="700" fill="#e59a3c">42× smaller</text>
+  <!-- Callout pill -->
+  <rect x="342" y="63" width="92" height="24" rx="6" fill="#2a2117" stroke="#e59a3c" stroke-opacity="0.6" stroke-width="1"/>
+  <text x="388" y="79" text-anchor="middle" class="mono" font-size="11" font-weight="700" fill="#e59a3c">8.34 MB EXE</text>
 
-  <!-- Left Row 1: Legacy Electron 350 MB -->
-  <text x="38" y="124" class="sans" font-size="12" fill="#c9d1d9">SeamForge (Legacy Electron)</text>
-  <text x="434" y="124" text-anchor="end" class="mono" font-size="12" font-weight="600" fill="#9aa3b2">350 MB</text>
-  <rect x="38" y="131" width="396" height="14" rx="4" fill="#121417" stroke="#232730" stroke-width="1"/>
-  <rect x="38" y="131" width="396" height="14" rx="4" fill="url(#v1Bar)"/>
+  <!-- Left Row 1: Audacity ~120 MB (120/120 * 396 = 396px) -->
+  <text x="38" y="118" class="sans" font-size="11.5" fill="#c9d1d9">Audacity (Desktop Install)</text>
+  <text x="434" y="118" text-anchor="end" class="mono" font-size="11.5" font-weight="600" fill="#9aa3b2">~120 MB</text>
+  <rect x="38" y="124" width="396" height="12" rx="4" fill="#121417" stroke="#232730" stroke-width="1"/>
+  <rect x="38" y="124" width="396" height="12" rx="4" fill="url(#greyBar)"/>
 
-  <!-- Left Row 2: v0.8 EXE 8.33 MB (8.33/350 * 396 = 9.41px) -->
-  <text x="38" y="172" class="sans" font-size="12" font-weight="600" fill="#eceff4">SeamForge v0.8 (Tauri + Rust EXE)</text>
-  <text x="434" y="172" text-anchor="end" class="mono" font-size="12" font-weight="700" fill="#e59a3c">8.33 MB</text>
-  <rect x="38" y="179" width="396" height="14" rx="4" fill="#121417" stroke="#232730" stroke-width="1"/>
-  <rect x="38" y="179" width="9.5" height="14" rx="3" fill="url(#amberBar)"/>
-  <text x="56" y="190" class="mono" font-size="10.5" fill="#8b949e">single standalone EXE, zero extra DLLs</text>
+  <!-- Left Row 2: REAPER ~70 MB (70/120 * 396 = 231px) -->
+  <text x="38" y="154" class="sans" font-size="11.5" fill="#c9d1d9">REAPER (Native C++ DAW)</text>
+  <text x="434" y="154" text-anchor="end" class="mono" font-size="11.5" font-weight="600" fill="#9aa3b2">~70 MB</text>
+  <rect x="38" y="160" width="396" height="12" rx="4" fill="#121417" stroke="#232730" stroke-width="1"/>
+  <rect x="38" y="160" width="231" height="12" rx="4" fill="url(#slateBar)"/>
 
-  <!-- Left Row 3: v0.8 ZIP 3.48 MB (3.48/350 * 396 = 3.93px) -->
-  <text x="38" y="220" class="sans" font-size="12" font-weight="600" fill="#eceff4">SeamForge v0.8 (ZIP Archive)</text>
-  <text x="434" y="220" text-anchor="end" class="mono" font-size="12" font-weight="700" fill="#5da3e0">3.48 MB</text>
-  <rect x="38" y="227" width="396" height="14" rx="4" fill="#121417" stroke="#232730" stroke-width="1"/>
-  <rect x="38" y="227" width="4.5" height="14" rx="2" fill="url(#blueBar)"/>
-  <text x="51" y="238" class="mono" font-size="10.5" fill="#8b949e">portable release archive (SeamForge-portable.zip)</text>
+  <!-- Left Row 3: SeamForge v0.8 Standalone EXE 8.34 MB (8.34/120 * 396 = 27.5px) -->
+  <text x="38" y="190" class="sans" font-size="11.5" font-weight="600" fill="#eceff4">SeamForge v0.8 (Standalone EXE)</text>
+  <text x="434" y="190" text-anchor="end" class="mono" font-size="11.5" font-weight="700" fill="#e59a3c">8.34 MB</text>
+  <rect x="38" y="196" width="396" height="12" rx="4" fill="#121417" stroke="#232730" stroke-width="1"/>
+  <rect x="38" y="196" width="27.5" height="12" rx="3" fill="url(#amberBar)"/>
+  <text x="74" y="205.5" class="mono" font-size="10" fill="#8b949e">single portable EXE · OS WebView2</text>
 
-  <text x="38" y="259" class="sans" font-size="10" fill="#6e7681">Legacy folder: 246 MB EXE + Chromium/FFmpeg DLLs &amp; locale paks (~350 MB)</text>
+  <!-- Left Row 4: SeamForge v0.8 Portable ZIP 3.49 MB (3.49/120 * 396 = 11.5px) -->
+  <text x="38" y="226" class="sans" font-size="11.5" font-weight="600" fill="#eceff4">SeamForge v0.8 (Portable ZIP)</text>
+  <text x="434" y="226" text-anchor="end" class="mono" font-size="11.5" font-weight="700" fill="#5da3e0">3.49 MB</text>
+  <rect x="38" y="232" width="396" height="12" rx="4" fill="#121417" stroke="#232730" stroke-width="1"/>
+  <rect x="38" y="232" width="11.5" height="12" rx="3" fill="url(#blueBar)"/>
+  <text x="58" y="241.5" class="mono" font-size="10" fill="#8b949e">SeamForge-portable.zip release archive</text>
 
-  <!-- Right Panel: STFT Temporal Resolution -->
+  <text x="38" y="261" class="sans" font-size="9.5" fill="#6e7681">Proportional scale (0–120 MB) · SeamForge relies on built-in Windows WebView2</text>
+
+  <!-- Right Panel: Verified Rust DSP Performance -->
   <rect x="468" y="54" width="432" height="216" rx="10" fill="#191c21" stroke="#272b33" stroke-width="1"/>
 
-  <text x="486" y="80" class="sans" font-size="14" font-weight="600" fill="#eceff4">STFT Temporal Resolution (ms)</text>
-  <text x="486" y="96" class="sans" font-size="11" fill="#8b949e">Analysis hop at 44.1 kHz — lower is finer</text>
+  <text x="486" y="78" class="sans" font-size="14" font-weight="600" fill="#eceff4">SeamForge v0.8 — Verified Rust DSP</text>
+  <text x="486" y="94" class="sans" font-size="11" fill="#8b949e">Measured 180 s stereo 44.1 kHz benchmark · multi-threaded</text>
 
-  <!-- 4x finer callout pill -->
-  <rect x="804" y="65" width="78" height="24" rx="6" fill="#162332" stroke="#5da3e0" stroke-opacity="0.6" stroke-width="1"/>
-  <text x="843" y="81" text-anchor="middle" class="mono" font-size="11.5" font-weight="700" fill="#5da3e0">4× finer</text>
+  <!-- Realtime callout pill -->
+  <rect x="776" y="63" width="106" height="24" rx="6" fill="#162332" stroke="#5da3e0" stroke-opacity="0.6" stroke-width="1"/>
+  <text x="829" y="79" text-anchor="middle" class="mono" font-size="11" font-weight="700" fill="#5da3e0">~359× realtime</text>
 
-  <!-- Right Row 1: Legacy JS 46.4 ms -->
-  <text x="486" y="128" class="sans" font-size="12" fill="#c9d1d9">SeamForge (Legacy JS / Meyda, hop 2048)</text>
-  <text x="882" y="128" text-anchor="end" class="mono" font-size="12" font-weight="600" fill="#9aa3b2">46.4 ms</text>
-  <rect x="486" y="135" width="396" height="16" rx="4" fill="#121417" stroke="#232730" stroke-width="1"/>
-  <rect x="486" y="135" width="396" height="16" rx="4" fill="url(#v1Bar)"/>
+  <!-- Metric Card 1: 180 s stereo runtime -->
+  <rect x="486" y="110" width="192" height="58" rx="8" fill="#121417" stroke="#232730" stroke-width="1"/>
+  <text x="500" y="129" class="sans" font-size="10.5" fill="#8b949e">180 s Stereo Analysis</text>
+  <text x="500" y="153" class="mono" font-size="16" font-weight="700" fill="#e59a3c">~0.50 s</text>
+  <text x="666" y="152" text-anchor="end" class="mono" font-size="10" fill="#8b949e">~359× realtime</text>
 
-  <!-- Right Row 2: v0.8 Rust 11.6 ms (11.6/46.4 * 396 = 99px) -->
-  <text x="486" y="179" class="sans" font-size="12" font-weight="600" fill="#eceff4">SeamForge v0.8 (Rust / rustfft, hop 512)</text>
-  <text x="882" y="179" text-anchor="end" class="mono" font-size="12" font-weight="700" fill="#5da3e0">11.6 ms</text>
-  <rect x="486" y="186" width="396" height="16" rx="4" fill="#121417" stroke="#232730" stroke-width="1"/>
-  <rect x="486" y="186" width="99" height="16" rx="4" fill="url(#blueBar)"/>
-  <text x="594" y="198" class="mono" font-size="10.5" fill="#8b949e">4× finer beat &amp; transient tracking</text>
+  <!-- Metric Card 2: STFT hop -->
+  <rect x="690" y="110" width="192" height="58" rx="8" fill="#121417" stroke="#232730" stroke-width="1"/>
+  <text x="704" y="129" class="sans" font-size="10.5" fill="#8b949e">STFT Hop (44.1 kHz)</text>
+  <text x="704" y="153" class="mono" font-size="16" font-weight="700" fill="#5da3e0">11.6 ms</text>
+  <text x="870" y="152" text-anchor="end" class="mono" font-size="10" fill="#8b949e">hop = 512</text>
 
-  <!-- Right Panel DSP Summary Box -->
-  <rect x="486" y="218" width="396" height="38" rx="7" fill="#121417" stroke="#232730" stroke-width="1"/>
-  <line x1="684" y1="226" x2="684" y2="248" stroke="#272b33" stroke-width="1"/>
-  <text x="500" y="233" class="sans" font-size="10" fill="#8b949e">DSP Engine</text>
-  <text x="500" y="248" class="mono" font-size="11" font-weight="600" fill="#eceff4">Rust rustfft + rayon</text>
-  <text x="698" y="233" class="sans" font-size="10" fill="#8b949e">Beat &amp; Phase Alignment</text>
-  <text x="698" y="248" class="mono" font-size="11" font-weight="600" fill="#e59a3c">Ellis DP · ±25 ms stereo</text>
+  <!-- Metric Card 3: Stereo Phase Alignment -->
+  <rect x="486" y="178" width="192" height="58" rx="8" fill="#121417" stroke="#232730" stroke-width="1"/>
+  <text x="500" y="197" class="sans" font-size="10.5" fill="#8b949e">Stereo Phase Alignment</text>
+  <text x="500" y="221" class="mono" font-size="16" font-weight="700" fill="#eceff4">±25 ms</text>
+  <text x="666" y="220" text-anchor="end" class="mono" font-size="10" fill="#8b949e">joint phase lock</text>
+
+  <!-- Metric Card 4: DSP Stack -->
+  <rect x="690" y="178" width="192" height="58" rx="8" fill="#121417" stroke="#232730" stroke-width="1"/>
+  <text x="704" y="197" class="sans" font-size="10.5" fill="#8b949e">DSP Compute Stack</text>
+  <text x="704" y="220" class="mono" font-size="12.5" font-weight="700" fill="#4ecb8d">Rust rustfft + rayon</text>
+
+  <text x="486" y="261" class="sans" font-size="9.5" fill="#6e7681">FFT autocorrelation · Ellis DP beat tracking · dual-band sub-bass crossfade</text>
 
   <!-- Bottom Stat Strip -->
   <rect x="20" y="284" width="880" height="40" rx="10" fill="#191c21" stroke="#272b33" stroke-width="1"/>

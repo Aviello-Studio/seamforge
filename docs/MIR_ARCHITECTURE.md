@@ -27,7 +27,7 @@ To keep MIT licensing straightforward and run natively without shipping neural r
 
 ### 2.2 Genre-by-Genre Failure Root Causes
 
-| Genre / Scenario | Primary Failure Mechanism in Legacy / External Loopers | SeamForge Mitigation |
+| Genre / Scenario | Primary Failure Mechanism in Conventional Loopers | SeamForge Mitigation |
 | :--- | :--- | :--- |
 | **Electronic (EDM, DnB, Phonk, Techno)** | A-weighting hides 30–80 Hz sub-bass; `120 BPM` prior or unconditional `<105 BPM` 2x promotion flips 75 BPM phonk to 150 BPM or 174 BPM DnB to 87 BPM; short `<18 ms` lag windows miss one full 40 Hz cycle (25 ms). | Unweighted `20–120 Hz` sub-bass features (`4096`-pt long window), octave-disambiguated `[40, 220]` BPM comb scoring kick/snare backbeat alternation, $\pm 30\text{ ms}$ low-band NCC WSOLA lag lock + dual-band crossover. |
 | **Pop / Vocal / Rap** | Chroma-only matching jumps across different lyrics on identical 4-chord progressions; naive M/S ratios fail on mono tracks (false positives on piano/guitar) and double-tracked wide vocals (false negatives); `<70 ms` crossfades clip breaths/reverb. | Multi-cue SVAD (`300–3400 Hz` sub-bass-immune ratio, vocal flatness, `80–500 Hz` autocorrelation HNR, `ΔMFCC` trajectory + context-gated consonant mask); symmetric pre+post context scoring; vocal/consonant boundary guardrail. |
@@ -38,11 +38,11 @@ To keep MIT licensing straightforward and run natively without shipping neural r
 
 ---
 
-## 3. Refactoring Summary from Legacy `src-tauri/src/dsp.rs`
+## 3. Modularization Summary (`v0.6` `src-tauri/src/dsp.rs` → `dsp/`)
 
-During modularization of the monolithic `src-tauri/src/dsp.rs`, each legacy stage was evaluated and either refined or replaced:
+During modularization of the initial monolithic `src-tauri/src/dsp.rs`, each early stage was evaluated and either refined or replaced:
 
-| Legacy `dsp.rs` Component | Decision | Rationale |
+| Initial `dsp.rs` Component | Decision | Rationale |
 | :--- | :--- | :--- |
 | **3-stage seam alignment** (sub-ms lag lock, pre-boundary quiet-pocket shift, pre-transient fade placement & final-slice `actual_corr`) | **Keep & Refine** | Eliminates 11.6 ms hop quantization and keeps kick attacks punchy; extended from `17.4 ms` / `68 ms` cap to `±30 ms` low-band WSOLA + `10–1200 ms` dual-band adaptive rendering. |
 | **`adaptive_onset_envelope`** (local-mean subtraction + p99 normalization) & **unweighted `sub_bass_db`** | **Keep & Refine** | Prevents EDM risers/cymbal crashes from squashing beats and distinguishes drops from buildups; upgraded with centered `4096`-pt long window for `<120 Hz` resolution. |

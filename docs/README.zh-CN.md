@@ -15,7 +15,7 @@
 
 [English](../README.md) · [Русский](README.ru.md) · **简体中文** · [日本語](README.ja.md) · [Español](README.es.md) · [Deutsch](README.de.md)
 
-离线多线程 Rust DSP · 游戏引擎 WAV 循环标签与前奏+循环导出 · Windows / macOS / Linux · 8.33 MB 便携版 EXE
+离线多线程 Rust DSP · 游戏引擎 WAV 循环标签与前奏+循环导出 · Windows / macOS / Linux · 8.34 MB 便携版 EXE
 
 <br/>
 
@@ -29,11 +29,11 @@
 
 **SeamForge v0.8** 能够自动在节奏、人声、管弦乐与氛围音轨中定位音乐结构契合的循环切点，在接缝处自动对齐立体声相位，提供实时接缝示波器叠加视图，并以原始采样率无损导出干净的 WAV 文件——完全离线运行，零外部 DLL 依赖，内置 6 种界面语言。
 
-从 Electron 全面重构为 **Tauri v2 + Rust** 后，新架构将 Windows 便携版体积从 **~350 MB 缩减至 8.33 MB**（**缩小约 42 倍**，ZIP 压缩包仅 `3.48 MB`），同时将 STFT 时间分辨率从 **46.4 ms 提升至 11.6 ms**（**精细度提升 4 倍**）。
+基于 **Tauri v2 + Rust** 构建（直接调用系统内置 WebView2/WebKit，无需打包 Chromium），Windows 便携版仅 **8.34 MB**（ZIP 压缩包 `3.49 MB`），并以 `hop = 512`（44.1 kHz 下为 `11.6 ms`）运行多线程 Rust STFT 分析管线。
 
 <div align="center">
 
-![SeamForge v0.8 架构与体积对比](comparison-chart.svg)
+![SeamForge v0.8 体积对比与 Rust DSP 性能](comparison-chart.svg)
 
 </div>
 
@@ -41,15 +41,15 @@
 
 ## 工具对比
 
-| 特性 | **SeamForge v0.8** | SeamForge（旧版 Electron） | PyMusicLooper | Audacity |
+| 特性 | **SeamForge v0.8** | REAPER | PyMusicLooper | Audacity |
 | :--- | :--- | :--- | :--- | :--- |
-| **技术栈与体积** | Tauri v2 + Rust（`8.33 MB` 单文件 EXE，`3.48 MB` ZIP） | Electron + JS（`~350 MB` 目录 + 可选 `5.7 GB` AI 缓存） | Python CLI / 可选 TUI（需 Python + NumPy/SciPy/librosa） | C++ / wxWidgets（`~120+ MB` 桌面安装包） |
-| **DSP 分析引擎** | 多线程 Rust（`rustfft` + `rayon`），`11.6 ms` 步长（`hop=512`），自动 / 节奏 / 人声 / 氛围多流派引擎 | 单线程 JS（`Meyda`），`46.4 ms` 步长（`hop=2048`） | Python 音乐循环与起音分析（`librosa` / SciPy） | 通用音频编辑（需手动寻找循环点） |
-| **自动音乐循环查找** | 最多 8 个候选（旋律、节奏、音色、衔接）+ 人声防切断 + 多拍号（`2/4`–`12/8`）与自由/无节拍支持 | 基础循环查找 | 强大的自动音乐循环查找能力 | 手动选区（无节拍/色度自相似矩阵排名） |
-| **可视化接缝示波器** | 实时叠加波形 + 对齐度/平滑度指示 + ±1/±10 ms 微调 + 最长 `1200 ms` 淡化 | 无 | 终端命令行工作流（无示波器接缝编辑器） | 波形时间轴（无实时接缝相位叠加） |
-| **视频直出音频** | 原生 `symphonia`（含 `symphonia-opus`）+ Windows Media Foundation（10 种容器，零 FFmpeg） | 不支持（仅音频文件） | 偏重音频的 CLI（依赖外部解码后端） | 多数视频容器需额外安装 FFmpeg 库 |
-| **播放与导出** | 无缝 WASAPI（`cpal`），原采样率 `16-bit`（TPDF）、`24-bit`、`32-bit float` WAV | 仅限 Web Audio 重采样后的 `16-bit` WAV | 通过 Python 音频库进行预览与导出 | 完整多轨编辑与多格式导出 |
-| **界面语言** | 内置 6 种（`EN`、`RU`、`ZH`、`JA`、`ES`、`DE`） | 仅俄语 | 英文 CLI | 多语言桌面界面 |
+| **技术栈与体积** | Tauri v2 + Rust（`8.34 MB` 单文件 EXE，`3.49 MB` ZIP；系统 WebView2；macOS / Linux；MIT） | 原生 C++ DAW（约 `70 MB` 安装体积；商业授权：优惠版 `$60` / 商业版 `$225`） | Python CLI / 可选 TUI（需 Python + NumPy/SciPy/librosa；MIT） | C++ / wxWidgets（`~120 MB` 桌面安装包；GPL） |
+| **DSP 分析引擎** | 多线程 Rust（`rustfft` + `rayon`），`11.6 ms` 步长（`hop=512`），自动 / 节奏 / 人声 / 氛围多流派引擎 | 完整多轨 DAW 音频引擎（实时效果器、ReaScript、JSFX；手动循环剪辑） | Python 音乐循环与起音分析（`librosa` / SciPy） | 通用音频编辑（需手动寻找循环点） |
+| **自动音乐循环查找** | 最多 8 个紧凑排序候选（单一综合质量分 + 人声防切断 + 多拍号 `2/4`–`12/8` 与自由/无节拍支持） | 依托 DAW 时间轴、标记、区域与网格吸附进行手动循环剪辑 | 强大的自动音乐循环查找能力 | 手动选区（无节拍/色度自相似矩阵排名） |
+| **可视化接缝示波器** | 带区域标注的实时接缝波形图与交叉淡化曲线 + 可折叠精细调节（±1/±10 ms，最长 `1200 ms`） | 多轨波形时间轴与可编辑交叉淡化曲线（无首尾接缝实时相位叠加） | 终端命令行工作流（无示波器接缝编辑器） | 波形时间轴（无实时接缝相位叠加） |
+| **视频直出音频** | 原生 `symphonia`（含 `symphonia-opus`）+ WMF（Windows）/ CoreAudio `afconvert`（macOS）+ 可选 `ffmpeg` | 通过 FFmpeg / VLC / 系统媒体后端解码音视频 | 偏重音频的 CLI（依赖外部解码后端） | 多数视频容器需额外安装 FFmpeg 库 |
+| **播放与导出** | 无缝 WASAPI / CoreAudio / ALSA（`cpal`），`16/24/32-bit float` WAV + `smpl`+`ICMT`（`LOOPSTART`）标签 + 拆分 `前奏 + 循环` | 完整多轨 DAW 播放与多格式渲染导出（WAV/FLAC/MP3/OGG + cue/区域标记） | 通过 Python 音频库进行预览与导出 | 完整多轨编辑与多格式导出 |
+| **界面语言** | 内置 6 种（`EN`、`RU`、`ZH`、`JA`、`ES`、`DE`） | 英文内置 + 社区语言包 | 英文 CLI | 多语言桌面界面 |
 
 ---
 
@@ -109,8 +109,8 @@ flowchart LR
 开箱即用的 Windows 10/11（x64）绿色便携版——免安装、无额外 DLL、无需外部运行时：
 
 1. 前往 **[GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases)** 页面。
-2. 下载 `SeamForge-portable.zip`（`3.48 MB`）并解压至任意目录。
-3. 直接运行 `SeamForge.exe`（`8.33 MB` 单文件可执行程序）。
+2. 下载 `SeamForge-portable.zip`（`3.49 MB`）并解压至任意目录。
+3. 直接运行 `SeamForge.exe`（`8.34 MB` 单文件可执行程序）。
 
 ---
 

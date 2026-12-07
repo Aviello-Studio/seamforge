@@ -15,7 +15,7 @@
 
 [English](../README.md) · [Русский](README.ru.md) · [简体中文](README.zh-CN.md) · **日本語** · [Español](README.es.md) · [Deutsch](README.de.md)
 
-オフライン Rust DSP · ゲーム向け WAV ループタグ & イントロ+ループ書き出し · Windows / macOS / Linux · 8.33 MB ポータブル EXE
+オフライン Rust DSP · ゲーム向け WAV ループタグ & イントロ+ループ書き出し · Windows / macOS / Linux · 8.34 MB ポータブル EXE
 
 <br/>
 
@@ -29,11 +29,11 @@
 
 **SeamForge v0.8** は、リズム・ボーカル・オーケストラ・アンビエント音源から音楽的に自然なループ境界を自動検出し、つなぎ目のステレオ位相を精密に整合、リアルタイムのシーム・オシロスコープで視覚化しながら、元のサンプルレートのままクリーンな WAV を書き出せるデスクトップスタジオです。完全オフライン動作、追加 DLL 不要、6 言語 UI を標準搭載しています。
 
-Electron から **Tauri v2 + Rust** へ全面刷新したことで、Windows ポータブル版の容量は **約 350 MB から 8.33 MB**（**約 42 分の 1**、ZIP 版は `3.48 MB`）へ大幅に軽量化され、STFT の時間分解能も **46.4 ms から 11.6 ms**（**4 倍の高精細化**）を実現しました。
+**Tauri v2 + Rust** で構築されており（Chromium を同梱せず OS 標準の WebView2/WebKit を利用）、Windows ポータブル版は **8.34 MB**（ZIP 版は `3.49 MB`）と軽量で、`hop = 512`（44.1 kHz で `11.6 ms`）のマルチスレッド Rust STFT パイプラインで解析を行います。
 
 <div align="center">
 
-![SeamForge v0.8 アーキテクチャおよび容量比較](comparison-chart.svg)
+![SeamForge v0.8 容量比較および Rust DSP 性能](comparison-chart.svg)
 
 </div>
 
@@ -41,15 +41,15 @@ Electron から **Tauri v2 + Rust** へ全面刷新したことで、Windows ポ
 
 ## 機能比較
 
-| 項目 | **SeamForge v0.8** | SeamForge（旧 Electron 版） | PyMusicLooper | Audacity |
+| 項目 | **SeamForge v0.8** | REAPER | PyMusicLooper | Audacity |
 | :--- | :--- | :--- | :--- | :--- |
-| **構成・サイズ** | Tauri v2 + Rust（`8.33 MB` 単体 EXE、`3.48 MB` ZIP） | Electron + JS（`約 350 MB` + 任意 `5.7 GB` AI キャッシュ） | Python CLI / 任意 TUI（Python + NumPy/SciPy/librosa が必要） | C++ / wxWidgets（`約 120 MB 以上` のインストール） |
-| **DSP 解析エンジン** | マルチスレッド Rust（`rustfft` + `rayon`）、`11.6 ms` ステップ（`hop=512`）、自動 / リズム / ボーカル / アンビエント対応 | シングルスレッド JS（`Meyda`）、`46.4 ms` ステップ（`hop=2048`） | Python による音楽ループ・オンセット解析（`librosa` / SciPy） | 汎用オーディオ編集（ループ点は手動探索） |
-| **音楽ループ自動検出** | 最大 8 候補（メロディ・リズム・サウンド・つなぎ目）+ ボーカル保護 + 変拍子（`2/4`–`12/8`）・自由テンポ/ビートレス対応 | 基本的なループ検出 | 高精度な自動音楽ループ検出 | 手動選択（ビート／クロマ再帰行列のランキングなし） |
-| **シーム・オシロスコープ** | リアルタイム重ね合わせ + 一致度/滑らかさ表示 + ±1/±10 ms 微調整 + 最大 `1200 ms` フェード | なし | ターミナル CLI 中心（オシロスコープ編集 UI なし） | 波形タイムライン（リアルタイム位相重ね合わせなし） |
-| **動画からの直接音声抽出** | `symphonia`（`symphonia-opus` 含む）+ Windows Media Foundation ネイティブ対応（10 コンテナ） | 非対応（音声ファイルのみ） | 音声中心の CLI（外部デコーダバックエンド依存） | 多くの動画形式には別途 FFmpeg ライブラリが必要 |
-| **再生と書き出し** | ギャップレス WASAPI（`cpal`）、原サンプルレートで `16-bit`（TPDF）・`24-bit`・`32-bit float` WAV | Web Audio リサンプル後の `16-bit` WAV のみ | Python 音声ライブラリ経由で再生・書き出し | マルチトラック編集・各種書き出し |
-| **UI 言語** | 6 言語内蔵（`EN`、`RU`、`ZH`、`JA`、`ES`、`DE`） | ロシア語のみ | 英語 CLI | 多言語デスクトップ UI |
+| **構成・サイズ** | Tauri v2 + Rust（`8.34 MB` 単体 EXE、`3.49 MB` ZIP、OS WebView2 利用、macOS / Linux 対応、MIT） | ネイティブ C++ DAW（`約 70 MB` インストール、商用ライセンス `$60` 割引 / `$225` 商用） | Python CLI / 任意 TUI（Python + NumPy/SciPy/librosa が必要、MIT） | C++ / wxWidgets（`約 120 MB` インストール、GPL） |
+| **DSP 解析エンジン** | マルチスレッド Rust（`rustfft` + `rayon`）、`11.6 ms` ステップ（`hop=512`）、自動 / リズム / ボーカル / アンビエント対応 | フル機能マルチトラック DAW エンジン（FX・ReaScript・JSFX、ループ編集は手動） | Python による音楽ループ・オンセット解析（`librosa` / SciPy） | 汎用オーディオ編集（ループ点は手動探索） |
+| **音楽ループ自動検出** | 最大 8 件のコンパクト候補（単一品質スコア + ボーカル切断防止 + 変拍子 `2/4`–`12/8`・自由テンポ/ビートレス対応） | DAW タイムライン・マーカー・リージョン・グリッド吸着による手動ループ編集 | 高精度な自動音楽ループ検出 | 手動選択（ビート／クロマ再帰行列のランキングなし） |
+| **シーム・オシロスコープ** | ゾーン表示付きライブシームグラフ・クロスフェード曲線・折りたたみ式微調整（±1/±10 ms、最大 `1200 ms`） | 編集可能なクロスフェード曲線付きマルチトラック波形（リアルタイム終端/始端重ね合わせなし） | ターミナル CLI 中心（オシロスコープ編集 UI なし） | 波形タイムライン（リアルタイム位相重ね合わせなし） |
+| **動画からの直接音声抽出** | `symphonia`（`symphonia-opus` 含む）+ WMF（Windows）/ CoreAudio `afconvert`（macOS）+ 任意 `ffmpeg` | FFmpeg / VLC / OS メディアバックエンド経由の動画・音声デコード | 音声中心の CLI（外部デコーダバックエンド依存） | 多くの動画形式には別途 FFmpeg ライブラリが必要 |
+| **再生と書き出し** | ギャップレス WASAPI / CoreAudio / ALSA（`cpal`）、`16/24/32-bit float` WAV + `smpl`+`ICMT`（`LOOPSTART`）タグ + 分割 `イントロ + ループ` | マルチトラック DAW 再生と多形式レンダリング（WAV/FLAC/MP3/OGG + cue/リージョンマーカー） | Python 音声ライブラリ経由で再生・書き出し | マルチトラック編集・各種書き出し |
+| **UI 言語** | 6 言語内蔵（`EN`、`RU`、`ZH`、`JA`、`ES`、`DE`） | 英語 + コミュニティ言語パック | 英語 CLI | 多言語デスクトップ UI |
 
 ---
 
@@ -109,8 +109,8 @@ flowchart LR
 Windows 10/11（x64）向けのポータブル実行ファイル。インストーラー・追加 DLL・外部ランタイム不要です。
 
 1. **[GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases)** を開きます。
-2. `SeamForge-portable.zip`（`3.48 MB`）をダウンロードして任意のフォルダに展開します。
-3. `SeamForge.exe`（`8.33 MB` 単体実行ファイル）を起動します。
+2. `SeamForge-portable.zip`（`3.49 MB`）をダウンロードして任意のフォルダに展開します。
+3. `SeamForge.exe`（`8.34 MB` 単体実行ファイル）を起動します。
 
 ---
 

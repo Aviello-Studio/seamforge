@@ -15,7 +15,7 @@
 
 **English** · [Русский](docs/README.ru.md) · [简体中文](docs/README.zh-CN.md) · [日本語](docs/README.ja.md) · [Español](docs/README.es.md) · [Deutsch](docs/README.de.md)
 
-Offline multi-threaded Rust DSP · Game-ready WAV loop tags & Intro+Loop export · Windows, macOS & Linux · 8.35 MiB Windows portable EXE (uses OS WebView2)
+Offline multi-threaded Rust DSP · Game-ready WAV loop tags & Intro+Loop export · Windows, macOS & Linux · 8.34 MB Windows portable EXE (uses OS WebView2)
 
 <br/>
 
@@ -29,21 +29,27 @@ Offline multi-threaded Rust DSP · Game-ready WAV loop tags & Intro+Loop export 
 
 **SeamForge v0.8** automatically discovers musically coherent loop boundaries in audio and video files across rhythmic, vocal, orchestral, and ambient material, aligns stereo phase at the splice point, renders a real-time seam oscilloscope, and exports clean WAV files with game-engine loop markers (`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`) or split `Intro + Loop` tracks at the exact original sample rate — 100% offline across **Windows, macOS, and Linux**, with 6 built-in UI languages.
 
-Built on **Tauri v2 + Rust** (relying on the OS WebView2/WebKit runtime instead of bundling Chromium or a Python/ML runtime), the portable Windows build is **8.35 MiB** (`3.50 MiB` zipped) and runs a multi-threaded Rust STFT pipeline at `hop = 512` (`11.6 ms` at 44.1 kHz).
+Built on **Tauri v2 + Rust** (relying on the OS WebView2/WebKit runtime instead of bundling Chromium), the portable Windows build is **8.34 MB** (`3.49 MB` zipped) and runs a multi-threaded Rust STFT pipeline at `hop = 512` (`11.6 ms` at 44.1 kHz).
+
+<div align="center">
+
+![SeamForge v0.8 Footprint and Verified Rust DSP Performance](docs/comparison-chart.svg)
+
+</div>
 
 ---
 
 ## Comparison
 
-| Capability | **SeamForge v0.8** | SeamForge (Legacy Electron) | PyMusicLooper | Audacity |
+| Capability | **SeamForge v0.8** | REAPER | PyMusicLooper | Audacity |
 | :--- | :--- | :--- | :--- | :--- |
-| **Stack & Footprint** | Tauri v2 + Rust (`8.35 MiB` Windows EXE, `3.50 MiB` ZIP; uses OS WebView2; macOS & Linux builds) | Electron + JS (bundled Chromium + optional AI stem cache) | Python CLI / optional TUI (requires Python + NumPy/SciPy/librosa) | C++ / wxWidgets (`~120+ MiB` desktop install) |
-| **DSP Analysis Engine** | Multi-threaded Rust (`rustfft` + `rayon`), `11.6 ms` hop (`hop=512`), multi-genre Auto / Rhythm / Vocal / Ambient engine | Single-threaded JS (`Meyda`), `46.4 ms` hop (`hop=2048`) | Python music loop & onset analysis (`librosa` / SciPy) | General-purpose audio editing (manual loop hunting) |
-| **Auto Musical Loop Finder** | Up to 8 ranked candidates (`Melody`, `Rhythm`, `Sound`, `Seam`) + vocal cut protection + odd meters (`2/4`–`12/8`) & rubato/beatless support | Basic loop search | Strong automated musical loop discovery | Manual selection (no beat/chroma recurrence loop ranking) |
-| **Visual Seam Oscilloscope** | Live end/start/blended waveform overlay, Match & Smoothness readouts, ±1/±10 ms nudge, up to `1200 ms` fade | None | Terminal / CLI workflow (no oscilloscope seam editor) | Waveform timeline (no live seam phase overlay) |
-| **Direct Video-to-Audio** | Native via `symphonia` (`symphonia-opus`) + WMF (Windows) / CoreAudio `afconvert` (macOS) + optional `ffmpeg` | No (audio files only) | Audio-focused CLI (relies on external decoder backends) | Requires optional FFmpeg library for most video containers |
-| **Playback & Export** | Gapless WASAPI / CoreAudio / ALSA (`cpal`), `16/24/32-bit float` WAV + `smpl`/`LOOPSTART` tags + split `Intro + Loop` export | Web Audio resampled `16-bit` WAV only | Loop preview & multi-format export via Python audio libs | Full multi-track editing & export |
-| **UI Languages** | 6 built-in (`EN`, `RU`, `ZH`, `JA`, `ES`, `DE`) | Russian only | English CLI | Multilingual desktop UI |
+| **Stack & Footprint** | Tauri v2 + Rust (`8.34 MB` Windows EXE, `3.49 MB` ZIP; uses OS WebView2; macOS & Linux; MIT) | C++ native DAW (`~70 MB` installed; commercial license: `$60` discounted / `$225` commercial) | Python CLI / optional TUI (requires Python + NumPy/SciPy/librosa; MIT) | C++ / wxWidgets (`~120 MB` desktop install; GPL) |
+| **DSP Analysis Engine** | Multi-threaded Rust (`rustfft` + `rayon`), `11.6 ms` hop (`hop=512`), multi-genre Auto / Rhythm / Vocal / Ambient engine | Full DAW multi-track audio engine (FX, ReaScript, JSFX; manual loop editing) | Python music loop & onset analysis (`librosa` / SciPy) | General-purpose audio editing (manual loop hunting) |
+| **Auto Musical Loop Finder** | Up to 8 compact ranked candidates (single quality score + vocal cut protection + odd meters `2/4`–`12/8` & rubato/beatless support) | Manual waveform/loop cutting with DAW timeline, markers, regions & grid snap | Strong automated musical loop discovery | Manual selection (no beat/chroma recurrence loop ranking) |
+| **Visual Seam Oscilloscope** | Live zone-labeled seam graph with live crossfade curves & collapsible Fine-tune (`±1/±10 ms` nudge, up to `1200 ms` fade) | Multi-track timeline with editable item crossfade curves (no live end/start seam overlay) | Terminal / CLI workflow (no oscilloscope seam editor) | Waveform timeline (no live seam phase overlay) |
+| **Direct Video-to-Audio** | Native via `symphonia` (`symphonia-opus`) + WMF (Windows) / CoreAudio `afconvert` (macOS) + optional `ffmpeg` | Video/audio decoding via FFmpeg / VLC / OS backends | Audio-focused CLI (relies on external decoder backends) | Requires optional FFmpeg library for most video containers |
+| **Playback & Export** | Gapless WASAPI / CoreAudio / ALSA (`cpal`), `16/24/32-bit float` WAV + `smpl`+`ICMT` (`LOOPSTART`) tags + split `Intro + Loop` | Full multi-track DAW playback & multi-format rendering (WAV/FLAC/MP3/OGG + cue/region markers) | Loop preview & multi-format export via Python audio libs | Full multi-track editing & export |
+| **UI Languages** | 6 built-in (`EN`, `RU`, `ZH`, `JA`, `ES`, `DE`) | English + community language packs | English CLI | Multilingual desktop UI |
 
 ---
 
@@ -107,7 +113,7 @@ flowchart LR
 
 Ready-to-run builds for **Windows**, **macOS**, and **Linux** are published on **[GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases)**:
 
-- **Windows 10/11 (x64 Portable):** download `SeamForge-portable.zip` (`3.50 MiB`) or standalone `SeamForge.exe` (`8.35 MiB`) — portable executable with no installer; uses the built-in Windows WebView2 runtime.
+- **Windows 10/11 (x64 Portable):** download `SeamForge-portable.zip` (`3.49 MB`) or standalone `SeamForge.exe` (`8.34 MB`) — portable executable with no installer; uses the built-in Windows WebView2 runtime.
 - **macOS & Linux:** download `.dmg` / `.app.tar.gz` (macOS) or `.AppImage` / `.deb` / `.tar.gz` (Linux) — see [docs/CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md) for platform notes and build instructions.
 
 ---

@@ -15,7 +15,7 @@
 
 [English](../README.md) · [Русский](README.ru.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [Español](README.es.md) · **Deutsch**
 
-Offline-Rust-DSP · Game-Engine WAV-Loop-Tags & Intro+Loop-Export · Windows, macOS & Linux · 8.33 MB Windows-EXE
+Offline-Rust-DSP · Game-Engine WAV-Loop-Tags & Intro+Loop-Export · Windows, macOS & Linux · 8.34 MB Windows-EXE
 
 <br/>
 
@@ -29,11 +29,11 @@ Offline-Rust-DSP · Game-Engine WAV-Loop-Tags & Intro+Loop-Export · Windows, ma
 
 **SeamForge v0.8** findet automatisch musikalisch stimmige Loop-Grenzen in rhythmischen, vokalen, orchestralen und Ambient-Aufnahmen, richtet die Stereophase am Übergang präzise aus, visualisiert die Schnittstelle live im Oszilloskop und exportiert saubere WAV-Dateien in exakter Original-Abtastrate — 100 % offline, ohne externe DLLs und mit 6 integrierten UI-Sprachen.
 
-Durch die Neuentwicklung von Electron auf **Tauri v2 + Rust** sinkt der portable Windows-Footprint von **~350 MB auf 8.33 MB** (**~42× kleiner**, `3.48 MB` als ZIP), während die zeitliche STFT-Auflösung von **46.4 ms auf 11.6 ms** vervierfacht wird (**4× feiner**).
+Aufgebaut auf **Tauri v2 + Rust** (nutzt das systemeigene WebView2/WebKit statt Chromium mitzuliefern) wiegt der portable Windows-Build nur **8.34 MB** (`3.49 MB` als ZIP) und verarbeitet Audio über eine multithreaded Rust-STFT-Pipeline mit `hop = 512` (`11.6 ms` bei 44.1 kHz).
 
 <div align="center">
 
-![SeamForge v0.8 Architektur- und Größenvergleich](comparison-chart.svg)
+![SeamForge v0.8 Größen- und Rust-DSP-Übersicht](comparison-chart.svg)
 
 </div>
 
@@ -41,15 +41,15 @@ Durch die Neuentwicklung von Electron auf **Tauri v2 + Rust** sinkt der portable
 
 ## Vergleich
 
-| Funktion | **SeamForge v0.8** | SeamForge (Altversion Electron) | PyMusicLooper | Audacity |
+| Funktion | **SeamForge v0.8** | REAPER | PyMusicLooper | Audacity |
 | :--- | :--- | :--- | :--- | :--- |
-| **Stack & Größe** | Tauri v2 + Rust (`8.33 MB` Einzel-EXE, `3.48 MB` ZIP) | Electron + JS (`~350 MB` Ordner + opt. `5.7 GB` KI-Cache) | Python-CLI / opt. TUI (erfordert Python + NumPy/SciPy/librosa) | C++ / wxWidgets (`~120+ MB` Desktop-Installation) |
-| **DSP-Analyse-Engine** | Multithreaded Rust (`rustfft` + `rayon`), `11.6 ms` Hop (`hop=512`), Auto / Rhythmus / Vokal / Ambient-Engine | Singlethreaded JS (`Meyda`), `46.4 ms` Hop (`hop=2048`) | Python-Musikanalyse für Loops & Onsets (`librosa` / SciPy) | Allgemeiner Audioeditor (manuelle Loop-Suche) |
-| **Auto-Loop-Erkennung** | Bis zu 8 Kandidaten (`Melodie`, `Rhythmus`, `Klang`, `Übergang`) + Vokalschutz + Taktarten `2/4`–`12/8`, Rubato & beatlos | Einfache Loop-Suche | Starke automatische musikalische Loop-Erkennung | Manuelle Auswahl (kein Beat-/Chroma-Rekurrenz-Ranking) |
-| **Naht-Oszilloskop** | Live-Überlagerung + Abgleich/Glätte-Anzeige + ±1/±10 ms Feintuning + bis zu `1200 ms` Fade | Nein | Terminal-/CLI-Workflow (kein visuelles Oszilloskop) | Wellenform-Timeline (kein Live-Phasen-Overlay) |
-| **Direkter Video-Import** | Nativ via `symphonia` (`symphonia-opus`) + Windows Media Foundation (10 Container, ohne FFmpeg) | Nein (nur Audiodateien) | Audio-fokussierte CLI (nutzt externe Decoder-Backends) | Erfordert optionale FFmpeg-Bibliothek für die meisten Videos |
-| **Wiedergabe & Export** | Gapless WASAPI (`cpal`), `16-bit` (TPDF), `24-bit`, `32-bit float` WAV in Originalrate | Nur über Web Audio resampeltes `16-bit` WAV | Vorschau & Export über Python-Audiobibliotheken | Vollständige Mehrspurbearbeitung & Export |
-| **UI-Sprachen** | 6 integriert (`EN`, `RU`, `ZH`, `JA`, `ES`, `DE`) | Nur Russisch | Englische CLI | Mehrsprachige Desktop-UI |
+| **Stack & Größe** | Tauri v2 + Rust (`8.34 MB` Einzel-EXE, `3.49 MB` ZIP; OS WebView2; macOS & Linux; MIT) | Native C++-DAW (`~70 MB` installiert; kommerzielle Lizenz: `$60` ermäßigt / `$225` kommerziell) | Python-CLI / opt. TUI (erfordert Python + NumPy/SciPy/librosa; MIT) | C++ / wxWidgets (`~120 MB` Desktop-Installation; GPL) |
+| **DSP-Analyse-Engine** | Multithreaded Rust (`rustfft` + `rayon`), `11.6 ms` Hop (`hop=512`), Auto / Rhythmus / Vokal / Ambient-Engine | Vollständige Mehrspur-DAW-Engine (FX, ReaScript, JSFX; manuelle Loop-Bearbeitung) | Python-Musikanalyse für Loops & Onsets (`librosa` / SciPy) | Allgemeiner Audioeditor (manuelle Loop-Suche) |
+| **Auto-Loop-Erkennung** | Bis zu 8 kompakte Kandidaten (Gesamtwert + Vokalschutz + Taktarten `2/4`–`12/8`, Rubato & beatlos) | Manuelles Schneiden mit DAW-Timeline, Markern, Regionen & Raster-Einrastung | Starke automatische musikalische Loop-Erkennung | Manuelle Auswahl (kein Beat-/Chroma-Rekurrenz-Ranking) |
+| **Naht-Oszilloskop** | Live-Nahtgraph mit Zonenbeschriftung, Crossfade-Kurven & einklappbarem Feintuning (±1/±10 ms, bis `1200 ms`) | Mehrspur-Timeline mit bearbeitbaren Item-Crossfade-Kurven (kein Live-Naht-Overlay) | Terminal-/CLI-Workflow (kein visuelles Oszilloskop) | Wellenform-Timeline (kein Live-Phasen-Overlay) |
+| **Direkter Video-Import** | Nativ via `symphonia` (`symphonia-opus`) + WMF (Windows) / CoreAudio `afconvert` (macOS) + opt. `ffmpeg` | Video-/Audio-Dekodierung über FFmpeg / VLC / OS-Backends | Audio-fokussierte CLI (nutzt externe Decoder-Backends) | Erfordert optionale FFmpeg-Bibliothek für die meisten Videos |
+| **Wiedergabe & Export** | Gapless WASAPI / CoreAudio / ALSA (`cpal`), `16/24/32-bit float` WAV + `smpl`+`ICMT`-Tags (`LOOPSTART`) + getrenntes `Intro + Loop` | Vollständige Mehrspur-Wiedergabe & Multi-Format-Rendering (WAV/FLAC/MP3/OGG + Cue-/Regionsmarker) | Vorschau & Export über Python-Audiobibliotheken | Vollständige Mehrspurbearbeitung & Export |
+| **UI-Sprachen** | 6 integriert (`EN`, `RU`, `ZH`, `JA`, `ES`, `DE`) | Englisch + Community-Sprachpakete | Englische CLI | Mehrsprachige Desktop-UI |
 
 ---
 
@@ -109,8 +109,8 @@ flowchart LR
 Sofort einsatzbereiter Windows 10/11 (x64) Portable-Build — kein Installer, keine zusätzlichen DLLs, keine externe Runtime:
 
 1. Öffne **[GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases)**.
-2. Lade `SeamForge-portable.zip` (`3.48 MB`) herunter und entpacke das Archiv.
-3. Starte `SeamForge.exe` (`8.33 MB` eigenständige Programmdatei).
+2. Lade `SeamForge-portable.zip` (`3.49 MB`) herunter und entpacke das Archiv.
+3. Starte `SeamForge.exe` (`8.34 MB` eigenständige Programmdatei).
 
 ---
 
