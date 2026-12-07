@@ -108,9 +108,54 @@ fn sanitize_f32(v: f32) -> f32 {
     if v.is_finite() { v } else { 0.0 }
 }
 
-/// Extracts zero-phase LR4 (forward-backward 2nd-order Butterworth) low-pass signal at `cutoff_hz`
-/// over `ch[slice_start..slice_start + len]` with pre/post-roll padding so phase shift is identically
-/// zero and `high = x - low` has negligible sub-bass phase-leakage.
+fn preroll_bounds(
+    ch_len: usize,
+    sr: f64,
+    slice_start: usize,
+    len: usize,
+) -> Option<(usize, usize, usize, usize)> {
+    if len == 0 || ch_len == 0 || slice_start >= ch_len {
+        return None;
+    }
+    let usable = len.min(ch_len - slice_start);
+    let pad = ((0.035 * sr).round() as usize).max(32);
+    let run_start = slice_start.saturating_sub(pad);
+    let run_end = (slice_start + usable + pad).min(ch_len);
+    if run_end <= run_start {
+        return None;
+    }
+    Some((run_start, run_end, slice_start - run_start, usable))
+}
+
+fn filtfilt_2stage(buf: &mut [f64], make_filter: impl Fn() -> Biquad2) {
+    for _ in 0..2 {
+        let mut f1 = make_filter();
+        let mut f2 = make_filter();
+        for x in buf.iter_mut() {
+            *x = f2.process(f1.process(*x));
+        }
+        buf.reverse();
+    }
+}
+
+fn blend_edge_prediction(dst: &mut [f64], pred: &[f64], blend_start: usize, from_end: bool) {
+    let n = dst.len();
+    let m_fit = pred.len().min(n / 3);
+    let blend_span = m_fit.saturating_sub(blend_start).max(1);
+    for (t, &pred_v) in pred.iter().take(m_fit).enumerate() {
+        let idx = if from_end { n - 1 - t } else { t };
+        if t < blend_start {
+            dst[idx] = pred_v;
+        } else {
+            let u = (t - blend_start) as f64 / blend_span as f64;
+            let beta = 0.5 * (1.0 - (PI * u).cos());
+            dst[idx] = (1.0 - beta) * pred_v + beta * dst[idx];
+        }
+    }
+}
+
+// Zero-phase LR4 low-pass via forward-backward 2nd-order Butterworth with pre/post-roll
+// so `high = x - low` preserves phase coherence across the crossover.
 fn extract_low_band_with_preroll(
     ch: &[f32],
     sr: f64,
@@ -119,46 +164,38 @@ fn extract_low_band_with_preroll(
     cutoff_hz: f64,
 ) -> Vec<f32> {
     let mut out = vec![0.0f32; len];
-    if len == 0 || ch.is_empty() || slice_start >= ch.len() {
+    let Some((run_start, run_end, pre, usable)) = preroll_bounds(ch.len(), sr, slice_start, len)
+    else {
         return out;
-    }
-    let usable = len.min(ch.len() - slice_start);
-    let pad = ((0.035 * sr).round() as usize).max(32);
-    let run_start = slice_start.saturating_sub(pad);
-    let run_end = (slice_start + usable + pad).min(ch.len());
-    let pre = slice_start - run_start;
+    };
     let total = run_end - run_start;
-    if total == 0 {
-        return out;
-    }
 
-    let mut fwd = vec![0.0f64; total];
+    let mut buf = vec![0.0f64; total];
     let mut lp_fwd = Biquad2::lowpass(cutoff_hz, sr);
     let init_s = sanitize_f32(ch[run_start]) as f64;
     for _ in 0..64 {
         let _ = lp_fwd.process(init_s);
     }
     for i in 0..total {
-        fwd[i] = lp_fwd.process(sanitize_f32(ch[run_start + i]) as f64);
+        buf[i] = lp_fwd.process(sanitize_f32(ch[run_start + i]) as f64);
     }
 
     let mut lp_bwd = Biquad2::lowpass(cutoff_hz, sr);
-    let tail_s = fwd[total - 1];
+    let tail_s = buf[total - 1];
     for _ in 0..64 {
         let _ = lp_bwd.process(tail_s);
     }
-    let mut bwd = vec![0.0f64; total];
     for i in (0..total).rev() {
-        bwd[i] = lp_bwd.process(fwd[i]);
+        buf[i] = lp_bwd.process(buf[i]);
     }
 
     for i in 0..usable {
-        out[i] = bwd[pre + i] as f32;
+        out[i] = buf[pre + i] as f32;
     }
     out
 }
 
-/// Extracts zero-phase 20..cutoff_hz band-limited signal for sub-bass alignment and telemetry.
+// Zero-phase forward-backward bandpass over [low_hz, high_hz] with pre/post-roll padding.
 fn extract_sub_band_with_preroll(
     ch: &[f32],
     sr: f64,
@@ -168,37 +205,29 @@ fn extract_sub_band_with_preroll(
     high_hz: f64,
 ) -> Vec<f32> {
     let mut out = vec![0.0f32; len];
-    if len == 0 || ch.is_empty() || slice_start >= ch.len() {
+    let Some((run_start, run_end, pre, usable)) = preroll_bounds(ch.len(), sr, slice_start, len)
+    else {
         return out;
-    }
-    let usable = len.min(ch.len() - slice_start);
-    let pad = ((0.035 * sr).round() as usize).max(32);
-    let run_start = slice_start.saturating_sub(pad);
-    let run_end = (slice_start + usable + pad).min(ch.len());
-    let pre = slice_start - run_start;
+    };
     let total = run_end - run_start;
-    if total == 0 {
-        return out;
-    }
 
     let mut hp_fwd = Biquad2::highpass(low_hz, sr);
     let mut lp_fwd = Biquad2::lowpass(high_hz, sr);
-    let mut fwd = vec![0.0f64; total];
+    let mut buf = vec![0.0f64; total];
     for i in 0..total {
         let y0 = hp_fwd.process(sanitize_f32(ch[run_start + i]) as f64);
-        fwd[i] = lp_fwd.process(y0);
+        buf[i] = lp_fwd.process(y0);
     }
 
     let mut hp_bwd = Biquad2::highpass(low_hz, sr);
     let mut lp_bwd = Biquad2::lowpass(high_hz, sr);
-    let mut bwd = vec![0.0f64; total];
     for i in (0..total).rev() {
-        let y0 = hp_bwd.process(fwd[i]);
-        bwd[i] = lp_bwd.process(y0);
+        let y0 = hp_bwd.process(buf[i]);
+        buf[i] = lp_bwd.process(y0);
     }
 
     for i in 0..usable {
-        out[i] = bwd[pre + i] as f32;
+        out[i] = buf[pre + i] as f32;
     }
     out
 }
@@ -354,20 +383,7 @@ fn seam_bp_20_120(signal: &[f64], sr: f64, pad_len: usize, refine_edges: bool) -
     for k in 1..=pad {
         lp_buf.push(2.0 * signal[n - 1] - signal[n - 1 - k]);
     }
-    for _ in 0..2 {
-        let mut lp = Biquad2::lowpass(140.0, sr);
-        for x in &mut lp_buf {
-            *x = lp.process(*x);
-        }
-    }
-    lp_buf.reverse();
-    for _ in 0..2 {
-        let mut lp = Biquad2::lowpass(140.0, sr);
-        for x in &mut lp_buf {
-            *x = lp.process(*x);
-        }
-    }
-    lp_buf.reverse();
+    filtfilt_2stage(&mut lp_buf, || Biquad2::lowpass(140.0, sr));
 
     let mut lp_core = lp_buf[pad..pad + n].to_vec();
     let lp0_ref = &lp_buf[pad..pad + n];
@@ -378,32 +394,11 @@ fn seam_bp_20_120(signal: &[f64], sr: f64, pad_len: usize, refine_edges: bool) -
         if w_len > (skip_dec + 38) * stride {
             let blend_start = skip_dec * stride;
             if let Some(left_pred) = burg_edge_predict_seam(&lp0_ref[0..w_len], stride, skip_dec) {
-                let m_fit = left_pred.len().min(n / 3);
-                let blend_span = m_fit.saturating_sub(blend_start).max(1);
-                for (t, &pred_v) in left_pred.iter().take(m_fit).enumerate() {
-                    if t < blend_start {
-                        lp_core[t] = pred_v;
-                    } else {
-                        let u = (t - blend_start) as f64 / blend_span as f64;
-                        let beta = 0.5 * (1.0 - (PI * u).cos());
-                        lp_core[t] = (1.0 - beta) * pred_v + beta * lp_core[t];
-                    }
-                }
+                blend_edge_prediction(&mut lp_core, &left_pred, blend_start, false);
             }
             let right_rev: Vec<f64> = lp0_ref[n - w_len..n].iter().copied().rev().collect();
             if let Some(right_pred) = burg_edge_predict_seam(&right_rev, stride, skip_dec) {
-                let m_fit = right_pred.len().min(n / 3);
-                let blend_span = m_fit.saturating_sub(blend_start).max(1);
-                for (t, &pred_v) in right_pred.iter().take(m_fit).enumerate() {
-                    let idx = n - 1 - t;
-                    if t < blend_start {
-                        lp_core[idx] = pred_v;
-                    } else {
-                        let u = (t - blend_start) as f64 / blend_span as f64;
-                        let beta = 0.5 * (1.0 - (PI * u).cos());
-                        lp_core[idx] = (1.0 - beta) * pred_v + beta * lp_core[idx];
-                    }
-                }
+                blend_edge_prediction(&mut lp_core, &right_pred, blend_start, true);
             }
         }
     }
@@ -425,20 +420,7 @@ fn seam_bp_20_120(signal: &[f64], sr: f64, pad_len: usize, refine_edges: bool) -
     hp_buf.extend_from_slice(&ac_core);
     hp_buf.extend_from_slice(&right_pad);
 
-    for _ in 0..2 {
-        let mut hp = Biquad2::highpass(14.0, sr);
-        for x in &mut hp_buf {
-            *x = hp.process(*x);
-        }
-    }
-    hp_buf.reverse();
-    for _ in 0..2 {
-        let mut hp = Biquad2::highpass(14.0, sr);
-        for x in &mut hp_buf {
-            *x = hp.process(*x);
-        }
-    }
-    hp_buf.reverse();
+    filtfilt_2stage(&mut hp_buf, || Biquad2::highpass(14.0, sr));
     hp_buf[pad..pad + n].to_vec()
 }
 
@@ -611,9 +593,31 @@ fn compute_channel_dc_offsets(
         .collect()
 }
 
-/// Renders a seamless loop using a complementary dual-band (150 Hz LR4) crossover when blending
-/// EqualPower over coherent sub-bass: keeps phase-locked sub-bass free of +3 dB bumps while
-/// preserving EqualPower energy across uncorrelated mid/high pads and reverb tails.
+fn should_use_dual_band(
+    tail_low: &[f32],
+    head_low: &[f32],
+    tail_full: &[f32],
+    head_full: &[f32],
+) -> bool {
+    let (low_corr, rms_tl, rms_hl) = pearson_and_rms(tail_low, head_low);
+    let (_, rms_tf, rms_hf) = pearson_and_rms(tail_full, head_full);
+    let low_rms = 0.5 * (rms_tl + rms_hl);
+    let full_rms = (0.5 * (rms_tf + rms_hf)).max(1e-6);
+    low_corr >= 0.55 && low_rms >= 0.08 * full_rms
+}
+
+fn build_fade_weights(fade_samples: usize, curve: CrossfadeCurve) -> Vec<(f32, f32)> {
+    (0..fade_samples)
+        .map(|i| {
+            let t = (i as f64 + 0.5) / fade_samples as f64;
+            let (fo, fi) = crossfade_weights(t, curve);
+            (fo as f32, fi as f32)
+        })
+        .collect()
+}
+
+/// Renders a seamless loop, splitting coherent sub-bass onto a constant-gain path during
+/// EqualPower crossfades to avoid +3 dB low-end bumps while keeping mid/high energy flat.
 pub fn render_seamless_loop(
     channels: &[Vec<f32>],
     sample_rate: u32,
@@ -632,22 +636,17 @@ pub fn render_seamless_loop(
     let body_end = end_idx - fade_samples;
     let dc_offsets = compute_channel_dc_offsets(channels, start_idx, end_idx);
 
-    let cg_weights: Vec<(f32, f32)> = (0..fade_samples)
-        .map(|i| {
-            let t = (i as f64 + 0.5) / fade_samples as f64;
-            let (fo, fi) = crossfade_weights(t, CrossfadeCurve::ConstantGain);
-            (fo as f32, fi as f32)
-        })
-        .collect();
-    let ep_weights: Vec<(f32, f32)> = (0..fade_samples)
-        .map(|i| {
-            let t = (i as f64 + 0.5) / fade_samples as f64;
-            let (fo, fi) = crossfade_weights(t, CrossfadeCurve::EqualPower);
-            (fo as f32, fi as f32)
-        })
-        .collect();
-
     let use_dual_band_check = curve == CrossfadeCurve::EqualPower && fade_samples >= 32;
+    let cg_weights = if curve == CrossfadeCurve::ConstantGain || use_dual_band_check {
+        build_fade_weights(fade_samples, CrossfadeCurve::ConstantGain)
+    } else {
+        Vec::new()
+    };
+    let ep_weights = if curve == CrossfadeCurve::EqualPower {
+        build_fade_weights(fade_samples, CrossfadeCurve::EqualPower)
+    } else {
+        Vec::new()
+    };
 
     let rendered_channels: Vec<Vec<f32>> = channels
         .iter()
@@ -680,15 +679,12 @@ pub fn render_seamless_loop(
                         fade_samples,
                         DUAL_BAND_CROSSOVER_HZ,
                     );
-                    let (low_corr, rms_tl, rms_hl) = pearson_and_rms(&tail_low, &head_low);
-                    let (_, rms_tf, rms_hf) = pearson_and_rms(
+                    if should_use_dual_band(
+                        &tail_low,
+                        &head_low,
                         &ch[body_end..body_end + fade_samples],
                         &ch[start_idx..start_idx + fade_samples],
-                    );
-                    let low_rms = 0.5 * (rms_tl + rms_hl);
-                    let full_rms = (0.5 * (rms_tf + rms_hf)).max(1e-6);
-
-                    if low_corr >= 0.55 && low_rms >= 0.08 * full_rms {
+                    ) {
                         for i in 0..fade_samples {
                             let t_full = sanitize_f32(ch[body_end + i]) - dc;
                             let h_full = sanitize_f32(ch[start_idx + i]) - dc;
@@ -794,7 +790,6 @@ pub fn compute_seam_preview(
         head_raw.push(sample_mono(head_origin + offset));
     }
 
-    // Check dual-band coherence for mono preview when EqualPower is active
     let mut tail_fade_low = Vec::new();
     let mut head_fade_low = Vec::new();
     let mut use_dual = false;
@@ -811,12 +806,12 @@ pub fn compute_seam_preview(
                 h_lo_mono[i] += (hl[i] - dc) * inv_ch;
             }
         }
-        let (low_corr, rms_tl, rms_hl) = pearson_and_rms(&t_lo_mono, &h_lo_mono);
-        let (_, rms_tf, rms_hf) = pearson_and_rms(
+        if should_use_dual_band(
+            &t_lo_mono,
+            &h_lo_mono,
             &tail_raw[margin..margin + fade_samples],
             &head_raw[margin..margin + fade_samples],
-        );
-        if low_corr >= 0.55 && 0.5 * (rms_tl + rms_hl) >= 0.08 * (0.5 * (rms_tf + rms_hf)).max(1e-6) {
+        ) {
             tail_fade_low = t_lo_mono;
             head_fade_low = h_lo_mono;
             use_dual = true;
@@ -1124,9 +1119,8 @@ fn downsample_waveform_curve(samples: &[f32], target_points: usize) -> Vec<f32> 
     out
 }
 
-/// DC-removed, stereo-aware zero-crossing snap within ±15 ms.
-/// Removes local per-channel DC offset before detecting rising zero crossings and balances
-/// stereo channel amplitude so multi-channel cuts avoid L/R opposition clicks.
+/// Snaps a boundary timestamp to the lowest-cost rising zero crossing in a local search window.
+/// Subtracts per-channel local DC first and penalizes stereo amplitude to avoid L/R clicks.
 pub fn snap_to_zero_crossing(channels: &[Vec<f32>], sample_rate: u32, time_sec: f64) -> f64 {
     if channels.is_empty() || channels[0].is_empty() || sample_rate == 0 || !time_sec.is_finite() {
         return time_sec.max(0.0);
@@ -1143,7 +1137,6 @@ pub fn snap_to_zero_crossing(channels: &[Vec<f32>], sample_rate: u32, time_sec: 
         return center as f64 / sr;
     }
 
-    // Estimate per-channel local DC offset over ±25 ms around center
     let dc_radius = ((0.025 * sr).round() as isize).max(radius);
     let dc_lo = (center - dc_radius).max(0) as usize;
     let dc_hi = (center + dc_radius).min(total_frames.saturating_sub(1) as isize) as usize;
@@ -1212,56 +1205,324 @@ pub fn snap_to_zero_crossing(channels: &[Vec<f32>], sample_rate: u32, time_sec: 
     chosen as f64 / sr
 }
 
-#[allow(clippy::too_many_arguments)]
-#[allow(dead_code)]
-pub(crate) fn refine_and_score_candidate(
-    data: &AudioData,
-    feat: &ExtractedFeatures,
-    raw: &RawCandidate,
-    beat_times: &[f64],
-    bpm: f64,
-    beats_per_bar: u32,
-    downbeat_offset: usize,
-    max_crossfade_ms: Option<u32>,
-) -> EvaluatedCandidate {
-    let mut fft_planner = FftPlanner::<f64>::new();
-    refine_and_score_candidate_with_planner(
-        data,
-        feat,
-        raw,
-        beat_times,
-        bpm,
-        beats_per_bar,
-        downbeat_offset,
-        max_crossfade_ms,
-        &mut fft_planner,
-    )
+pub(crate) struct TrackSeamStats {
+    track_has_vocals: bool,
+    low_onset_crispness: bool,
+    p90_rms_db: Option<f64>,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn refine_and_score_candidate_with_planner(
+impl TrackSeamStats {
+    pub(crate) fn from_features(feat: &ExtractedFeatures) -> Self {
+        let track_has_vocals = feat
+            .frames
+            .iter()
+            .map(|f| f.vocal_cut_mask)
+            .fold(0.0f32, f32::max)
+            > 0.25;
+
+        let low_onset_crispness = if feat.odf_mel_raw.len() >= 16 {
+            let mut vals: Vec<f64> = feat
+                .odf_mel_raw
+                .iter()
+                .copied()
+                .filter(|v| v.is_finite())
+                .collect();
+            if vals.len() >= 16 {
+                let mean = vals.iter().sum::<f64>() / vals.len() as f64;
+                let p95_idx = (vals.len() * 95) / 100;
+                let (_, &mut p95, _) = vals.select_nth_unstable_by(p95_idx, |a, b| a.total_cmp(b));
+                p95 / (mean + 1e-6) < 4.0
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+
+        let p90_rms_db = if feat.frames.len() >= 16 && feat.frames_per_sec > 0.0 {
+            let mut all_rms: Vec<f64> = feat
+                .frames
+                .iter()
+                .map(|f| f.rms_db as f64)
+                .filter(|v| v.is_finite() && *v > -80.0)
+                .collect();
+            if all_rms.len() >= 16 {
+                let p90_idx = (all_rms.len() * 90) / 100;
+                let (_, &mut p90, _) =
+                    all_rms.select_nth_unstable_by(p90_idx, |a, b| a.total_cmp(b));
+                Some(p90)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        Self {
+            track_has_vocals,
+            low_onset_crispness,
+            p90_rms_db,
+        }
+    }
+}
+
+struct SeamContext<'a> {
+    data: &'a AudioData,
+    feat: &'a ExtractedFeatures,
+    raw: &'a RawCandidate,
+    sr: f64,
+    total_frames: usize,
+    n_ch_f: f64,
+    avg_sub_rms: f64,
+    w_low_ncc: f64,
+}
+
+impl SeamContext<'_> {
+    fn use_sub_guard(&self) -> bool {
+        self.w_low_ncc > 0.01 && self.avg_sub_rms >= 1e-4
+    }
+}
+
+#[derive(Clone, Copy)]
+struct AdaptiveFadeConfig {
+    is_percussive: bool,
+    is_long_ambient: bool,
+    cap_ms: f64,
+    min_sub_xfade_ms: f64,
+}
+
+impl AdaptiveFadeConfig {
+    fn fade_samples(&self, corr_in: f64, period_samples: usize, sr: f64) -> usize {
+        let period_sec = period_samples as f64 / sr;
+        let raw_xf_ms = if self.is_percussive {
+            if corr_in >= 0.85 {
+                10.0 + (1.0 - corr_in) / 0.15 * 10.0
+            } else if corr_in >= 0.55 {
+                20.0 + (0.85 - corr_in) / 0.30 * 22.0
+            } else {
+                42.0 + (0.55 - corr_in.clamp(-1.0, 0.55)) / 1.55 * 36.0
+            }
+        } else if self.is_long_ambient {
+            if corr_in >= 0.82 {
+                150.0 + (1.0 - corr_in) / 0.18 * 120.0
+            } else if corr_in >= 0.45 {
+                260.0 + (0.82 - corr_in) / 0.37 * 260.0
+            } else {
+                480.0 + (0.45 - corr_in.clamp(-1.0, 0.45)) / 1.45 * 400.0
+            }
+        } else if corr_in >= 0.85 {
+            18.0 + (1.0 - corr_in) / 0.15 * 22.0
+        } else if corr_in >= 0.55 {
+            40.0 + (0.85 - corr_in) / 0.30 * 50.0
+        } else {
+            90.0 + (0.55 - corr_in.clamp(-1.0, 0.55)) / 1.55 * 80.0
+        };
+        let period_cap_factor = if self.is_long_ambient { 220.0 } else { 140.0 };
+        let max_xf_ms = (period_sec * period_cap_factor).clamp(10.0, self.cap_ms);
+        let min_xf_ms = if self.is_long_ambient {
+            100.0f64.min(max_xf_ms)
+        } else {
+            self.min_sub_xfade_ms.min(max_xf_ms)
+        };
+        let xf_ms = raw_xf_ms.clamp(min_xf_ms, max_xf_ms).round();
+        ((xf_ms / 1000.0) * sr).round() as usize
+    }
+}
+
+fn select_crossfade_curve(is_percussive: bool, corr: f64) -> CrossfadeCurve {
+    if !is_percussive && corr < 0.85 {
+        CrossfadeCurve::EqualPower
+    } else if corr >= 0.55 {
+        CrossfadeCurve::ConstantGain
+    } else {
+        CrossfadeCurve::EqualPower
+    }
+}
+
+fn place_fade_window(
+    s_refined: usize,
+    e_refined: usize,
+    mut fade_samples: usize,
+    total_frames: usize,
+) -> (usize, usize, usize) {
+    if s_refined >= fade_samples {
+        (s_refined - fade_samples, e_refined, fade_samples)
+    } else if e_refined + fade_samples <= total_frames {
+        (s_refined, e_refined + fade_samples, fade_samples)
+    } else {
+        let period = e_refined.saturating_sub(s_refined);
+        let available = s_refined.max(total_frames.saturating_sub(e_refined));
+        fade_samples = fade_samples.min(available.max((period / 6).max(1)));
+        if s_refined >= fade_samples {
+            (s_refined - fade_samples, e_refined, fade_samples)
+        } else {
+            (
+                s_refined,
+                (e_refined + fade_samples).min(total_frames),
+                fade_samples,
+            )
+        }
+    }
+}
+
+fn extract_sub_band_channels(
+    channels: &[Vec<f32>],
+    sr: f64,
+    lo: usize,
+    hi: usize,
+) -> Vec<Vec<f32>> {
+    let len = hi.saturating_sub(lo);
+    channels
+        .iter()
+        .map(|ch| extract_sub_band_with_preroll(ch, sr, lo, len, 20.0, 120.0))
+        .collect()
+}
+
+fn rms_f64(slice: &[f64]) -> f64 {
+    if slice.is_empty() {
+        return 0.0;
+    }
+    (slice.iter().map(|&x| x * x).sum::<f64>() / slice.len() as f64).sqrt()
+}
+
+fn max_vocal_mask_near(feat: &ExtractedFeatures, sample_idx: usize, sr: f64) -> f64 {
+    if feat.frames.is_empty() || feat.frames_per_sec <= 0.0 {
+        return 0.0;
+    }
+    let t = sample_idx as f64 / sr;
+    let fi = ((t * feat.frames_per_sec).round() as isize)
+        .clamp(0, feat.frames.len() as isize - 1) as usize;
+    let win_f = (0.030 * feat.frames_per_sec).ceil() as usize;
+    let lo = fi.saturating_sub(win_f);
+    let hi = (fi + win_f + 1).min(feat.frames.len());
+    feat.frames[lo..hi]
+        .iter()
+        .map(|f| f.vocal_cut_mask as f64)
+        .fold(0.0f64, f64::max)
+}
+
+fn sub_wrap_coherence_at(channels: &[Vec<f32>], sr: f64, wrap_idx: usize) -> (f64, f64) {
+    let total_frames = channels.first().map_or(0, Vec::len);
+    let half_ctx = ((0.040 * sr).round() as usize).max(32);
+    let m_fit = ((0.008 * sr).round() as usize).max(8);
+    let m_eval = ((0.004 * sr).round() as usize).max(6);
+    if wrap_idx < half_ctx || wrap_idx + half_ctx > total_frames {
+        return (1.0, 0.0);
+    }
+    let lo = wrap_idx - half_ctx;
+    let len = 2 * half_ctx;
+    let c = half_ctx;
+    let cos_lo = (std::f64::consts::TAU * 140.0 / sr).cos();
+    let cos_hi = (std::f64::consts::TAU * 18.0 / sr).cos();
+    let mut min_rho = 1.0f64;
+    let mut min_rms = f64::MAX;
+    for ch in channels {
+        let sub = extract_sub_band_with_preroll(ch, sr, lo, len, 20.0, 120.0);
+        let mut num = 0.0f64;
+        let mut den = 0.0f64;
+        let mut sq_local = 0.0f64;
+        for k in (c - m_fit)..c {
+            let x = sub[k] as f64;
+            num += x * (sub[k + 1] as f64 + sub[k - 1] as f64);
+            den += 2.0 * x * x;
+            sq_local += x * x;
+        }
+        min_rms = min_rms.min((sq_local / m_fit as f64).sqrt());
+        let cos_w = if den > 1e-12 {
+            (num / den).clamp(cos_lo, cos_hi)
+        } else {
+            (std::f64::consts::TAU * 60.0 / sr).cos()
+        };
+        let mut x_prev2 = sub[c - 2] as f64;
+        let mut x_prev1 = sub[c - 1] as f64;
+        let mut dot = 0.0f64;
+        let mut na = 0.0f64;
+        let mut np = 0.0f64;
+        for k in 0..m_eval {
+            let pred = 2.0 * cos_w * x_prev1 - x_prev2;
+            let act = sub[c + k] as f64;
+            dot += act * pred;
+            na += act * act;
+            np += pred * pred;
+            x_prev2 = x_prev1;
+            x_prev1 = pred;
+        }
+        let d_norm = (na * np).sqrt();
+        let rho = if d_norm > 1e-12 {
+            (dot / d_norm).clamp(-1.0, 1.0)
+        } else {
+            1.0
+        };
+        min_rho = min_rho.min(rho);
+    }
+    (min_rho, if min_rms == f64::MAX { 0.0 } else { min_rms })
+}
+
+fn hf_band_jump_db(channels: &[Vec<f32>], sr: f64, ns: usize, ne: usize) -> Option<f64> {
+    let total_frames = channels.first().map_or(0, Vec::len);
+    let w25 = ((0.025 * sr).round() as usize).max(16);
+    let hf_pre = ((0.030 * sr).round() as usize).max(32);
+    if ns + w25 > total_frames || ne < w25 + hf_pre || ns < hf_pre {
+        return None;
+    }
+    let band_vec = |lo_idx: usize, hi_idx: usize, ch: &[f32]| -> [f64; 3] {
+        let mut b0_hp = Biquad2::highpass(450.0, sr);
+        let mut b0_lp = Biquad2::lowpass(1000.0, sr);
+        let mut b1_hp = Biquad2::highpass(1000.0, sr);
+        let mut b1_lp = Biquad2::lowpass(2500.0, sr);
+        let mut b2_hp = Biquad2::highpass(2500.0, sr);
+        let (mut s0, mut s1, mut s2) = (0.0f64, 0.0f64, 0.0f64);
+        let active_start = hi_idx - w25;
+        for (i, &v) in ch[lo_idx..hi_idx].iter().enumerate() {
+            let x = v as f64;
+            let y0 = b0_lp.process(b0_hp.process(x));
+            let y1 = b1_lp.process(b1_hp.process(x));
+            let y2 = b2_hp.process(x);
+            if lo_idx + i >= active_start {
+                s0 += y0 * y0;
+                s1 += y1 * y1;
+                s2 += y2 * y2;
+            }
+        }
+        let inv = 1.0 / w25 as f64;
+        [(s0 * inv).sqrt(), (s1 * inv).sqrt(), (s2 * inv).sqrt()]
+    };
+
+    let (mut pre_b, mut post_b) = ([0.0f64; 3], [0.0f64; 3]);
+    for ch in channels {
+        let pe = band_vec(ne - w25 - hf_pre, ne, ch);
+        let ps = band_vec(ns - hf_pre, ns + w25, ch);
+        for k in 0..3 {
+            pre_b[k] += pe[k];
+            post_b[k] += ps[k];
+        }
+    }
+    let norm_e = (pre_b[0] * pre_b[0] + pre_b[1] * pre_b[1] + pre_b[2] * pre_b[2])
+        .sqrt()
+        .max(1e-9);
+    let norm_s = (post_b[0] * post_b[0] + post_b[1] * post_b[1] + post_b[2] * post_b[2])
+        .sqrt()
+        .max(1e-9);
+    let mut max_db = 0.0f64;
+    for k in 0..3 {
+        let db =
+            (20.0 * ((post_b[k] / norm_s + 1e-4) / (pre_b[k] / norm_e + 1e-4)).log10()).abs();
+        if db > max_db {
+            max_db = db;
+        }
+    }
+    Some(max_db)
+}
+
+fn lock_lag_stage5a(
     data: &AudioData,
     feat: &ExtractedFeatures,
     raw: &RawCandidate,
-    beat_times: &[f64],
-    bpm: f64,
-    beats_per_bar: u32,
-    downbeat_offset: usize,
-    max_crossfade_ms: Option<u32>,
-    fft_planner: &mut FftPlanner<f64>,
-) -> EvaluatedCandidate {
-    let sr = data.sample_rate as f64;
-    let total_frames = data.frame_count();
-    let duration = total_frames as f64 / sr;
-
-    let base_s = (raw.start_sec * sr)
-        .round()
-        .clamp(1.0, (total_frames.saturating_sub(2)) as f64) as isize;
-    let base_e = (raw.end_sec * sr)
-        .round()
-        .clamp((base_s + 2) as f64, (total_frames.saturating_sub(1)) as f64) as isize;
-
-    // Stage 5A: ±30 ms Sub-Band (20-120 Hz) + Full-Band WSOLA Lag Lock
+    sr: f64,
+    total_frames: usize,
+    base_s: isize,
+    base_e: isize,
+) -> (isize, f64, f64, f64) {
     let raw_period_samples = (base_e - base_s).max(32);
     let max_period_lag = (raw_period_samples / 8).max(16);
     let lag_radius = (((0.030 * sr).round() as isize)
@@ -1271,28 +1532,14 @@ pub(crate) fn refine_and_score_candidate_with_planner(
     let lag_half_win = ((0.032 * sr).round() as isize).max(24);
     let lag_coarse_step = ((0.00025 * sr).round() as isize).clamp(4, 16);
 
-    // Pre-extract local 20-120 Hz sub-band buffers around base_s and base_e
     let s_pad_lo = (base_s - lag_half_win).max(0) as usize;
     let s_pad_hi = (base_s + lag_half_win).min(total_frames as isize) as usize;
     let e_pad_lo = (base_e - lag_radius - lag_half_win).max(0) as usize;
     let e_pad_hi = (base_e + lag_radius + lag_half_win).min(total_frames as isize) as usize;
 
-    let s_sub_ch: Vec<Vec<f32>> = data
-        .channels
-        .iter()
-        .map(|ch| {
-            extract_sub_band_with_preroll(ch, sr, s_pad_lo, s_pad_hi.saturating_sub(s_pad_lo), 20.0, 120.0)
-        })
-        .collect();
-    let e_sub_ch: Vec<Vec<f32>> = data
-        .channels
-        .iter()
-        .map(|ch| {
-            extract_sub_band_with_preroll(ch, sr, e_pad_lo, e_pad_hi.saturating_sub(e_pad_lo), 20.0, 120.0)
-        })
-        .collect();
+    let s_sub_ch = extract_sub_band_channels(&data.channels, sr, s_pad_lo, s_pad_hi);
+    let e_sub_ch = extract_sub_band_channels(&data.channels, sr, e_pad_lo, e_pad_hi);
 
-    // Measure local sub-bass presence to weight sub-band vs broadband NCC smoothly
     let n_ch_f = data.channels.len().max(1) as f64;
     let (mut sub_rms_acc, mut full_rms_acc) = (0.0f64, 0.0f64);
     for (ci, ch) in data.channels.iter().enumerate() {
@@ -1385,7 +1632,6 @@ pub(crate) fn refine_and_score_candidate_with_planner(
         combined_corr - lag_pen - low_penalty
     };
 
-    // Track top 5 distinct coarse lag peaks separated by >= 3 ms
     let min_peak_sep = ((0.003 * sr).round() as isize).max(lag_coarse_step * 2);
     let mut coarse_samples: Vec<(isize, f64)> = Vec::new();
     let mut l = -lag_radius;
@@ -1423,10 +1669,17 @@ pub(crate) fn refine_and_score_candidate_with_planner(
         }
     }
 
-    let locked_e = base_e + best_lag;
+    (base_e + best_lag, avg_sub_rms, sub_ratio, w_low_ncc)
+}
 
-    // Stage 5B: Pre-boundary quiet-pocket / pre-transient joint shift with 20-120 Hz guard
-    let (pre_radius, post_radius) = if raw.is_percussive {
+fn shift_quiet_pocket_stage5b(
+    ctx: &SeamContext<'_>,
+    base_s: isize,
+    locked_e: isize,
+) -> (usize, usize, f64, f64, isize) {
+    let sr = ctx.sr;
+    let total_frames = ctx.total_frames;
+    let (pre_radius, post_radius) = if ctx.raw.is_percussive {
         (
             ((0.014 * sr).round() as isize).max(1),
             ((0.004 * sr).round() as isize).max(1),
@@ -1442,14 +1695,15 @@ pub(crate) fn refine_and_score_candidate_with_planner(
     let onset_adj_samples = ((0.012 * sr).round() as isize).max(1);
     let post_lookahead = ((0.025 * sr).round() as usize).max(8);
     let ref_lo = (base_s - pre_radius - eval_win).max(0) as usize;
-    let ref_hi = (base_s + post_radius + post_lookahead as isize).min(total_frames as isize) as usize;
+    let ref_hi =
+        (base_s + post_radius + post_lookahead as isize).min(total_frames as isize) as usize;
     let local_ref_rms = if ref_hi > ref_lo {
         let mut r_acc = 0.0f64;
-        for ch in &data.channels {
+        for ch in &ctx.data.channels {
             let (_, rr, _) = pearson_and_rms(&ch[ref_lo..ref_hi], &ch[ref_lo..ref_hi]);
             r_acc += rr;
         }
-        (r_acc / n_ch_f).max(1e-5)
+        (r_acc / ctx.n_ch_f).max(1e-5)
     } else {
         1e-5
     };
@@ -1458,24 +1712,14 @@ pub(crate) fn refine_and_score_candidate_with_planner(
     let sb_s_hi = (base_s + post_radius + sub_half_5b).min(total_frames as isize) as usize;
     let sb_e_lo = (locked_e - pre_radius - sub_half_5b).max(0) as usize;
     let sb_e_hi = (locked_e + post_radius + sub_half_5b).min(total_frames as isize) as usize;
-    let use_5b_sub = w_low_ncc > 0.01 && avg_sub_rms >= 1e-4;
-    let sb_s_sub: Vec<Vec<f32>> = if use_5b_sub {
-        data.channels
-            .iter()
-            .map(|ch| {
-                extract_sub_band_with_preroll(ch, sr, sb_s_lo, sb_s_hi.saturating_sub(sb_s_lo), 20.0, 120.0)
-            })
-            .collect()
+    let use_5b_sub = ctx.use_sub_guard();
+    let sb_s_sub = if use_5b_sub {
+        extract_sub_band_channels(&ctx.data.channels, sr, sb_s_lo, sb_s_hi)
     } else {
         Vec::new()
     };
-    let sb_e_sub: Vec<Vec<f32>> = if use_5b_sub {
-        data.channels
-            .iter()
-            .map(|ch| {
-                extract_sub_band_with_preroll(ch, sr, sb_e_lo, sb_e_hi.saturating_sub(sb_e_lo), 20.0, 120.0)
-            })
-            .collect()
+    let sb_e_sub = if use_5b_sub {
+        extract_sub_band_channels(&ctx.data.channels, sr, sb_e_lo, sb_e_hi)
     } else {
         Vec::new()
     };
@@ -1506,7 +1750,7 @@ pub(crate) fn refine_and_score_candidate_with_planner(
         let mut post_rms_sum = 0.0f64;
 
         let post_hi = (su + post_lookahead).min(total_frames);
-        for ch in &data.channels {
+        for ch in &ctx.data.channels {
             let a = &ch[e_lo..eu];
             let b = &ch[s_lo..su];
             let (corr, rms_a, rms_b) = pearson_and_rms(a, b);
@@ -1529,7 +1773,7 @@ pub(crate) fn refine_and_score_candidate_with_planner(
             }
         }
 
-        let avg_corr = corr_sum / n_ch_f;
+        let avg_corr = corr_sum / ctx.n_ch_f;
         let stereo_corr = (0.55 * corr_min + 0.45 * avg_corr).clamp(-1.0, 1.0);
 
         let s_back = sub_half_5b.min(s).min(e);
@@ -1550,7 +1794,7 @@ pub(crate) fn refine_and_score_candidate_with_planner(
             let mut lmin = 1.0f64;
             let so = s_sub_lo - sb_s_lo;
             let eo = e_sub_lo - sb_e_lo;
-            for ci in 0..data.channels.len() {
+            for ci in 0..ctx.data.channels.len() {
                 let (lc, _, _) = pearson_and_rms(
                     &sb_e_sub[ci][eo..eo + sub_len],
                     &sb_s_sub[ci][so..so + sub_len],
@@ -1560,28 +1804,28 @@ pub(crate) fn refine_and_score_candidate_with_planner(
                     lmin = lc;
                 }
             }
-            Some((0.55 * lmin + 0.45 * (lsum / n_ch_f)).clamp(-1.0, 1.0))
+            Some((0.55 * lmin + 0.45 * (lsum / ctx.n_ch_f)).clamp(-1.0, 1.0))
         } else {
             None
         };
 
         let eff_corr = match sub_stereo_opt {
-            Some(sub_stereo) => w_low_ncc * sub_stereo + (1.0 - w_low_ncc) * stereo_corr,
+            Some(sub_stereo) => ctx.w_low_ncc * sub_stereo + (1.0 - ctx.w_low_ncc) * stereo_corr,
             None => stereo_corr,
         };
         let phase_unit = (eff_corr + 1.0) * 0.5;
-        let amp_cont = (-(amp_err_sum / n_ch_f) * 0.8).exp();
-        let slope_cont = (-(slope_err_sum / n_ch_f) * 0.5).exp();
-        let avg_pocket_rms = pocket_rms_sum / n_ch_f;
-        let avg_post_rms = post_rms_sum / n_ch_f;
-        let quiet_pocket = if raw.is_percussive {
+        let amp_cont = (-(amp_err_sum / ctx.n_ch_f) * 0.8).exp();
+        let slope_cont = (-(slope_err_sum / ctx.n_ch_f) * 0.5).exp();
+        let avg_pocket_rms = pocket_rms_sum / ctx.n_ch_f;
+        let avg_post_rms = post_rms_sum / ctx.n_ch_f;
+        let quiet_pocket = if ctx.raw.is_percussive {
             1.0 / (1.0 + 3.5 * (avg_pocket_rms / local_ref_rms))
         } else {
             (1.0 - (avg_pocket_rms - avg_post_rms).abs() / (avg_pocket_rms + avg_post_rms + 1e-5))
                 .clamp(0.0, 1.0)
         };
         let sub_ok = sub_stereo_opt.is_none_or(|ss| ss >= 0.70);
-        let pre_bias = if raw.is_percussive
+        let pre_bias = if ctx.raw.is_percussive
             && delta <= 0
             && delta >= -onset_adj_samples
             && avg_post_rms > 1.15 * avg_pocket_rms
@@ -1593,7 +1837,7 @@ pub(crate) fn refine_and_score_candidate_with_planner(
         };
         let shift_pen = (delta as f64 / max_shift_rad).powi(2) * 0.008;
 
-        let fade_full_term = if !raw.is_percussive {
+        let fade_full_term = if !ctx.raw.is_percussive {
             let fade_chk = ((0.180 * sr).round() as usize)
                 .min(((locked_e - base_s).max(16) as usize) / 4);
             let s_pos = base_s + delta;
@@ -1605,14 +1849,14 @@ pub(crate) fn refine_and_score_candidate_with_planner(
                 && (e_pos as usize) <= total_frames
             {
                 let mut fc_sum = 0.0f64;
-                for ch in &data.channels {
+                for ch in &ctx.data.channels {
                     let (c, _, _) = pearson_and_rms(
                         &ch[(e_pos as usize) - fade_chk..(e_pos as usize)],
                         &ch[(s_pos as usize)..(s_pos as usize) + fade_chk],
                     );
                     fc_sum += c;
                 }
-                let fc = fc_sum / n_ch_f;
+                let fc = fc_sum / ctx.n_ch_f;
                 0.28 * (0.5 * (fc + 1.0))
             } else {
                 0.0
@@ -1658,224 +1902,633 @@ pub(crate) fn refine_and_score_candidate_with_planner(
         }
     }
 
-    let mut s_refined =
+    let s_refined =
         (base_s + best_delta).clamp(0, total_frames.saturating_sub(2) as isize) as usize;
-    let mut e_refined =
+    let e_refined =
         (locked_e + best_delta).clamp(s_refined as isize + 2, total_frames as isize) as usize;
-    let sub_wrap_coh_at = |wrap_idx: usize| -> (f64, f64) {
-        let half_ctx = ((0.040 * sr).round() as usize).max(32);
-        let m_fit = ((0.008 * sr).round() as usize).max(8);
-        let m_eval = ((0.004 * sr).round() as usize).max(6);
-        if wrap_idx < half_ctx || wrap_idx + half_ctx > total_frames {
-            return (1.0, 0.0);
-        }
-        let lo = wrap_idx - half_ctx;
-        let len = 2 * half_ctx;
-        let c = half_ctx;
-        let cos_lo = (std::f64::consts::TAU * 140.0 / sr).cos();
-        let cos_hi = (std::f64::consts::TAU * 18.0 / sr).cos();
-        let mut min_rho = 1.0f64;
-        let mut min_rms = f64::MAX;
-        for ch in &data.channels {
-            let sub = extract_sub_band_with_preroll(ch, sr, lo, len, 20.0, 120.0);
-            let mut num = 0.0f64;
-            let mut den = 0.0f64;
-            let mut sq_local = 0.0f64;
-            for k in (c - m_fit)..c {
-                let x = sub[k] as f64;
-                num += x * (sub[k + 1] as f64 + sub[k - 1] as f64);
-                den += 2.0 * x * x;
-                sq_local += x * x;
-            }
-            let rms_l = (sq_local / m_fit as f64).sqrt();
-            min_rms = min_rms.min(rms_l);
-            let cos_w = if den > 1e-12 {
-                (num / den).clamp(cos_lo, cos_hi)
-            } else {
-                (std::f64::consts::TAU * 60.0 / sr).cos()
-            };
-            let mut x_prev2 = sub[c - 2] as f64;
-            let mut x_prev1 = sub[c - 1] as f64;
-            let mut dot = 0.0f64;
-            let mut na = 0.0f64;
-            let mut np = 0.0f64;
-            for k in 0..m_eval {
-                let pred = 2.0 * cos_w * x_prev1 - x_prev2;
-                let act = sub[c + k] as f64;
-                dot += act * pred;
-                na += act * act;
-                np += pred * pred;
-                x_prev2 = x_prev1;
-                x_prev1 = pred;
-            }
-            let d_norm = (na * np).sqrt();
-            let rho = if d_norm > 1e-12 {
-                (dot / d_norm).clamp(-1.0, 1.0)
-            } else {
-                1.0
-            };
-            min_rho = min_rho.min(rho);
-        }
-        (min_rho, if min_rms == f64::MAX { 0.0 } else { min_rms })
-    };
+    (s_refined, e_refined, best_corr, local_ref_rms, eval_win)
+}
 
-    let voc_at_sample = |sample_idx: usize| -> f64 {
-        if feat.frames.is_empty() || feat.frames_per_sec <= 0.0 {
-            return 0.0;
-        }
-        let t = sample_idx as f64 / sr;
-        let fi = ((t * feat.frames_per_sec).round() as isize)
-            .clamp(0, feat.frames.len() as isize - 1) as usize;
-        let win_f = (0.030 * feat.frames_per_sec).ceil() as usize;
-        let lo = fi.saturating_sub(win_f);
-        let hi = (fi + win_f + 1).min(feat.frames.len());
-        feat.frames[lo..hi]
-            .iter()
-            .map(|f| f.vocal_cut_mask as f64)
-            .fold(0.0f64, f64::max)
-    };
-    let sub_ratio_5b = avg_sub_rms / (local_ref_rms + 1e-6);
-    let est_fade_5b = ((0.022 * sr).round() as usize).max(16);
-    let orig_sub_corr_5b = if use_5b_sub
-        && raw.is_percussive
-        && s_refined > est_fade_5b
-        && e_refined > est_fade_5b
+fn refine_vocal_sub_wrap(
+    ctx: &SeamContext<'_>,
+    s_refined: &mut usize,
+    e_refined: &mut usize,
+    best_corr: f64,
+    local_ref_rms: f64,
+) {
+    let sub_ratio_5b = ctx.avg_sub_rms / (local_ref_rms + 1e-6);
+    if !ctx.use_sub_guard()
+        || !ctx.raw.is_percussive
+        || sub_ratio_5b < 0.14
+        || ctx.raw.mid_vocal_cut >= 0.05
+        || max_vocal_mask_near(ctx.feat, *s_refined, ctx.sr) > 0.005
+        || max_vocal_mask_near(ctx.feat, *e_refined, ctx.sr) > 0.005
     {
+        return;
+    }
+
+    let est_fade = ((0.022 * ctx.sr).round() as usize).max(16);
+    let orig_sub_corr = if *s_refined > est_fade && *e_refined > est_fade {
         compute_true_sub_bass_corr(
-            &data.channels,
-            sr,
-            e_refined - est_fade_5b,
-            s_refined - est_fade_5b,
-            est_fade_5b,
+            &ctx.data.channels,
+            ctx.sr,
+            *e_refined - est_fade,
+            *s_refined - est_fade,
+            est_fade,
             best_corr,
         ) as f64
     } else {
         best_corr
     };
-    let track_has_vocals = feat
-        .frames
-        .iter()
-        .map(|f| f.vocal_cut_mask)
-        .fold(0.0f32, f32::max)
-        > 0.25;
-    if track_has_vocals
-        && use_5b_sub
-        && raw.is_percussive
-        && orig_sub_corr_5b < 0.96
-        && avg_sub_rms >= 1e-4
-        && sub_ratio_5b >= 0.14
-        && raw.mid_vocal_cut < 0.05
-        && voc_at_sample(s_refined) <= 0.005
-        && voc_at_sample(e_refined) <= 0.005
-    {
-        let est_fade = ((0.022 * sr).round() as usize).max(16);
-        let (cur_rho, _) = sub_wrap_coh_at(s_refined);
-        if cur_rho < 0.72 {
-            let hw = ((0.030 * sr).round() as usize).max(16);
-            let hf_rms = |slice: &[f32]| -> f64 {
-                if slice.len() < 2 {
-                    return 0.0;
+    if orig_sub_corr >= 0.96 {
+        return;
+    }
+
+    let (cur_rho, _) = sub_wrap_coherence_at(&ctx.data.channels, ctx.sr, *s_refined);
+    if cur_rho >= 0.72 {
+        return;
+    }
+
+    let hw = ((0.030 * ctx.sr).round() as usize).max(16);
+    let hf_rms = |slice: &[f32]| -> f64 {
+        if slice.len() < 2 {
+            return 0.0;
+        }
+        let mut sum = 0.0f64;
+        for i in 1..slice.len() {
+            let d = (slice[i] - slice[i - 1]) as f64;
+            sum += d * d;
+        }
+        (sum / (slice.len() - 1) as f64).sqrt()
+    };
+    let seam_stats = |ns: usize, ne: usize| -> Option<(f64, f64, f64)> {
+        if ns < hw || ne < hw || ns + hw > ctx.total_frames || ne + hw > ctx.total_frames {
+            return None;
+        }
+        let (mut c_sum, mut er_sum, mut sr_sum) = (0.0f64, 0.0f64, 0.0f64);
+        let (mut hfe_sum, mut hfs_sum) = (0.0f64, 0.0f64);
+        for ch in &ctx.data.channels {
+            let (c, re, _) = pearson_and_rms(&ch[ne - hw..ne], &ch[ns - hw..ns]);
+            let (_, _, rs) = pearson_and_rms(&ch[ne..ne + hw], &ch[ns..ns + hw]);
+            c_sum += c;
+            er_sum += re;
+            sr_sum += rs;
+            hfe_sum += hf_rms(&ch[ne - hw..ne]);
+            hfs_sum += hf_rms(&ch[ns..ns + hw]);
+        }
+        let jump_db =
+            (20.0 * ((sr_sum / ctx.n_ch_f + 1e-6) / (er_sum / ctx.n_ch_f + 1e-6)).log10()).abs();
+        let hf_jump_db =
+            (20.0 * ((hfs_sum / ctx.n_ch_f + 1e-6) / (hfe_sum / ctx.n_ch_f + 1e-6)).log10()).abs();
+        Some((c_sum / ctx.n_ch_f, jump_db, hf_jump_db))
+    };
+
+    let orig_stats = seam_stats(*s_refined, *e_refined);
+    let mut best_cand: Option<(isize, f64)> = None;
+    for ms in [-24isize, -20, -16, 16, 20, 24, -28, 28] {
+        let d_samp = ((ms as f64 / 1000.0) * ctx.sr).round() as isize;
+        let ns_i = *s_refined as isize + d_samp;
+        let ne_i = *e_refined as isize + d_samp;
+        if ns_i < (est_fade as isize) + 16
+            || ne_i < (est_fade as isize) + 16
+            || (ne_i as usize) >= ctx.total_frames
+            || (ns_i as usize) >= ctx.total_frames
+        {
+            continue;
+        }
+        let ns = ns_i as usize;
+        let ne = ne_i as usize;
+        if max_vocal_mask_near(ctx.feat, ns, ctx.sr) > 0.005
+            || max_vocal_mask_near(ctx.feat, ne, ctx.sr) > 0.005
+        {
+            continue;
+        }
+        let (rho, rms) = sub_wrap_coherence_at(&ctx.data.channels, ctx.sr, ns);
+        if rho >= 0.86 && rms >= 1e-3 {
+            let guard_ok = match (orig_stats, seam_stats(ns, ne)) {
+                (Some((oc, oj, oh)), Some((nc, nj, nh))) => {
+                    nc >= oc - 0.08 && nj <= oj + 0.6 && nh <= oh + 1.0
                 }
-                let mut sum = 0.0f64;
-                for i in 1..slice.len() {
-                    let d = (slice[i] - slice[i - 1]) as f64;
-                    sum += d * d;
-                }
-                (sum / (slice.len() - 1) as f64).sqrt()
+                _ => false,
             };
-            let seam_stats = |ns: usize, ne: usize| -> Option<(f64, f64, f64)> {
-                if ns < hw || ne < hw || ns + hw > total_frames || ne + hw > total_frames {
-                    return None;
-                }
-                let (mut c_sum, mut er_sum, mut sr_sum) = (0.0f64, 0.0f64, 0.0f64);
-                let (mut hfe_sum, mut hfs_sum) = (0.0f64, 0.0f64);
-                let nc = data.channels.len().max(1) as f64;
-                for ch in &data.channels {
-                    let (c, re, _) = pearson_and_rms(&ch[ne - hw..ne], &ch[ns - hw..ns]);
-                    let (_, _, rs) = pearson_and_rms(&ch[ne..ne + hw], &ch[ns..ns + hw]);
-                    c_sum += c;
-                    er_sum += re;
-                    sr_sum += rs;
-                    hfe_sum += hf_rms(&ch[ne - hw..ne]);
-                    hfs_sum += hf_rms(&ch[ns..ns + hw]);
-                }
-                let jump_db = (20.0 * ((sr_sum / nc + 1e-6) / (er_sum / nc + 1e-6)).log10()).abs();
-                let hf_jump_db = (20.0 * ((hfs_sum / nc + 1e-6) / (hfe_sum / nc + 1e-6)).log10()).abs();
-                Some((c_sum / nc, jump_db, hf_jump_db))
-            };
-            let orig_stats = seam_stats(s_refined, e_refined);
-            let mut best_cand: Option<(isize, f64, f64)> = None;
-            for ms in [-24isize, -20, -16, 16, 20, 24, -28, 28] {
-                let d_samp = ((ms as f64 / 1000.0) * sr).round() as isize;
-                let ns_i = s_refined as isize + d_samp;
-                let ne_i = e_refined as isize + d_samp;
-                if ns_i < (est_fade as isize) + 16
-                    || ne_i < (est_fade as isize) + 16
-                    || (ne_i as usize) >= total_frames
-                    || (ns_i as usize) >= total_frames
-                {
-                    continue;
-                }
-                let ns = ns_i as usize;
-                let ne = ne_i as usize;
-                if voc_at_sample(ns) > 0.005 || voc_at_sample(ne) > 0.005 {
-                    continue;
-                }
-                let (rho, rms) = sub_wrap_coh_at(ns);
-                if rho >= 0.86 && rms >= 1e-3 {
-                    let guard_ok = match (orig_stats, seam_stats(ns, ne)) {
-                        (Some((oc, oj, oh)), Some((nc, nj, nh))) => {
-                            nc >= oc - 0.08 && nj <= oj + 0.6 && nh <= oh + 1.0
-                        }
-                        _ => false,
-                    };
-                    if !guard_ok {
-                        continue;
-                    }
-                    let sc = compute_true_sub_bass_corr(
-                        &data.channels,
-                        sr,
-                        ne - est_fade,
-                        ns - est_fade,
-                        est_fade,
-                        best_corr,
-                    );
-                    if sc >= 0.72 {
-                        let score = rho + 0.15 * (sc as f64) - 0.002 * (ms.abs() as f64);
-                        if best_cand.is_none_or(|(_, _, bs)| score > bs) {
-                            best_cand = Some((d_samp, rho, score));
-                        }
-                    }
-                }
+            if !guard_ok {
+                continue;
             }
-            if let Some((d_samp, _, _)) = best_cand {
-                s_refined = (s_refined as isize + d_samp) as usize;
-                e_refined = (e_refined as isize + d_samp) as usize;
+            let sc = compute_true_sub_bass_corr(
+                &ctx.data.channels,
+                ctx.sr,
+                ne - est_fade,
+                ns - est_fade,
+                est_fade,
+                best_corr,
+            );
+            if sc >= 0.72 {
+                let score = rho + 0.15 * (sc as f64) - 0.002 * (ms.abs() as f64);
+                if best_cand.is_none_or(|(_, bs)| score > bs) {
+                    best_cand = Some((d_samp, score));
+                }
             }
         }
     }
-    let low_onset_crispness = if feat.odf_mel_raw.len() >= 16 {
-        let mut sorted: Vec<f64> = feat
-            .odf_mel_raw
+    if let Some((d_samp, _)) = best_cand {
+        *s_refined = (*s_refined as isize + d_samp) as usize;
+        *e_refined = (*e_refined as isize + d_samp) as usize;
+    }
+}
+
+fn refine_percussive_hf_cliff(
+    ctx: &SeamContext<'_>,
+    s_refined: &mut usize,
+    e_refined: &mut usize,
+    best_corr: f64,
+) {
+    if max_vocal_mask_near(ctx.feat, *s_refined, ctx.sr) > 0.005
+        || max_vocal_mask_near(ctx.feat, *e_refined, ctx.sr) > 0.005
+    {
+        return;
+    }
+    let Some(orig_hf) = hf_band_jump_db(&ctx.data.channels, ctx.sr, *s_refined, *e_refined) else {
+        return;
+    };
+    if orig_hf <= 3.5 {
+        return;
+    }
+
+    let est_fade = ((0.022 * ctx.sr).round() as usize).max(16);
+    let mut best_cliff: Option<(isize, f64)> = None;
+    for ms in [-16isize, -17, -18, -20, -24] {
+        let d_samp = ((ms as f64 / 1000.0) * ctx.sr).round() as isize;
+        let ns_i = *s_refined as isize + d_samp;
+        let ne_i = *e_refined as isize + d_samp;
+        if ns_i < (est_fade as isize) + 16
+            || ne_i < (est_fade as isize) + 16
+            || (ne_i as usize) >= ctx.total_frames
+            || (ns_i as usize) >= ctx.total_frames
+        {
+            continue;
+        }
+        let ns = ns_i as usize;
+        let ne = ne_i as usize;
+        if max_vocal_mask_near(ctx.feat, ns, ctx.sr) > 0.005
+            || max_vocal_mask_near(ctx.feat, ne, ctx.sr) > 0.005
+        {
+            continue;
+        }
+        let (rho, rms) = sub_wrap_coherence_at(&ctx.data.channels, ctx.sr, ns);
+        if rho >= 0.95 && rms >= 1e-3 {
+            let sc = compute_true_sub_bass_corr(
+                &ctx.data.channels,
+                ctx.sr,
+                ne - est_fade,
+                ns - est_fade,
+                est_fade,
+                best_corr,
+            );
+            if sc >= 0.96
+                && let Some(nhf) = hf_band_jump_db(&ctx.data.channels, ctx.sr, ns, ne)
+                && nhf <= orig_hf - 1.5
+            {
+                let score = (orig_hf - nhf) + 2.0 * rho - 0.02 * (ms.abs() as f64);
+                if best_cliff.is_none_or(|(_, bs)| score > bs) {
+                    best_cliff = Some((d_samp, score));
+                }
+            }
+        }
+    }
+    if let Some((d_samp, _)) = best_cliff {
+        *s_refined = (*s_refined as isize + d_samp) as usize;
+        *e_refined = (*e_refined as isize + d_samp) as usize;
+    }
+}
+
+struct RenderedSeamEval {
+    wrap_coh: f64,
+    sub_dip_db: f64,
+    xf_hp_dip: f64,
+    sub_corr: f64,
+    local_corr: f64,
+    fade_samples: usize,
+    ref_sub_rms: f64,
+}
+
+fn evaluate_rendered_seam(
+    ctx: &SeamContext<'_>,
+    fade_cfg: AdaptiveFadeConfig,
+    eval_win: isize,
+    best_corr: f64,
+    ns: usize,
+    ne: usize,
+    fft_planner: &mut FftPlanner<f64>,
+) -> Option<RenderedSeamEval> {
+    if ne <= ns + 32 || ne > ctx.total_frames {
+        return None;
+    }
+    let sr = ctx.sr;
+    let win_len = (eval_win as usize).min(ns).min(ne);
+    let l_corr = if win_len < 8 {
+        best_corr
+    } else {
+        let mut corr_sum = 0.0f64;
+        let mut corr_min = 1.0f64;
+        for ch in &ctx.data.channels {
+            let (c, _, _) = pearson_and_rms(&ch[ne - win_len..ne], &ch[ns - win_len..ns]);
+            corr_sum += c;
+            if c < corr_min {
+                corr_min = c;
+            }
+        }
+        (0.55 * corr_min + 0.45 * (corr_sum / ctx.n_ch_f)).clamp(-1.0, 1.0)
+    };
+
+    let init_fade = fade_cfg.fade_samples(l_corr, ne - ns, sr);
+    let (fin_s, fin_e, fade_s) = place_fade_window(ns, ne, init_fade, ctx.total_frames);
+    if fade_s < 8 || fin_e <= fin_s + 2 * fade_s {
+        return None;
+    }
+    let body_start = fin_s + fade_s;
+    let body_end = fin_e - fade_s;
+    let (avg_c, worst_c, _, _) = compute_seam_metrics(
+        &ctx.data.channels,
+        body_end,
+        fin_s,
+        fade_s,
+        body_end,
+        body_start,
+    );
+    let act_c = (0.55 * worst_c + 0.45 * avg_c).clamp(-1.0, 1.0);
+    let est_curve = select_crossfade_curve(ctx.raw.is_percussive, act_c);
+
+    let min_pre = ((0.060 * sr).round() as usize).max(32);
+    let ctx_target = ((0.500 * sr).round() as usize).max(fade_s + min_pre);
+    let pre_len = ctx_target
+        .saturating_sub(fade_s)
+        .min(body_end)
+        .min(body_end.saturating_sub(body_start));
+    let head_len = ctx_target
+        .min(ctx.total_frames.saturating_sub(body_start))
+        .min(body_end.saturating_sub(body_start));
+    if pre_len < min_pre || head_len < min_pre {
+        return None;
+    }
+
+    let use_dual_check = est_curve == CrossfadeCurve::EqualPower && fade_s >= 32;
+    let mut tail_ch: Vec<Vec<f64>> = Vec::with_capacity(ctx.data.channels.len());
+    let mut head_ch: Vec<Vec<f64>> = Vec::with_capacity(ctx.data.channels.len());
+    for ch in &ctx.data.channels {
+        let mut t_vec = Vec::with_capacity(pre_len + fade_s);
+        for &v in &ch[body_end - pre_len..body_end] {
+            t_vec.push(v as f64);
+        }
+        let mut used_dual = false;
+        if use_dual_check {
+            let tail_low =
+                extract_low_band_with_preroll(ch, sr, body_end, fade_s, DUAL_BAND_CROSSOVER_HZ);
+            let head_low =
+                extract_low_band_with_preroll(ch, sr, fin_s, fade_s, DUAL_BAND_CROSSOVER_HZ);
+            if should_use_dual_band(
+                &tail_low,
+                &head_low,
+                &ch[body_end..body_end + fade_s],
+                &ch[fin_s..fin_s + fade_s],
+            ) {
+                for k in 0..fade_s {
+                    let u = (k as f64 + 0.5) / fade_s as f64;
+                    let (lo_fo, lo_fi) = crossfade_weights(u, CrossfadeCurve::ConstantGain);
+                    let (hi_fo, hi_fi) = crossfade_weights(u, CrossfadeCurve::EqualPower);
+                    let t_lo = tail_low[k] as f64;
+                    let h_lo = head_low[k] as f64;
+                    let t_hi = ch[body_end + k] as f64 - t_lo;
+                    let h_hi = ch[fin_s + k] as f64 - h_lo;
+                    t_vec.push(t_lo * lo_fo + h_lo * lo_fi + t_hi * hi_fo + h_hi * hi_fi);
+                }
+                used_dual = true;
+            }
+        }
+        if !used_dual {
+            for k in 0..fade_s {
+                let u = (k as f64 + 0.5) / fade_s as f64;
+                let (fo, fi) = crossfade_weights(u, est_curve);
+                t_vec.push(ch[body_end + k] as f64 * fo + ch[fin_s + k] as f64 * fi);
+            }
+        }
+        let h_vec: Vec<f64> = ch[body_start..body_start + head_len]
             .iter()
-            .copied()
-            .filter(|v| v.is_finite())
+            .map(|&v| v as f64)
             .collect();
-        if sorted.len() >= 16 {
-            sorted.sort_by(|a, b| a.total_cmp(b));
-            let mean = sorted.iter().sum::<f64>() / sorted.len() as f64;
-            let p95 = sorted[(sorted.len() * 95) / 100];
-            p95 / (mean + 1e-6) < 4.0
+        tail_ch.push(t_vec);
+        head_ch.push(h_vec);
+    }
+
+    let wrap_coh = seam_analytic_wrap_coh(&tail_ch, &head_ch, sr, fft_planner);
+
+    let inv_ch = 1.0 / tail_ch.len().max(1) as f64;
+    let t_len = tail_ch[0].len();
+    let mut mono_tail = vec![0.0f64; t_len];
+    for ch in &tail_ch {
+        for (dst, &v) in mono_tail.iter_mut().zip(ch.iter()) {
+            *dst += v * inv_ch;
+        }
+    }
+    let mut mono_head = vec![0.0f64; head_len];
+    for ch in &head_ch {
+        for (dst, &v) in mono_head.iter_mut().zip(ch.iter()) {
+            *dst += v * inv_ch;
+        }
+    }
+
+    let pad_sub = (0.25 * sr).round() as usize;
+    let sub_tail = seam_bp_20_120(&mono_tail, sr, pad_sub, false);
+    let sub_head = seam_bp_20_120(&mono_head, sr, pad_sub, false);
+    let ref_40 = ((0.040 * sr).round() as usize).clamp(16, pre_len.min(head_len).max(16));
+    let zone_start = t_len - fade_s;
+    let pre_sub_rms = rms_f64(&sub_tail[zone_start - ref_40..zone_start]);
+    let post_sub_rms = rms_f64(&sub_head[..ref_40]);
+    let ref_sub_rms = pre_sub_rms.min(post_sub_rms);
+    let win_fade = ((0.022 * sr).round() as usize).clamp(16usize.min(fade_s), fade_s);
+    let sub_step = (win_fade / 8).max(1);
+    let margin = (fade_s as f64 * 0.15).round() as usize;
+    let mut min_fade_sub = f64::MAX;
+    let mut p = zone_start + margin;
+    let scan_end = t_len.saturating_sub(margin);
+    while p + win_fade <= scan_end {
+        min_fade_sub = min_fade_sub.min(rms_f64(&sub_tail[p..p + win_fade]));
+        p += sub_step;
+    }
+    if min_fade_sub == f64::MAX {
+        p = zone_start;
+        while p + win_fade <= t_len {
+            min_fade_sub = min_fade_sub.min(rms_f64(&sub_tail[p..p + win_fade]));
+            p += sub_step;
+        }
+    }
+    let sub_dip_db = if ref_sub_rms >= 1e-3 && min_fade_sub < f64::MAX {
+        (20.0 * (ref_sub_rms.max(1e-6) / min_fade_sub.max(1e-6)).log10()).max(0.0)
+    } else {
+        0.0
+    };
+
+    let w100 = ((0.100 * sr).round() as usize).max(32);
+    let pad_hp = ((0.030 * sr).round() as usize).max(32);
+    let xf_hp_dip = if pre_len >= w100 + pad_hp && head_len >= w100 + pad_hp {
+        let mut hp_t = mono_tail[zone_start - w100 - pad_hp..t_len].to_vec();
+        let mut hp_h = mono_head[..w100 + pad_hp].to_vec();
+        filtfilt_2stage(&mut hp_t, || Biquad2::highpass(140.0, sr));
+        filtfilt_2stage(&mut hp_h, || Biquad2::highpass(140.0, sr));
+        let pre_r = rms_f64(&hp_t[pad_hp..pad_hp + w100]);
+        let post_r = rms_f64(&hp_h[..w100]);
+        let floor_r = pre_r.min(post_r);
+        let w_hp = (fade_s / 2)
+            .max(((0.005 * sr).round() as usize).max(2))
+            .min(fade_s);
+        let hp_step = (w_hp / 4).max(1);
+        let mut min_xf = f64::MAX;
+        let mut q = pad_hp + w100;
+        while q + w_hp <= hp_t.len() {
+            min_xf = min_xf.min(rms_f64(&hp_t[q..q + w_hp]));
+            q += hp_step;
+        }
+        if min_xf < f64::MAX && floor_r >= 1e-3 {
+            (20.0 * (floor_r / min_xf.max(1e-5)).log10()).max(0.0)
         } else {
-            false
+            0.0
         }
     } else {
-        false
+        0.0
     };
+
+    let sub_corr =
+        compute_true_sub_bass_corr(&ctx.data.channels, sr, body_end, fin_s, fade_s, l_corr) as f64;
+
+    Some(RenderedSeamEval {
+        wrap_coh,
+        sub_dip_db,
+        xf_hp_dip,
+        sub_corr,
+        local_corr: l_corr,
+        fade_samples: fade_s,
+        ref_sub_rms,
+    })
+}
+
+fn refine_instrumental_rendered_seam(
+    ctx: &SeamContext<'_>,
+    fade_cfg: AdaptiveFadeConfig,
+    eval_win: isize,
+    s_refined: &mut usize,
+    e_refined: &mut usize,
+    best_corr: &mut f64,
+    fft_planner: &mut FftPlanner<f64>,
+) {
+    let Some(orig) = evaluate_rendered_seam(
+        ctx,
+        fade_cfg,
+        eval_win,
+        *best_corr,
+        *s_refined,
+        *e_refined,
+        fft_planner,
+    ) else {
+        return;
+    };
+    let needs_refine = if ctx.raw.is_percussive {
+        orig.wrap_coh < 0.85 || orig.sub_dip_db > 3.5
+    } else {
+        orig.wrap_coh < 0.78 && orig.ref_sub_rms >= 1e-3
+    };
+    if !needs_refine {
+        return;
+    }
+
+    let orig_hf_base = if ctx.raw.is_percussive {
+        hf_band_jump_db(&ctx.data.channels, ctx.sr, *s_refined, *e_refined).unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    let min_sc = (orig.sub_corr.min(0.92) - 0.14).max(0.75);
+    let max_sub_dip_allow = if !ctx.raw.is_percussive {
+        orig.sub_dip_db.max(4.5)
+    } else if orig.sub_dip_db > 3.5 {
+        3.5
+    } else {
+        orig.sub_dip_db.max(2.5)
+    };
+    let max_xf_dip_allow = if ctx.raw.is_percussive {
+        orig.xf_hp_dip.max(2.9)
+    } else {
+        orig.xf_hp_dip.max(3.5)
+    };
+    let target_coh = if ctx.raw.is_percussive { 0.86 } else { 0.82 };
+    let mut best_strict: Option<(isize, f64, f64)> = None;
+    let mut best_fallback: Option<(isize, f64, f64)> = None;
+
+    for ms in [
+        -32isize, -28, -24, -20, -18, -16, -14, -12, -10, -8, -6, -4, -2, 2, 4, 6, 8, 10, 12, 14,
+        16, 18, 20, 24, 28,
+    ] {
+        let d_samp = ((ms as f64 / 1000.0) * ctx.sr).round() as isize;
+        let ns_i = *s_refined as isize + d_samp;
+        let ne_i = *e_refined as isize + d_samp;
+        if ns_i < 32
+            || ne_i < 64
+            || (ne_i as usize) >= ctx.total_frames
+            || (ns_i as usize) >= ctx.total_frames
+        {
+            continue;
+        }
+        let ns = ns_i as usize;
+        let ne = ne_i as usize;
+        if ctx.raw.is_percussive {
+            let hf_ok = hf_band_jump_db(&ctx.data.channels, ctx.sr, ns, ne)
+                .is_some_and(|v| v <= orig_hf_base.max(1.5) + 1.5);
+            if !hf_ok {
+                continue;
+            }
+        }
+        let Some(cand) =
+            evaluate_rendered_seam(ctx, fade_cfg, eval_win, *best_corr, ns, ne, fft_planner)
+        else {
+            continue;
+        };
+        if ns < cand.fade_samples + 16 && *s_refined >= cand.fade_samples + 16 {
+            continue;
+        }
+        if cand.sub_corr < min_sc
+            || cand.sub_dip_db > max_sub_dip_allow
+            || cand.xf_hp_dip > max_xf_dip_allow
+        {
+            continue;
+        }
+        let coh_term = cand.wrap_coh.min(0.97);
+        let pre_bonus = if ctx.raw.is_percussive && ms < 0 { 0.06 } else { 0.0 };
+        let score = coh_term
+            + 0.25 * cand.sub_corr
+            - 0.08 * cand.sub_dip_db
+            - 0.08 * cand.xf_hp_dip
+            + pre_bonus
+            - 0.0025 * (ms.abs() as f64);
+        if cand.wrap_coh >= target_coh && (!ctx.raw.is_percussive || cand.sub_dip_db <= 3.2) {
+            if best_strict.is_none_or(|(_, _, bs)| score > bs) {
+                best_strict = Some((d_samp, cand.local_corr, score));
+            }
+        } else if (ctx.raw.is_percussive && orig.sub_dip_db > 3.5 && cand.wrap_coh >= 0.80)
+            || cand.wrap_coh >= orig.wrap_coh + 0.06
+        {
+            if best_fallback.is_none_or(|(_, _, bs)| score > bs) {
+                best_fallback = Some((d_samp, cand.local_corr, score));
+            }
+        }
+    }
+
+    if let Some((d_samp, l_corr, _)) = best_strict.or(best_fallback) {
+        *s_refined = (*s_refined as isize + d_samp) as usize;
+        *e_refined = (*e_refined as isize + d_samp) as usize;
+        *best_corr = l_corr;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[allow(dead_code)]
+pub(crate) fn refine_and_score_candidate(
+    data: &AudioData,
+    feat: &ExtractedFeatures,
+    raw: &RawCandidate,
+    beat_times: &[f64],
+    bpm: f64,
+    beats_per_bar: u32,
+    downbeat_offset: usize,
+    max_crossfade_ms: Option<u32>,
+) -> EvaluatedCandidate {
+    let mut fft_planner = FftPlanner::<f64>::new();
+    refine_and_score_candidate_with_planner(
+        data,
+        feat,
+        raw,
+        beat_times,
+        bpm,
+        beats_per_bar,
+        downbeat_offset,
+        max_crossfade_ms,
+        &mut fft_planner,
+    )
+}
+
+#[allow(clippy::too_many_arguments, dead_code)]
+pub(crate) fn refine_and_score_candidate_with_planner(
+    data: &AudioData,
+    feat: &ExtractedFeatures,
+    raw: &RawCandidate,
+    beat_times: &[f64],
+    bpm: f64,
+    beats_per_bar: u32,
+    downbeat_offset: usize,
+    max_crossfade_ms: Option<u32>,
+    fft_planner: &mut FftPlanner<f64>,
+) -> EvaluatedCandidate {
+    let track_stats = TrackSeamStats::from_features(feat);
+    refine_and_score_candidate_with_stats(
+        data,
+        feat,
+        raw,
+        beat_times,
+        bpm,
+        beats_per_bar,
+        downbeat_offset,
+        max_crossfade_ms,
+        &track_stats,
+        fft_planner,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn refine_and_score_candidate_with_stats(
+    data: &AudioData,
+    feat: &ExtractedFeatures,
+    raw: &RawCandidate,
+    beat_times: &[f64],
+    bpm: f64,
+    beats_per_bar: u32,
+    downbeat_offset: usize,
+    max_crossfade_ms: Option<u32>,
+    track_stats: &TrackSeamStats,
+    fft_planner: &mut FftPlanner<f64>,
+) -> EvaluatedCandidate {
+    let sr = data.sample_rate as f64;
+    let total_frames = data.frame_count();
+    let duration = total_frames as f64 / sr;
+
+    let base_s = (raw.start_sec * sr)
+        .round()
+        .clamp(1.0, (total_frames.saturating_sub(2)) as f64) as isize;
+    let base_e = (raw.end_sec * sr)
+        .round()
+        .clamp((base_s + 2) as f64, (total_frames.saturating_sub(1)) as f64) as isize;
+
+    let (locked_e, avg_sub_rms, sub_ratio, w_low_ncc) =
+        lock_lag_stage5a(data, feat, raw, sr, total_frames, base_s, base_e);
+
+    let ctx = SeamContext {
+        data,
+        feat,
+        raw,
+        sr,
+        total_frames,
+        n_ch_f: data.channels.len().max(1) as f64,
+        avg_sub_rms,
+        w_low_ncc,
+    };
+
+    let (mut s_refined, mut e_refined, mut best_corr, local_ref_rms, eval_win) =
+        shift_quiet_pocket_stage5b(&ctx, base_s, locked_e);
+
+    if track_stats.track_has_vocals {
+        refine_vocal_sub_wrap(&ctx, &mut s_refined, &mut e_refined, best_corr, local_ref_rms);
+    }
+
     let is_long_ambient = raw.regime == AnalysisRegime::BeatlessContinuous
         || (!raw.is_percussive
             && (raw.start_beat.is_none()
-                || (raw.regime == AnalysisRegime::ElasticRubato && low_onset_crispness)));
+                || (raw.regime == AnalysisRegime::ElasticRubato
+                    && track_stats.low_onset_crispness)));
     let default_cap_ms = if is_long_ambient {
         900.0
     } else if raw.is_percussive {
@@ -1884,501 +2537,43 @@ pub(crate) fn refine_and_score_candidate_with_planner(
         180.0
     };
     let cap_ms = max_crossfade_ms.map_or(default_cap_ms, |v| (v as f64).clamp(8.0, 1200.0));
-    let min_sub_xfade_ms: f64 = if avg_sub_rms >= 1e-4 && sub_ratio >= 0.12 {
+    let min_sub_xfade_ms = if avg_sub_rms >= 1e-4 && sub_ratio >= 0.12 {
         20.0
     } else {
         10.0
     };
-    let compute_stage5c_fade_samples = |corr_in: f64, period_samples: usize| -> usize {
-        let period_sec = period_samples as f64 / sr;
-        let raw_xf_ms = if raw.is_percussive {
-            if corr_in >= 0.85 {
-                10.0 + (1.0 - corr_in) / 0.15 * 10.0
-            } else if corr_in >= 0.55 {
-                20.0 + (0.85 - corr_in) / 0.30 * 22.0
-            } else {
-                42.0 + (0.55 - corr_in.clamp(-1.0, 0.55)) / 1.55 * 36.0
-            }
-        } else if is_long_ambient {
-            if corr_in >= 0.82 {
-                150.0 + (1.0 - corr_in) / 0.18 * 120.0
-            } else if corr_in >= 0.45 {
-                260.0 + (0.82 - corr_in) / 0.37 * 260.0
-            } else {
-                480.0 + (0.45 - corr_in.clamp(-1.0, 0.45)) / 1.45 * 400.0
-            }
-        } else if corr_in >= 0.85 {
-            18.0 + (1.0 - corr_in) / 0.15 * 22.0
-        } else if corr_in >= 0.55 {
-            40.0 + (0.85 - corr_in) / 0.30 * 50.0
-        } else {
-            90.0 + (0.55 - corr_in.clamp(-1.0, 0.55)) / 1.55 * 80.0
-        };
-        let period_cap_factor = if is_long_ambient { 220.0 } else { 140.0 };
-        let max_xf_ms = (period_sec * period_cap_factor).clamp(10.0, cap_ms);
-        let min_xf_ms = if is_long_ambient {
-            100.0f64.min(max_xf_ms)
-        } else {
-            min_sub_xfade_ms.min(max_xf_ms)
-        };
-        let xf_ms = raw_xf_ms.clamp(min_xf_ms, max_xf_ms).round();
-        ((xf_ms / 1000.0) * sr).round() as usize
+    let fade_cfg = AdaptiveFadeConfig {
+        is_percussive: raw.is_percussive,
+        is_long_ambient,
+        cap_ms,
+        min_sub_xfade_ms,
     };
-    if use_5b_sub
-        && avg_sub_rms >= 1e-4
+
+    if ctx.use_sub_guard()
         && raw.mid_vocal_cut < 0.05
-        && (raw.is_percussive || (!track_has_vocals && raw.regime == AnalysisRegime::BeatlessContinuous))
+        && (raw.is_percussive
+            || (!track_stats.track_has_vocals && raw.regime == AnalysisRegime::BeatlessContinuous))
     {
-        let w25 = ((0.025 * sr).round() as usize).max(16);
-        let hf_pre = ((0.030 * sr).round() as usize).max(32);
-        let hf_jump_at = |ns: usize, ne: usize| -> Option<f64> {
-            if ns + w25 > total_frames || ne < w25 + hf_pre || ns < hf_pre {
-                return None;
-            }
-            let band_vec = |lo_idx: usize, hi_idx: usize, ch: &[f32]| -> [f64; 3] {
-                let mut b0_hp = Biquad2::highpass(450.0, sr);
-                let mut b0_lp = Biquad2::lowpass(1000.0, sr);
-                let mut b1_hp = Biquad2::highpass(1000.0, sr);
-                let mut b1_lp = Biquad2::lowpass(2500.0, sr);
-                let mut b2_hp = Biquad2::highpass(2500.0, sr);
-                let (mut s0, mut s1, mut s2) = (0.0f64, 0.0f64, 0.0f64);
-                let active_start = hi_idx - w25;
-                for (i, &v) in ch[lo_idx..hi_idx].iter().enumerate() {
-                    let x = v as f64;
-                    let y0 = b0_lp.process(b0_hp.process(x));
-                    let y1 = b1_lp.process(b1_hp.process(x));
-                    let y2 = b2_hp.process(x);
-                    if lo_idx + i >= active_start {
-                        s0 += y0 * y0;
-                        s1 += y1 * y1;
-                        s2 += y2 * y2;
-                    }
-                }
-                let inv = 1.0 / w25 as f64;
-                [(s0 * inv).sqrt(), (s1 * inv).sqrt(), (s2 * inv).sqrt()]
-            };
-            let (mut pre_b, mut post_b) = ([0.0f64; 3], [0.0f64; 3]);
-            for ch in &data.channels {
-                let pe = band_vec(ne - w25 - hf_pre, ne, ch);
-                let ps = band_vec(ns - hf_pre, ns + w25, ch);
-                for k in 0..3 {
-                    pre_b[k] += pe[k];
-                    post_b[k] += ps[k];
-                }
-            }
-            let norm_e = (pre_b[0] * pre_b[0] + pre_b[1] * pre_b[1] + pre_b[2] * pre_b[2]).sqrt().max(1e-9);
-            let norm_s = (post_b[0] * post_b[0] + post_b[1] * post_b[1] + post_b[2] * post_b[2]).sqrt().max(1e-9);
-            let mut max_db = 0.0f64;
-            for k in 0..3 {
-                let db = (20.0 * ((post_b[k] / norm_s + 1e-4) / (pre_b[k] / norm_e + 1e-4)).log10()).abs();
-                if db > max_db {
-                    max_db = db;
-                }
-            }
-            Some(max_db)
-        };
-        if raw.is_percussive
-            && voc_at_sample(s_refined) <= 0.005
-            && voc_at_sample(e_refined) <= 0.005
-            && let Some(orig_hf) = hf_jump_at(s_refined, e_refined)
-            && orig_hf > 3.5
-        {
-            let est_fade = ((0.022 * sr).round() as usize).max(16);
-            let mut best_cliff: Option<(isize, f64)> = None;
-            for ms in [-16isize, -17, -18, -20, -24] {
-                let d_samp = ((ms as f64 / 1000.0) * sr).round() as isize;
-                let ns_i = s_refined as isize + d_samp;
-                let ne_i = e_refined as isize + d_samp;
-                if ns_i < (est_fade as isize) + 16
-                    || ne_i < (est_fade as isize) + 16
-                    || (ne_i as usize) >= total_frames
-                    || (ns_i as usize) >= total_frames
-                {
-                    continue;
-                }
-                let ns = ns_i as usize;
-                let ne = ne_i as usize;
-                if voc_at_sample(ns) > 0.005 || voc_at_sample(ne) > 0.005 {
-                    continue;
-                }
-                let (rho, rms) = sub_wrap_coh_at(ns);
-                if rho >= 0.95 && rms >= 1e-3 {
-                    let sc = compute_true_sub_bass_corr(
-                        &data.channels,
-                        sr,
-                        ne - est_fade,
-                        ns - est_fade,
-                        est_fade,
-                        best_corr,
-                    );
-                    if sc >= 0.96
-                        && let Some(nhf) = hf_jump_at(ns, ne)
-                        && nhf <= orig_hf - 1.5
-                    {
-                        let score = (orig_hf - nhf) + 2.0 * rho - 0.02 * (ms.abs() as f64);
-                        if best_cliff.is_none_or(|(_, bs)| score > bs) {
-                            best_cliff = Some((d_samp, score));
-                        }
-                    }
-                }
-            }
-            if let Some((d_samp, _)) = best_cliff {
-                s_refined = (s_refined as isize + d_samp) as usize;
-                e_refined = (e_refined as isize + d_samp) as usize;
-            }
+        if raw.is_percussive {
+            refine_percussive_hf_cliff(&ctx, &mut s_refined, &mut e_refined, best_corr);
         }
-        if !track_has_vocals {
-            let local_stereo_corr = |ns: usize, ne: usize| -> f64 {
-                let win_len = (eval_win as usize).min(ns).min(ne);
-                if win_len < 8 {
-                    return best_corr;
-                }
-                let mut corr_sum = 0.0f64;
-                let mut corr_min = 1.0f64;
-                for ch in &data.channels {
-                    let (c, _, _) = pearson_and_rms(&ch[ne - win_len..ne], &ch[ns - win_len..ns]);
-                    corr_sum += c;
-                    if c < corr_min {
-                        corr_min = c;
-                    }
-                }
-                (0.55 * corr_min + 0.45 * (corr_sum / n_ch_f)).clamp(-1.0, 1.0)
-            };
-            let rms_f64 = |s: &[f64]| -> f64 {
-                if s.is_empty() {
-                    return 0.0;
-                }
-                (s.iter().map(|&x| x * x).sum::<f64>() / s.len() as f64).sqrt()
-            };
-            let mut eval_rendered_seam =
-                |ns: usize, ne: usize| -> Option<(f64, f64, f64, f64, f64, usize, f64)> {
-                    if ne <= ns + 32 || ne > total_frames {
-                        return None;
-                    }
-                    let l_corr = local_stereo_corr(ns, ne);
-                    let mut fade_s = compute_stage5c_fade_samples(l_corr, ne - ns);
-                    let (fin_s, fin_e) = if ns >= fade_s {
-                        (ns - fade_s, ne)
-                    } else if ne + fade_s <= total_frames {
-                        (ns, ne + fade_s)
-                    } else {
-                        let avail = ns.max(total_frames.saturating_sub(ne));
-                        fade_s = fade_s.min(avail.max(((ne - ns) / 6).max(1)));
-                        if ns >= fade_s {
-                            (ns - fade_s, ne)
-                        } else {
-                            (ns, (ne + fade_s).min(total_frames))
-                        }
-                    };
-                    if fade_s < 8 || fin_e <= fin_s + 2 * fade_s {
-                        return None;
-                    }
-                    let body_start = fin_s + fade_s;
-                    let body_end = fin_e - fade_s;
-                    let (avg_c, worst_c, _, _) = compute_seam_metrics(
-                        &data.channels,
-                        body_end,
-                        fin_s,
-                        fade_s,
-                        body_end,
-                        body_start,
-                    );
-                    let act_c = (0.55 * worst_c + 0.45 * avg_c).clamp(-1.0, 1.0);
-                    let est_curve = if !raw.is_percussive && act_c < 0.85 {
-                        CrossfadeCurve::EqualPower
-                    } else if act_c >= 0.55 {
-                        CrossfadeCurve::ConstantGain
-                    } else {
-                        CrossfadeCurve::EqualPower
-                    };
-
-                    let min_pre = ((0.060 * sr).round() as usize).max(32);
-                    let ctx_target = ((0.500 * sr).round() as usize).max(fade_s + min_pre);
-                    let pre_len = ctx_target
-                        .saturating_sub(fade_s)
-                        .min(body_end)
-                        .min(body_end.saturating_sub(body_start));
-                    let head_len = ctx_target
-                        .min(total_frames.saturating_sub(body_start))
-                        .min(body_end.saturating_sub(body_start));
-                    if pre_len < min_pre || head_len < min_pre {
-                        return None;
-                    }
-
-                let use_dual_check = est_curve == CrossfadeCurve::EqualPower && fade_s >= 32;
-                let mut tail_ch: Vec<Vec<f64>> = Vec::with_capacity(data.channels.len());
-                let mut head_ch: Vec<Vec<f64>> = Vec::with_capacity(data.channels.len());
-                for ch in &data.channels {
-                    let mut t_vec = Vec::with_capacity(pre_len + fade_s);
-                    for &v in &ch[body_end - pre_len..body_end] {
-                        t_vec.push(v as f64);
-                    }
-                    let mut used_dual = false;
-                    if use_dual_check {
-                        let tail_low = extract_low_band_with_preroll(
-                            ch,
-                            sr,
-                            body_end,
-                            fade_s,
-                            DUAL_BAND_CROSSOVER_HZ,
-                        );
-                        let head_low = extract_low_band_with_preroll(
-                            ch,
-                            sr,
-                            fin_s,
-                            fade_s,
-                            DUAL_BAND_CROSSOVER_HZ,
-                        );
-                        let (low_corr, rms_tl, rms_hl) = pearson_and_rms(&tail_low, &head_low);
-                        let (_, rms_tf, rms_hf) = pearson_and_rms(
-                            &ch[body_end..body_end + fade_s],
-                            &ch[fin_s..fin_s + fade_s],
-                        );
-                        let low_rms = 0.5 * (rms_tl + rms_hl);
-                        let full_rms = (0.5 * (rms_tf + rms_hf)).max(1e-6);
-                        if low_corr >= 0.55 && low_rms >= 0.08 * full_rms {
-                            for k in 0..fade_s {
-                                let u = (k as f64 + 0.5) / fade_s as f64;
-                                let (lo_fo, lo_fi) =
-                                    crossfade_weights(u, CrossfadeCurve::ConstantGain);
-                                let (hi_fo, hi_fi) =
-                                    crossfade_weights(u, CrossfadeCurve::EqualPower);
-                                let t_lo = tail_low[k] as f64;
-                                let h_lo = head_low[k] as f64;
-                                let t_hi = ch[body_end + k] as f64 - t_lo;
-                                let h_hi = ch[fin_s + k] as f64 - h_lo;
-                                t_vec.push(t_lo * lo_fo + h_lo * lo_fi + t_hi * hi_fo + h_hi * hi_fi);
-                            }
-                            used_dual = true;
-                        }
-                    }
-                    if !used_dual {
-                        for k in 0..fade_s {
-                            let u = (k as f64 + 0.5) / fade_s as f64;
-                            let (fo, fi) = crossfade_weights(u, est_curve);
-                            let tv = ch[body_end + k] as f64;
-                            let hv = ch[fin_s + k] as f64;
-                            t_vec.push(tv * fo + hv * fi);
-                        }
-                    }
-                    let h_vec: Vec<f64> =
-                        ch[body_start..body_start + head_len].iter().map(|&v| v as f64).collect();
-                    tail_ch.push(t_vec);
-                    head_ch.push(h_vec);
-                }
-
-                let wrap_coh = seam_analytic_wrap_coh(&tail_ch, &head_ch, sr, fft_planner);
-
-                let inv_ch = 1.0 / tail_ch.len().max(1) as f64;
-                let t_len = tail_ch[0].len();
-                let mut mono_tail = vec![0.0f64; t_len];
-                for ch in &tail_ch {
-                    for (dst, &v) in mono_tail.iter_mut().zip(ch.iter()) {
-                        *dst += v * inv_ch;
-                    }
-                }
-                let mut mono_head = vec![0.0f64; head_len];
-                for ch in &head_ch {
-                    for (dst, &v) in mono_head.iter_mut().zip(ch.iter()) {
-                        *dst += v * inv_ch;
-                    }
-                }
-
-                let pad_sub = (0.25 * sr).round() as usize;
-                let sub_tail = seam_bp_20_120(&mono_tail, sr, pad_sub, false);
-                let sub_head = seam_bp_20_120(&mono_head, sr, pad_sub, false);
-                let ref_40 = ((0.040 * sr).round() as usize)
-                    .clamp(16, pre_len.min(head_len).max(16));
-                let zone_start = t_len - fade_s;
-                let pre_sub_rms = rms_f64(&sub_tail[zone_start - ref_40..zone_start]);
-                let post_sub_rms = rms_f64(&sub_head[..ref_40]);
-                let ref_sub_rms = pre_sub_rms.min(post_sub_rms);
-                let win_fade = ((0.022 * sr).round() as usize).clamp(16usize.min(fade_s), fade_s);
-                let sub_step = (win_fade / 8).max(1);
-                let margin = (fade_s as f64 * 0.15).round() as usize;
-                let mut min_fade_sub = f64::MAX;
-                let mut p = zone_start + margin;
-                let scan_end = t_len.saturating_sub(margin);
-                while p + win_fade <= scan_end {
-                    min_fade_sub = min_fade_sub.min(rms_f64(&sub_tail[p..p + win_fade]));
-                    p += sub_step;
-                }
-                if min_fade_sub == f64::MAX {
-                    p = zone_start;
-                    while p + win_fade <= t_len {
-                        min_fade_sub = min_fade_sub.min(rms_f64(&sub_tail[p..p + win_fade]));
-                        p += sub_step;
-                    }
-                }
-                let sub_dip_db = if ref_sub_rms >= 1e-3 && min_fade_sub < f64::MAX {
-                    (20.0 * (ref_sub_rms.max(1e-6) / min_fade_sub.max(1e-6)).log10()).max(0.0)
-                } else {
-                    0.0
-                };
-
-                let w100 = ((0.100 * sr).round() as usize).max(32);
-                let pad_hp = ((0.030 * sr).round() as usize).max(32);
-                let xf_hp_dip = if pre_len >= w100 + pad_hp && head_len >= w100 + pad_hp {
-                    let mut hp_t = mono_tail[zone_start - w100 - pad_hp..t_len].to_vec();
-                    let mut hp_h = mono_head[..w100 + pad_hp].to_vec();
-                    let hp_filt = |seg: &mut Vec<f64>| {
-                        let mut h1 = Biquad2::highpass(140.0, sr);
-                        let mut h2 = Biquad2::highpass(140.0, sr);
-                        for x in seg.iter_mut() {
-                            *x = h2.process(h1.process(*x));
-                        }
-                        seg.reverse();
-                        let mut b1 = Biquad2::highpass(140.0, sr);
-                        let mut b2 = Biquad2::highpass(140.0, sr);
-                        for x in seg.iter_mut() {
-                            *x = b2.process(b1.process(*x));
-                        }
-                        seg.reverse();
-                    };
-                    hp_filt(&mut hp_t);
-                    hp_filt(&mut hp_h);
-                    let pre_r = rms_f64(&hp_t[pad_hp..pad_hp + w100]);
-                    let post_r = rms_f64(&hp_h[..w100]);
-                    let floor_r = pre_r.min(post_r);
-                    let w_hp = (fade_s / 2)
-                        .max(((0.005 * sr).round() as usize).max(2))
-                        .min(fade_s);
-                    let hp_step = (w_hp / 4).max(1);
-                    let mut min_xf = f64::MAX;
-                    let mut q = pad_hp + w100;
-                    while q + w_hp <= hp_t.len() {
-                        min_xf = min_xf.min(rms_f64(&hp_t[q..q + w_hp]));
-                        q += hp_step;
-                    }
-                    if min_xf < f64::MAX && floor_r >= 1e-3 {
-                        (20.0 * (floor_r / min_xf.max(1e-5)).log10()).max(0.0)
-                    } else {
-                        0.0
-                    }
-                } else {
-                    0.0
-                };
-
-                let sc = compute_true_sub_bass_corr(
-                    &data.channels,
-                    sr,
-                    body_end,
-                    fin_s,
-                    fade_s,
-                    l_corr,
-                ) as f64;
-                Some((wrap_coh, sub_dip_db, xf_hp_dip, sc, l_corr, fade_s, ref_sub_rms))
-            };
-
-            if let Some((orig_coh, orig_sub_dip, orig_xf_dip, orig_sc, _, _, orig_ref_sub_rms)) =
-                eval_rendered_seam(s_refined, e_refined)
-                && if raw.is_percussive {
-                    orig_coh < 0.85 || orig_sub_dip > 3.5
-                } else {
-                    orig_coh < 0.78 && orig_ref_sub_rms >= 1e-3
-                }
-            {
-                let orig_hf_base = if raw.is_percussive {
-                    hf_jump_at(s_refined, e_refined).unwrap_or(0.0)
-                } else {
-                    0.0
-                };
-                let min_sc = (orig_sc.min(0.92) - 0.14).max(0.75);
-                let max_sub_dip_allow = if !raw.is_percussive {
-                    orig_sub_dip.max(4.5)
-                } else if orig_sub_dip > 3.5 {
-                    3.5
-                } else {
-                    orig_sub_dip.max(2.5)
-                };
-                let max_xf_dip_allow = if raw.is_percussive {
-                    orig_xf_dip.max(2.9)
-                } else {
-                    orig_xf_dip.max(3.5)
-                };
-                let target_coh = if raw.is_percussive { 0.86 } else { 0.82 };
-                let mut best_strict: Option<(isize, f64, f64)> = None;
-                let mut best_fallback: Option<(isize, f64, f64)> = None;
-                for ms in [
-                    -32isize, -28, -24, -20, -18, -16, -14, -12, -10, -8, -6, -4, -2,
-                    2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 24, 28,
-                ] {
-                    let d_samp = ((ms as f64 / 1000.0) * sr).round() as isize;
-                    let ns_i = s_refined as isize + d_samp;
-                    let ne_i = e_refined as isize + d_samp;
-                    if ns_i < 32
-                        || ne_i < 64
-                        || (ne_i as usize) >= total_frames
-                        || (ns_i as usize) >= total_frames
-                    {
-                        continue;
-                    }
-                    let ns = ns_i as usize;
-                    let ne = ne_i as usize;
-                    if raw.is_percussive {
-                        let hf_ok = hf_jump_at(ns, ne)
-                            .is_some_and(|v| v <= orig_hf_base.max(1.5) + 1.5);
-                        if !hf_ok {
-                            continue;
-                        }
-                    }
-                    if let Some((coh, sub_dip, xf_dip, sc, l_corr, fade_s, _)) =
-                        eval_rendered_seam(ns, ne)
-                    {
-                        if ns < fade_s + 16 && s_refined >= fade_s + 16 {
-                            continue;
-                        }
-                        if sc < min_sc || sub_dip > max_sub_dip_allow || xf_dip > max_xf_dip_allow {
-                            continue;
-                        }
-                        let coh_term = coh.min(0.97);
-                        let pre_bonus = if raw.is_percussive && ms < 0 { 0.06 } else { 0.0 };
-                        let score = coh_term
-                            + 0.25 * sc
-                            - 0.08 * sub_dip
-                            - 0.08 * xf_dip
-                            + pre_bonus
-                            - 0.0025 * (ms.abs() as f64);
-                        if coh >= target_coh && (!raw.is_percussive || sub_dip <= 3.2) {
-                            if best_strict.is_none_or(|(_, _, bs)| score > bs) {
-                                best_strict = Some((d_samp, l_corr, score));
-                            }
-                        } else if (raw.is_percussive && orig_sub_dip > 3.5 && coh >= 0.80)
-                            || coh >= orig_coh + 0.06
-                        {
-                            if best_fallback.is_none_or(|(_, _, bs)| score > bs) {
-                                best_fallback = Some((d_samp, l_corr, score));
-                            }
-                        }
-                    }
-                }
-                if let Some((d_samp, l_corr, _)) = best_strict.or(best_fallback) {
-                    s_refined = (s_refined as isize + d_samp) as usize;
-                    e_refined = (e_refined as isize + d_samp) as usize;
-                    best_corr = l_corr;
-                }
-            }
+        if !track_stats.track_has_vocals {
+            refine_instrumental_rendered_seam(
+                &ctx,
+                fade_cfg,
+                eval_win,
+                &mut s_refined,
+                &mut e_refined,
+                &mut best_corr,
+                fft_planner,
+            );
         }
     }
+
     let musical_period_samples = e_refined - s_refined;
-
-    // Stage 5C: Adaptive Crossfade Duration (10-85 ms percussive / >= 20 ms with sub-bass,
-    // 18-180 ms elastic rubato, 150-1200 ms ambient/orchestral/beatless/low-crispness)
-    let mut fade_samples = compute_stage5c_fade_samples(best_corr, musical_period_samples);
-
-    let (final_start_idx, final_end_idx) = if s_refined >= fade_samples {
-        (s_refined - fade_samples, e_refined)
-    } else if e_refined + fade_samples <= total_frames {
-        (s_refined, e_refined + fade_samples)
-    } else {
-        let available = s_refined.max(total_frames.saturating_sub(e_refined));
-        fade_samples = fade_samples.min(available.max((musical_period_samples / 6).max(1)));
-        if s_refined >= fade_samples {
-            (s_refined - fade_samples, e_refined)
-        } else {
-            (s_refined, (e_refined + fade_samples).min(total_frames))
-        }
-    };
+    let init_fade = fade_cfg.fade_samples(best_corr, musical_period_samples, sr);
+    let (final_start_idx, final_end_idx, fade_samples) =
+        place_fade_window(s_refined, e_refined, init_fade, total_frames);
 
     let actual_corr = if fade_samples >= 8
         && final_end_idx >= fade_samples
@@ -2397,8 +2592,7 @@ pub(crate) fn refine_and_score_candidate_with_planner(
         best_corr
     };
 
-    // True 20-120 Hz sub-bass correlation centered on the seam so tail and head are exactly
-    // `loop_duration` apart regardless of `fade_samples`.
+    // Center sub-bass correlation on the seam so tail and head stay exactly loop_duration apart.
     let sub_corr_len = fade_samples
         .max(((0.045 * sr).round() as usize).min(musical_period_samples / 2))
         .max(16);
@@ -2420,13 +2614,7 @@ pub(crate) fn refine_and_score_candidate_with_planner(
         actual_corr,
     );
 
-    let curve = if !raw.is_percussive && actual_corr < 0.85 {
-        CrossfadeCurve::EqualPower
-    } else if actual_corr >= 0.55 {
-        CrossfadeCurve::ConstantGain
-    } else {
-        CrossfadeCurve::EqualPower
-    };
+    let curve = select_crossfade_curve(raw.is_percussive, actual_corr);
 
     let final_crossfade_ms = ((fade_samples as f64 / sr) * 1000.0).clamp(0.0, cap_ms);
     let final_crossfade_ms = (final_crossfade_ms * 10.0).round() / 10.0;
@@ -2477,20 +2665,12 @@ pub(crate) fn refine_and_score_candidate_with_planner(
         0.0
     };
     let seam_spec_pen = (spectral_dist as f64 * 0.45).min(0.18);
-    let quiet_body_pen = if feat.frames.len() >= 16 && feat.frames_per_sec > 0.0 {
-        let mut all_rms: Vec<f64> = feat
-            .frames
-            .iter()
-            .map(|f| f.rms_db as f64)
-            .filter(|v| v.is_finite() && *v > -80.0)
-            .collect();
+    let quiet_body_pen = if let Some(p90_db) = track_stats.p90_rms_db {
         let fi_lo = ((final_start * feat.frames_per_sec).round() as usize)
             .min(feat.frames.len() - 1);
         let fi_hi = ((final_end * feat.frames_per_sec).round() as usize)
             .clamp(fi_lo + 1, feat.frames.len());
-        if all_rms.len() >= 16 && fi_hi > fi_lo {
-            all_rms.sort_by(|a, b| a.total_cmp(b));
-            let p90_db = all_rms[(all_rms.len() * 90) / 100];
+        if fi_hi > fi_lo {
             let loop_mean_db = feat.frames[fi_lo..fi_hi]
                 .iter()
                 .map(|f| f.rms_db as f64)
@@ -2730,8 +2910,7 @@ fn compute_beat_jitter_ms(
                 let span_dur = (beat_times[eb] - beat_times[sb]).max(1e-4);
                 let span_ibi = (span_dur / m as f64).max(0.1);
 
-                // Fit an OLS linear beat grid across [sb..=eb] so alternating or zero-mean
-                // inner-beat onset scatter cancels out instead of scaling 20x with n_beats.
+                // Fit an OLS linear beat grid across [sb..=eb] so zero-mean inner-beat onset scatter cancels.
                 let slope_ibi = if m >= 4 {
                     let count = (m + 1) as f64;
                     let mean_k = 0.5 * m as f64;
@@ -2928,7 +3107,6 @@ mod tests {
         let sr = 44_100u32;
         let frames = sr as usize * 3;
         let mut sig = vec![0.0f32; frames];
-        // Coherent 55 Hz sub-bass + quadrature (uncorrelated) 900 Hz pad across seam
         for (i, s) in sig.iter_mut().enumerate() {
             let t = i as f64 / sr as f64;
             let sub = (2.0 * PI * 55.0 * t).sin() * 0.5;
@@ -2939,7 +3117,7 @@ mod tests {
             };
             *s = (sub + hi) as f32;
         }
-        // Loop period = 1.0 s exact (55 cycles of 55 Hz -> phase-locked sub-bass)
+        // Exact integer cycles of 55 Hz keep sub-bass phase-locked across the seam.
         let rendered = render_seamless_loop(
             &[sig],
             sr,
@@ -2993,7 +3171,6 @@ mod tests {
         let idx = (snapped * sr as f64).round() as usize;
         assert!(sine[idx - 1] <= 0.0 && sine[idx] > 0.0);
 
-        // Verify DC-biased signal still finds true center rising crossing instead of getting stuck
         let biased: Vec<f32> = sine.iter().map(|&v| v + 0.35).collect();
         let snapped_dc = snap_to_zero_crossing(&[biased.clone()], sr, 0.5005);
         let idx_dc = (snapped_dc * sr as f64).round() as usize;
@@ -3011,7 +3188,6 @@ mod tests {
         let sr = 44_100u32;
         let frames = sr as usize * 8;
         let mut sig = vec![0.0f32; frames];
-        // Periodic 120 BPM kick at 0.5s intervals with quiet pre-kick gap
         for i in 0..frames {
             let t = i as f64 / sr as f64;
             let in_beat = t % 0.5;
@@ -3070,10 +3246,9 @@ mod tests {
             eval_matched.seam_metrics.spectral_dist
         );
 
-        // Verify genuine energy jump still registers strongly
         let mut quiet_tail_sig = audio.channels[0].clone();
         for s in &mut quiet_tail_sig[sr as usize * 5..] {
-            *s *= 0.25; // -12 dB drop before end boundary
+            *s *= 0.25;
         }
         let mismatched_audio = AudioData {
             channels: vec![quiet_tail_sig.clone(), quiet_tail_sig],
@@ -3153,7 +3328,6 @@ mod tests {
         let sr = 44_100u32;
         let frames = sr as usize * 8;
         let mut sig = vec![0.0f32; frames];
-        // Continuous 55 Hz sub-bass + 120 BPM kick with quiet pre-kick pocket
         for i in 0..frames {
             let t = i as f64 / sr as f64;
             let in_beat = t % 0.5;
@@ -3356,7 +3530,6 @@ mod tests {
             .collect();
         let mut ch1 = ch0.clone();
 
-        // Inject NaN / +Inf / -Inf in head crossfade, body, and tail crossfade regions
         ch0[18_000] = f32::NAN;
         ch0[44_100] = f32::INFINITY;
         ch0[88_000] = f32::NEG_INFINITY;

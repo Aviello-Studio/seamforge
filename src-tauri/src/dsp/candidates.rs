@@ -40,43 +40,34 @@ struct SuperFrame {
     onset: f32,
 }
 
+#[inline]
+fn rms_distance(a: &[f32], b: &[f32]) -> f64 {
+    debug_assert_eq!(a.len(), b.len());
+    let sq: f64 = a
+        .iter()
+        .zip(b.iter())
+        .map(|(&x, &y)| {
+            let d = (x - y) as f64;
+            d * d
+        })
+        .sum();
+    (sq / a.len() as f64).sqrt()
+}
+
 pub(crate) fn mfcc_similarity(a: &[f32; NUM_MFCC], b: &[f32; NUM_MFCC]) -> f64 {
-    let mut sq = 0.0f64;
-    for i in 1..NUM_MFCC {
-        let d = (a[i] - b[i]) as f64;
-        sq += d * d;
-    }
-    let rms_dist = (sq / (NUM_MFCC - 1) as f64).sqrt();
-    (-rms_dist * 0.24).exp().clamp(0.0, 1.0)
+    (-rms_distance(&a[1..], &b[1..]) * 0.24).exp().clamp(0.0, 1.0)
 }
 
 pub(crate) fn delta_mfcc_similarity(a: &[f32; NUM_MFCC], b: &[f32; NUM_MFCC]) -> f64 {
-    let mut sq = 0.0f64;
-    for i in 1..NUM_MFCC {
-        let d = (a[i] - b[i]) as f64;
-        sq += d * d;
-    }
-    let rms_dist = (sq / (NUM_MFCC - 1) as f64).sqrt();
-    (-rms_dist * 0.55).exp().clamp(0.0, 1.0)
+    (-rms_distance(&a[1..], &b[1..]) * 0.55).exp().clamp(0.0, 1.0)
 }
 
 pub(crate) fn contrast_similarity(a: &[f32; NUM_CONTRAST], b: &[f32; NUM_CONTRAST]) -> f64 {
-    let mut sq = 0.0f64;
-    for i in 0..NUM_CONTRAST {
-        let d = (a[i] - b[i]) as f64;
-        sq += d * d;
-    }
-    let rms_dist = (sq / NUM_CONTRAST as f64).sqrt();
-    (-rms_dist / 10.0).exp().clamp(0.0, 1.0)
+    (-rms_distance(a, b) / 10.0).exp().clamp(0.0, 1.0)
 }
 
 pub(crate) fn timbre_similarity(a: &BeatFeature, b: &BeatFeature) -> f64 {
-    let mut sq = 0.0f64;
-    for i in 0..NUM_BANDS {
-        let d = (a.log_bands[i] - b.log_bands[i]) as f64;
-        sq += d * d;
-    }
-    let band_sim = (-(sq / NUM_BANDS as f64).sqrt() * 0.65).exp();
+    let band_sim = log_band_similarity(&a.log_bands, &b.log_bands);
     let cent_diff =
         ((a.centroid - b.centroid).abs() as f64) / (a.centroid.max(b.centroid).max(200.0) as f64);
     let cent_sim = (-cent_diff * 1.4).exp();
@@ -321,7 +312,6 @@ pub(crate) fn discover_candidates(
             mode,
             rhythm.regime,
         );
-        // Merge top beatless/continuous candidates alongside beat-tracked rubato candidates
         let keep_ssm = if mode == AnalysisMode::Ambient { 80 } else { 48 };
         ssm_pool.truncate(keep_ssm);
         metered_pool.truncate(112);
@@ -372,7 +362,6 @@ fn collect_metered_candidates(
     let is_rubato = regime == AnalysisRegime::ElasticRubato;
     let vocal_mode_boost = if mode == AnalysisMode::Vocal { 1.25 } else { 1.0 };
 
-    // Prefix sum of beat RMS (linear power) to detect loops spanning mostly silent tails
     let mut active_prefix = vec![0u32; n + 1];
     for i in 0..n {
         let is_active = track_is_silent || beats[i].rms_db >= quiet_threshold;
@@ -390,7 +379,7 @@ fn collect_metered_candidates(
         0.5
     };
 
-    // For very long tracks (>650 beats, e.g. 5+ min), prioritize bar-aligned or 2-beat-aligned pairs
+    // Restrict long metered tracks to bar- or 2-beat-aligned pairs to bound O(n^2) search cost.
     let sparse_step_guard = n > 650 && !is_rubato;
 
     let all_candidates: Vec<RawCandidate> = (0..n.saturating_sub(min_beats))
@@ -414,18 +403,8 @@ fn collect_metered_candidates(
                 let active_frac =
                     (active_prefix[e] - active_prefix[s]) as f64 / len_beats.max(1) as f64;
 
-                // Vocal / consonant boundary guardrail
-                let cons_s = if beats[s].vocal_at_boundary > 0.08 || beats[s].vocal_prev_tail > 0.08 {
-                    beats[s].consonant_at_boundary as f64
-                } else {
-                    0.0
-                };
-                let cons_e = if beats[e].vocal_at_boundary > 0.08 || beats[e].vocal_prev_tail > 0.08 {
-                    beats[e].consonant_at_boundary as f64
-                } else {
-                    0.0
-                };
-                let cons_cut = 0.5 * (cons_s + cons_e);
+                let cons_cut =
+                    0.5 * (boundary_consonant(&beats[s]) + boundary_consonant(&beats[e]));
                 let mid_cut_s = (beats[s].vocal_prev_tail.min(beats[s].vocal_at_boundary) as f64
                     - 0.07)
                     .max(0.0);
@@ -441,7 +420,7 @@ fn collect_metered_candidates(
                     && is_clean_phrase_entry(beats, s)
                     && is_clean_phrase_entry(beats, e);
 
-                // Context matching across seam (end -> start): shift toward post-seam on clean breath entries
+                // Shift seam weights toward post-seam context on clean vocal breath entries.
                 let harmony_post = chroma_cosine(&beats[s].chroma, &beats[e].chroma);
                 let harmony_pre = if s > 0 {
                     chroma_cosine(&beats[s - 1].chroma, &beats[e - 1].chroma)
@@ -453,11 +432,7 @@ fn collect_metered_candidates(
                 } else {
                     harmony_post
                 };
-                let harmony = if clean_breath_entry {
-                    0.65 * harmony_post + 0.25 * harmony_next + 0.10 * harmony_pre
-                } else {
-                    0.50 * harmony_post + 0.30 * harmony_pre + 0.20 * harmony_next
-                };
+                let harmony = blend_seam_3(harmony_pre, harmony_post, harmony_next, clean_breath_entry);
 
                 let timbre_post = timbre_similarity(&beats[s], &beats[e]);
                 let timbre_pre = if s > 0 {
@@ -470,11 +445,7 @@ fn collect_metered_candidates(
                 } else {
                     timbre_post
                 };
-                let timbre = if clean_breath_entry {
-                    0.65 * timbre_post + 0.25 * timbre_next + 0.10 * timbre_pre
-                } else {
-                    0.50 * timbre_post + 0.30 * timbre_pre + 0.20 * timbre_next
-                };
+                let timbre = blend_seam_3(timbre_pre, timbre_post, timbre_next, clean_breath_entry);
 
                 let rec = recurrence_path_score_weighted(
                     recurrence,
@@ -518,11 +489,7 @@ fn collect_metered_candidates(
                 } else {
                     energy_post
                 };
-                let energy_sim = if clean_breath_entry {
-                    0.85 * energy_post + 0.15 * energy_pre
-                } else {
-                    0.60 * energy_post + 0.40 * energy_pre
-                };
+                let energy_sim = blend_seam_2(energy_pre, energy_post, clean_breath_entry);
 
                 let sub_post = sub_bass_similarity(beats[s].sub_bass_db, beats[e].sub_bass_db);
                 let sub_pre = if s > 0 {
@@ -530,11 +497,7 @@ fn collect_metered_candidates(
                 } else {
                     sub_post
                 };
-                let sub_match = if clean_breath_entry {
-                    0.85 * sub_post + 0.15 * sub_pre
-                } else {
-                    0.60 * sub_post + 0.40 * sub_pre
-                };
+                let sub_match = blend_seam_2(sub_pre, sub_post, clean_breath_entry);
 
                 let vocal_diff_cur = (beats[s].vocal_level - beats[e].vocal_level).abs() as f64;
                 let vocal_diff_prev = if s > 0 {
@@ -542,11 +505,8 @@ fn collect_metered_candidates(
                 } else {
                     vocal_diff_cur
                 };
-                let vocal_mismatch = if clean_breath_entry {
-                    0.85 * vocal_diff_cur + 0.15 * vocal_diff_prev
-                } else {
-                    0.60 * vocal_diff_cur + 0.40 * vocal_diff_prev
-                };
+                let vocal_mismatch =
+                    blend_seam_2(vocal_diff_prev, vocal_diff_cur, clean_breath_entry);
 
                 let silence_penalty = if s_silent && e_silent {
                     0.34
@@ -582,26 +542,22 @@ fn collect_metered_candidates(
                         phase_err_sum += (actual_t - uniform_t).abs() / med_ibi;
                     }
                     let mean_phase_drift = (phase_err_sum / (len_beats.max(1) as f64)).clamp(0.0, 0.5);
-                    let half_drift = if len_beats >= 8 && len_beats % 2 == 0 {
+                    let (half_drift, half_rms_mismatch) = if len_beats >= 8 && len_beats % 2 == 0 {
                         let half = len_beats / 2;
                         let mut h_sum = 0.0f64;
+                        let mut r_sum = 0.0f64;
                         for k in 0..half {
                             let h_dur = beat_times[s + k + half] - beat_times[s + k];
                             h_sum += (h_dur - 0.5 * dur).abs() / med_ibi;
-                        }
-                        (h_sum / (half as f64)).clamp(0.0, 0.5)
-                    } else {
-                        mean_phase_drift
-                    };
-                    let half_rms_mismatch = if len_beats >= 8 && len_beats % 2 == 0 {
-                        let half = len_beats / 2;
-                        let mut r_sum = 0.0f64;
-                        for k in 0..half {
                             r_sum += (beats[s + k].rms_db - beats[s + k + half].rms_db).abs() as f64;
                         }
-                        ((r_sum / (half as f64)) / 12.0).clamp(0.0, 0.35)
+                        let half_f = half as f64;
+                        (
+                            (h_sum / half_f).clamp(0.0, 0.5),
+                            ((r_sum / half_f) / 12.0).clamp(0.0, 0.35),
+                        )
                     } else {
-                        0.0
+                        (mean_phase_drift, 0.0)
                     };
                     let phrase_drift_pen = if bar_aligned
                         && !four_bar_mult
@@ -671,7 +627,6 @@ fn collect_metered_candidates(
 
     let mut pooled = stratified_pool(all_candidates, duration, 160);
 
-    // Run symmetric ±0.85s frame-level vocal-hook verification on pooled candidates that touch vocal regions
     pooled.par_iter_mut().for_each(|cand| {
         if cand.mid_vocal_cut > 0.08 {
             if let (Some(sb), Some(eb)) = (cand.start_beat, cand.end_beat) {
@@ -812,7 +767,6 @@ fn collect_beatless_candidates(
     let quiet_threshold = ref_rms_db - 26.0;
     let vocal_mode_boost = if mode == AnalysisMode::Vocal { 1.25 } else { 1.0 };
 
-    // Build full N_super x N_super multi-feature SSM in parallel
     let ssm: Vec<Vec<f32>> = (0..n_super)
         .into_par_iter()
         .map(|i| {
@@ -828,7 +782,7 @@ fn collect_beatless_candidates(
         })
         .collect();
 
-    // Checkerboard novelty along diagonal (low novelty = stationary/smooth region ideal for looping)
+    // Diagonal checkerboard novelty where lower values mark stationary regions.
     let mut novelty = vec![0.0f64; n_super];
     for i in 0..n_super {
         let mut same = 0.0f64;
@@ -891,23 +845,8 @@ fn collect_beatless_candidates(
                 let active_frac =
                     (active_prefix[j] - active_prefix[i]) as f64 / (j - i).max(1) as f64;
 
-                // Diagonal path recurrence score (symmetric pre + post around i and j)
-                let mut diag_sum = 0.0f64;
-                let mut diag_w = 0.0f64;
-                for k in -diag_half..=diag_half {
-                    let ii = i as isize + k;
-                    let jj = j as isize + k;
-                    if ii >= 0 && jj >= 0 && (ii as usize) < n_super && (jj as usize) < n_super {
-                        let w = 1.0 - (k.abs() as f64) / (diag_half as f64 + 1.5);
-                        diag_sum += ssm[ii as usize][jj as usize] as f64 * w;
-                        diag_w += w;
-                    }
-                }
-                let rec = if diag_w > 1e-9 {
-                    (diag_sum / diag_w).clamp(0.0, 1.0)
-                } else {
-                    ssm[i][j] as f64
-                };
+                let rec =
+                    recurrence_path_score_weighted(&ssm, i, j, (diag_half as usize) * 2, 1.0);
 
                 let harmony = chroma_cosine(&sframes[i].chroma, &sframes[j].chroma);
                 let mfcc_sim = mfcc_similarity(&sframes[i].mfcc, &sframes[j].mfcc);
@@ -939,9 +878,8 @@ fn collect_beatless_candidates(
                     + 0.30 * (0.5 * (sframes[i].consonant + sframes[j].consonant) as f64))
                     .clamp(0.0, 1.0);
 
-                // Prefer stationary / low-novelty boundaries on instrumental ambient tracks,
-                // clean vocal breath/phrase pockets on vocal tracks, and symmetric phrase boundaries
-                // where high recurrence confirms identical transitions across both seam sides.
+                // Favor stationary boundaries on ambient tracks, breath pockets on vocal tracks,
+                // and matching transition profiles when high recurrence confirms identical context.
                 let nov_mismatch = 0.5 * (novelty[i] - novelty[j]).abs()
                     + 0.5 * (0.5 * (novelty[i] + novelty[j])) * (1.0 - rec).clamp(0.0, 1.0);
                 let stationarity =
@@ -1014,7 +952,6 @@ fn collect_beatless_candidates(
         (duration * 0.012).clamp(0.16, 0.30),
     );
 
-    // Verify vocal hook on any beatless candidate that crosses vocal activity
     pooled.par_iter_mut().for_each(|cand| {
         if cand.mid_vocal_cut > 0.08 {
             let fi = ((cand.start_sec * fps).round() as usize).min(n_frames.saturating_sub(1));
@@ -1033,15 +970,35 @@ fn collect_beatless_candidates(
     pooled
 }
 
-fn log_band_similarity(a: &[f32; NUM_BANDS], b: &[f32; NUM_BANDS]) -> f64 {
-    let mut sq = 0.0f64;
-    for i in 0..NUM_BANDS {
-        let d = (a[i] - b[i]) as f64;
-        sq += d * d;
+#[inline]
+fn boundary_consonant(beat: &BeatFeature) -> f64 {
+    if beat.vocal_at_boundary > 0.08 || beat.vocal_prev_tail > 0.08 {
+        beat.consonant_at_boundary as f64
+    } else {
+        0.0
     }
-    (-(sq / NUM_BANDS as f64).sqrt() * 0.65)
-        .exp()
-        .clamp(0.0, 1.0)
+}
+
+#[inline]
+fn blend_seam_3(pre: f64, post: f64, next: f64, clean_breath: bool) -> f64 {
+    if clean_breath {
+        0.65 * post + 0.25 * next + 0.10 * pre
+    } else {
+        0.50 * post + 0.30 * pre + 0.20 * next
+    }
+}
+
+#[inline]
+fn blend_seam_2(pre: f64, post: f64, clean_breath: bool) -> f64 {
+    if clean_breath {
+        0.85 * post + 0.15 * pre
+    } else {
+        0.60 * post + 0.40 * pre
+    }
+}
+
+fn log_band_similarity(a: &[f32; NUM_BANDS], b: &[f32; NUM_BANDS]) -> f64 {
+    (-rms_distance(a, b) * 0.65).exp().clamp(0.0, 1.0)
 }
 
 fn superframe_similarity(a: &SuperFrame, b: &SuperFrame) -> f64 {
@@ -1055,6 +1012,37 @@ fn superframe_similarity(a: &SuperFrame, b: &SuperFrame) -> f64 {
     (0.30 * h + 0.22 * m + 0.08 * dm + 0.12 * c + 0.12 * lb + 0.10 * e + 0.06 * sb).clamp(0.0, 1.0)
 }
 
+fn is_nms_duplicate(chosen: &[RawCandidate], cand: &RawCandidate, nms_sec: f64) -> bool {
+    nms_sec > 0.0
+        && chosen.iter().any(|k| {
+            (k.start_sec - cand.start_sec).abs() < nms_sec
+                && (k.end_sec - cand.end_sec).abs() < nms_sec
+        })
+}
+
+fn take_matching_candidates(
+    all_candidates: &[RawCandidate],
+    picked: &mut [bool],
+    chosen: &mut Vec<RawCandidate>,
+    limit: usize,
+    cap: usize,
+    nms_sec: f64,
+    matches: impl Fn(&RawCandidate) -> bool,
+) {
+    let mut taken = 0usize;
+    for (idx, cand) in all_candidates.iter().enumerate() {
+        if taken >= cap || chosen.len() >= limit {
+            break;
+        }
+        if picked[idx] || !matches(cand) || is_nms_duplicate(chosen, cand, nms_sec) {
+            continue;
+        }
+        picked[idx] = true;
+        chosen.push(cand.clone());
+        taken += 1;
+    }
+}
+
 fn stratified_pool(
     mut all_candidates: Vec<RawCandidate>,
     duration: f64,
@@ -1064,45 +1052,38 @@ fn stratified_pool(
         return stratified_pool_long_nms(all_candidates, limit, 1.0);
     }
     all_candidates.sort_by(|a, b| b.musical_score.total_cmp(&a.musical_score));
-    let mut chosen_indices: Vec<usize> = Vec::with_capacity(limit);
+    let mut chosen = Vec::with_capacity(limit);
     let mut picked = vec![false; all_candidates.len()];
+    let inv_dur = 1.0 / duration.max(1e-6);
 
-    let mut take_bucket = |min_frac: f64, max_frac: f64, cap: usize| {
-        let mut taken = 0usize;
-        for (idx, c) in all_candidates.iter().enumerate() {
-            if taken >= cap || chosen_indices.len() >= limit {
-                break;
-            }
-            if picked[idx] {
-                continue;
-            }
-            let frac = c.duration_sec / duration.max(1e-6);
-            if frac >= min_frac && frac < max_frac {
-                picked[idx] = true;
-                chosen_indices.push(idx);
-                taken += 1;
-            }
-        }
-    };
-
-    take_bucket(0.70, 1.01, (limit * 5) / 16);
-    take_bucket(0.45, 0.70, (limit * 5) / 16);
-    take_bucket(0.20, 0.45, (limit * 4) / 16);
-
-    for idx in 0..all_candidates.len() {
-        if chosen_indices.len() >= limit {
-            break;
-        }
-        if !picked[idx] {
-            picked[idx] = true;
-            chosen_indices.push(idx);
-        }
+    for (min_frac, max_frac, cap) in [
+        (0.70, 1.01, (limit * 5) / 16),
+        (0.45, 0.70, (limit * 5) / 16),
+        (0.20, 0.45, (limit * 4) / 16),
+    ] {
+        take_matching_candidates(
+            &all_candidates,
+            &mut picked,
+            &mut chosen,
+            limit,
+            cap,
+            0.0,
+            |c| {
+                let frac = c.duration_sec * inv_dur;
+                frac >= min_frac && frac < max_frac
+            },
+        );
     }
-
-    chosen_indices
-        .into_iter()
-        .map(|idx| all_candidates[idx].clone())
-        .collect()
+    take_matching_candidates(
+        &all_candidates,
+        &mut picked,
+        &mut chosen,
+        limit,
+        limit,
+        0.0,
+        |_| true,
+    );
+    chosen
 }
 
 fn stratified_pool_long_nms(
@@ -1111,65 +1092,44 @@ fn stratified_pool_long_nms(
     nms_sec: f64,
 ) -> Vec<RawCandidate> {
     all_candidates.sort_by(|a, b| b.musical_score.total_cmp(&a.musical_score));
-    let mut chosen: Vec<RawCandidate> = Vec::with_capacity(limit);
+    let mut chosen = Vec::with_capacity(limit);
     let mut picked = vec![false; all_candidates.len()];
 
-    let mut take_dur_bucket = |min_sec: f64, max_sec: f64, cap: usize| {
-        let mut taken = 0usize;
-        for (idx, c) in all_candidates.iter().enumerate() {
-            if taken >= cap || chosen.len() >= limit {
-                break;
-            }
-            if picked[idx] || c.duration_sec < min_sec || c.duration_sec >= max_sec {
-                continue;
-            }
-            let dup = chosen.iter().any(|k| {
-                (k.start_sec - c.start_sec).abs() < nms_sec
-                    && (k.end_sec - c.end_sec).abs() < nms_sec
-            });
-            if dup {
-                continue;
-            }
-            picked[idx] = true;
-            chosen.push(c.clone());
-            taken += 1;
-        }
-    };
-
     let per_bucket = (limit / 5).max(8);
-    take_dur_bucket(0.0, 12.0, per_bucket);
-    take_dur_bucket(12.0, 28.0, per_bucket);
-    take_dur_bucket(28.0, 65.0, per_bucket);
-    take_dur_bucket(65.0, f64::INFINITY, per_bucket);
-
-    for (idx, c) in all_candidates.iter().enumerate() {
-        if chosen.len() >= limit {
-            break;
-        }
-        if picked[idx] {
-            continue;
-        }
-        let dup = chosen.iter().any(|k| {
-            (k.start_sec - c.start_sec).abs() < nms_sec * 0.75
-                && (k.end_sec - c.end_sec).abs() < nms_sec * 0.75
-        });
-        if dup {
-            continue;
-        }
-        picked[idx] = true;
-        chosen.push(c.clone());
+    for (min_sec, max_sec) in [
+        (0.0, 12.0),
+        (12.0, 28.0),
+        (28.0, 65.0),
+        (65.0, f64::INFINITY),
+    ] {
+        take_matching_candidates(
+            &all_candidates,
+            &mut picked,
+            &mut chosen,
+            limit,
+            per_bucket,
+            nms_sec,
+            |c| c.duration_sec >= min_sec && c.duration_sec < max_sec,
+        );
     }
-
-    for (idx, c) in all_candidates.iter().enumerate() {
-        if chosen.len() >= limit {
-            break;
-        }
-        if !picked[idx] {
-            picked[idx] = true;
-            chosen.push(c.clone());
-        }
-    }
-
+    take_matching_candidates(
+        &all_candidates,
+        &mut picked,
+        &mut chosen,
+        limit,
+        limit,
+        nms_sec * 0.75,
+        |_| true,
+    );
+    take_matching_candidates(
+        &all_candidates,
+        &mut picked,
+        &mut chosen,
+        limit,
+        limit,
+        0.0,
+        |_| true,
+    );
     chosen
 }
 
@@ -1183,59 +1143,39 @@ fn stratified_pool_with_nms(
         return stratified_pool_long_nms(all_candidates, limit, nms_sec.max(1.0));
     }
     all_candidates.sort_by(|a, b| b.musical_score.total_cmp(&a.musical_score));
-    let mut chosen: Vec<RawCandidate> = Vec::with_capacity(limit);
+    let mut chosen = Vec::with_capacity(limit);
     let mut picked = vec![false; all_candidates.len()];
+    let inv_dur = 1.0 / duration.max(1e-6);
 
-    let mut take_bucket = |min_frac: f64, max_frac: f64, cap: usize| {
-        let mut taken = 0usize;
-        for (idx, c) in all_candidates.iter().enumerate() {
-            if taken >= cap || chosen.len() >= limit {
-                break;
-            }
-            if picked[idx] {
-                continue;
-            }
-            let frac = c.duration_sec / duration.max(1e-6);
-            if frac < min_frac || frac >= max_frac {
-                continue;
-            }
-            let dup = chosen.iter().any(|k| {
-                (k.start_sec - c.start_sec).abs() < nms_sec
-                    && (k.end_sec - c.end_sec).abs() < nms_sec
-            });
-            if dup {
-                continue;
-            }
-            picked[idx] = true;
-            chosen.push(c.clone());
-            taken += 1;
-        }
-    };
-
-    // First pass: always admit global top-scoring peaks before bucket stratification
-    // so a mediocre candidate in a higher duration bucket can never NMS-suppress a global winner.
-    take_bucket(0.0, 1.01, (limit / 3).max(24));
-    take_bucket(0.68, 1.01, (limit * 4) / 16);
-    take_bucket(0.42, 0.68, (limit * 4) / 16);
-    take_bucket(0.18, 0.42, (limit * 3) / 16);
-
-    for (idx, c) in all_candidates.iter().enumerate() {
-        if chosen.len() >= limit {
-            break;
-        }
-        if picked[idx] {
-            continue;
-        }
-        let dup = chosen.iter().any(|k| {
-            (k.start_sec - c.start_sec).abs() < nms_sec * 0.75
-                && (k.end_sec - c.end_sec).abs() < nms_sec * 0.75
-        });
-        if dup {
-            continue;
-        }
-        picked[idx] = true;
-        chosen.push(c.clone());
+    // Admit global top-scoring peaks before bucket stratification so a weaker candidate
+    // in a longer-duration bucket cannot NMS-suppress a global winner.
+    for (min_frac, max_frac, cap) in [
+        (0.0, 1.01, (limit / 3).max(24)),
+        (0.68, 1.01, (limit * 4) / 16),
+        (0.42, 0.68, (limit * 4) / 16),
+        (0.18, 0.42, (limit * 3) / 16),
+    ] {
+        take_matching_candidates(
+            &all_candidates,
+            &mut picked,
+            &mut chosen,
+            limit,
+            cap,
+            nms_sec,
+            |c| {
+                let frac = c.duration_sec * inv_dur;
+                frac >= min_frac && frac < max_frac
+            },
+        );
     }
-
+    take_matching_candidates(
+        &all_candidates,
+        &mut picked,
+        &mut chosen,
+        limit,
+        limit,
+        nms_sec * 0.75,
+        |_| true,
+    );
     chosen
 }

@@ -219,6 +219,7 @@ pub fn find_musical_loops_with_config(
     let total_candidates = raw_pool.len().max(1);
     let done_candidates = AtomicUsize::new(0);
     let progress_stride = (total_candidates / 12).max(1);
+    let track_stats = seam::TrackSeamStats::from_features(&feat);
 
     let evaluated_res: Result<Vec<seam::EvaluatedCandidate>, AppError> = raw_pool
         .par_iter()
@@ -226,7 +227,7 @@ pub fn find_musical_loops_with_config(
             if cancel.load(Ordering::Relaxed) {
                 return Err(AppError::Cancelled);
             }
-            let res = seam::refine_and_score_candidate_with_planner(
+            let res = seam::refine_and_score_candidate_with_stats(
                 data,
                 &feat,
                 raw,
@@ -235,6 +236,7 @@ pub fn find_musical_loops_with_config(
                 rhythm_res.beats_per_bar,
                 rhythm_res.downbeat_offset,
                 config.max_crossfade_ms,
+                &track_stats,
                 fft_planner,
             );
             let done = done_candidates.fetch_add(1, Ordering::Relaxed) + 1;
@@ -261,10 +263,7 @@ pub fn find_musical_loops_with_config(
     let enforce_duration_diversity = duration > 60.0;
 
     for cand in evaluated {
-        let duplicate = final_candidates.iter().any(|kept| {
-            (kept.start - cand.start).abs() < 0.35 && (kept.end - cand.end).abs() < 0.35
-        });
-        if duplicate {
+        if is_near_duplicate(&final_candidates, &cand) {
             continue;
         }
         if enforce_duration_diversity && !final_candidates.is_empty() {
@@ -280,19 +279,7 @@ pub fn find_musical_loops_with_config(
                 continue;
             }
         }
-        final_candidates.push(LoopCandidate {
-            id: (final_candidates.len() + 1) as u32,
-            start: cand.start,
-            end: cand.end,
-            loop_duration: cand.loop_duration,
-            confidence: cand.confidence,
-            crossfade_ms: cand.crossfade_ms,
-            curve: cand.curve,
-            bars: cand.bars,
-            diagnostics: cand.diagnostics,
-            seam_metrics: cand.seam_metrics,
-            bar_phase: cand.bar_phase,
-        });
+        final_candidates.push(to_loop_candidate((final_candidates.len() + 1) as u32, cand));
         if final_candidates.len() >= 8 {
             break;
         }
@@ -300,44 +287,14 @@ pub fn find_musical_loops_with_config(
 
     if final_candidates.len() < 8 {
         for cand in deferred_for_diversity {
-            let duplicate = final_candidates.iter().any(|kept| {
-                (kept.start - cand.start).abs() < 0.35 && (kept.end - cand.end).abs() < 0.35
-            });
-            if duplicate {
+            if is_near_duplicate(&final_candidates, &cand) {
                 continue;
             }
-            final_candidates.push(LoopCandidate {
-                id: (final_candidates.len() + 1) as u32,
-                start: cand.start,
-                end: cand.end,
-                loop_duration: cand.loop_duration,
-                confidence: cand.confidence,
-                crossfade_ms: cand.crossfade_ms,
-                curve: cand.curve,
-                bars: cand.bars,
-                diagnostics: cand.diagnostics,
-                seam_metrics: cand.seam_metrics,
-                bar_phase: cand.bar_phase,
-            });
+            final_candidates.push(to_loop_candidate((final_candidates.len() + 1) as u32, cand));
             if final_candidates.len() >= 8 {
                 break;
             }
         }
-    }
-
-    if final_candidates.is_empty() {
-        on_progress(1.0, "Анализ завершён");
-        return Ok(build_fallback_result(
-            duration,
-            data.sample_rate,
-            rhythm_res.bpm,
-            rhythm_res.bpm_confidence,
-            rhythm_res.beats_per_bar,
-            rhythm_res.downbeat_offset,
-            rhythm_res.meter_confidence,
-            rhythm_res.regime,
-            rhythm_res.beat_times,
-        ));
     }
 
     on_progress(1.0, "Анализ завершён");
@@ -353,6 +310,27 @@ pub fn find_musical_loops_with_config(
         duration_sec: duration,
         sample_rate: data.sample_rate,
     })
+}
+
+fn is_near_duplicate(kept: &[LoopCandidate], cand: &seam::EvaluatedCandidate) -> bool {
+    kept.iter()
+        .any(|c| (c.start - cand.start).abs() < 0.35 && (c.end - cand.end).abs() < 0.35)
+}
+
+fn to_loop_candidate(id: u32, cand: seam::EvaluatedCandidate) -> LoopCandidate {
+    LoopCandidate {
+        id,
+        start: cand.start,
+        end: cand.end,
+        loop_duration: cand.loop_duration,
+        confidence: cand.confidence,
+        crossfade_ms: cand.crossfade_ms,
+        curve: cand.curve,
+        bars: cand.bars,
+        diagnostics: cand.diagnostics,
+        seam_metrics: cand.seam_metrics,
+        bar_phase: cand.bar_phase,
+    }
 }
 
 pub(crate) fn check_cancelled(cancel: &AtomicBool) -> Result<(), AppError> {
@@ -455,6 +433,13 @@ mod tests {
             bit_depth: Some(32),
             format_label: "WAV".to_string(),
         }
+    }
+
+    fn lcg_noise(state: &mut u64) -> f64 {
+        *state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((*state >> 33) as f64 / (u32::MAX as f64 / 2.0)) - 1.0
     }
 
     #[test]
@@ -582,12 +567,6 @@ mod tests {
 
         let chord = [174.61f64, 207.65, 261.63, 349.23];
         let mut lcg = 0x1234_5678u64;
-        let mut next_noise = || -> f64 {
-            lcg = lcg
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            ((lcg >> 33) as f64 / (u32::MAX as f64 / 2.0)) - 1.0
-        };
 
         for i in 0..total {
             let t = i as f64 / sr as f64;
@@ -623,11 +602,11 @@ mod tests {
                 } else {
                     0.0
                 };
-                let h = next_noise() * hat_env * 0.14;
+                let h = lcg_noise(&mut lcg) * hat_env * 0.14;
                 (k, s, h)
             } else {
                 let ramp = (t / phrase_sec).clamp(0.0, 1.0);
-                let h = next_noise() * (0.04 + 0.12 * ramp);
+                let h = lcg_noise(&mut lcg) * (0.04 + 0.12 * ramp);
                 (0.0, 0.0, h)
             };
 
@@ -771,12 +750,6 @@ mod tests {
         let mut left = vec![0.0f32; total];
         let mut right = vec![0.0f32; total];
         let mut lcg = 0x9876_5432u64;
-        let mut next_noise = || -> f64 {
-            lcg = lcg
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            ((lcg >> 33) as f64 / (u32::MAX as f64 / 2.0)) - 1.0
-        };
 
         for i in 0..total {
             let t = i as f64 / sr as f64;
@@ -793,7 +766,7 @@ mod tests {
                 0.0
             };
             let snare = if beat_in_bar == 1 || beat_in_bar == 3 {
-                (next_noise() * 0.35 + (2.0 * PI * 210.0 * in_beat).sin() * 0.25)
+                (lcg_noise(&mut lcg) * 0.35 + (2.0 * PI * 210.0 * in_beat).sin() * 0.25)
                     * (-in_beat * 34.0).exp()
             } else {
                 0.0
@@ -914,7 +887,6 @@ mod tests {
 
         for i in 0..total {
             let t = i as f64 / sr as f64;
-            // Smooth 6-second harmonic swell cycle with no percussive transients
             let swell = 0.60 + 0.35 * (2.0 * PI * t / 6.0).sin();
             let mut l = 0.0;
             let mut r = 0.0;
@@ -959,7 +931,7 @@ mod tests {
         let beat_sec = 60.0 / bpm;
         let bpb = 5usize;
         let bar_sec = beat_sec * bpb as f64;
-        let phrase_sec = bar_sec * 2.0; // 5.0 s
+        let phrase_sec = bar_sec * 2.0;
         let dur = phrase_sec * 3.0;
         let total = (dur * sr as f64).round() as usize;
 
