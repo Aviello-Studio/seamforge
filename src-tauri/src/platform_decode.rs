@@ -1,8 +1,8 @@
-use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::error::AppError;
@@ -10,6 +10,8 @@ use crate::error::AppError;
 static PLATFORM_DECODE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) const DECODE_SUBPROCESS_TIMEOUT: Duration = Duration::from_secs(120);
+const SUBPROCESS_POLL_INTERVAL: Duration = Duration::from_millis(20);
+const MAX_STDERR_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug)]
 pub(crate) struct BoundedCommandOutput {
@@ -25,11 +27,24 @@ fn format_timeout(timeout: Duration) -> String {
     }
 }
 
+fn terminate_child(child: &mut Child, stderr_handle: Option<JoinHandle<Vec<u8>>>) {
+    let _ = child.kill();
+    let _ = child.wait();
+    if let Some(handle) = stderr_handle {
+        let _ = handle.join();
+    }
+}
+
 pub(crate) fn run_command_with_timeout(
     cmd: &mut Command,
     label: &str,
     timeout: Duration,
+    cancel: Option<&AtomicBool>,
 ) -> Result<BoundedCommandOutput, AppError> {
+    if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        return Err(AppError::Cancelled);
+    }
+
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
@@ -41,38 +56,36 @@ pub(crate) fn run_command_with_timeout(
     let stderr_handle = child.stderr.take().map(|mut pipe| {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
-            let _ = pipe.read_to_end(&mut buf);
+            let _ = (&mut pipe).take(MAX_STDERR_BYTES).read_to_end(&mut buf);
+            // Drain excess output into sink so a chatty subprocess cannot block on a full OS pipe.
+            let _ = std::io::copy(&mut pipe, &mut std::io::sink());
             buf
         })
     });
 
     let start = Instant::now();
-    let poll_interval = Duration::from_millis(20);
 
     let status = loop {
+        if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            terminate_child(&mut child, stderr_handle);
+            return Err(AppError::Cancelled);
+        }
+
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {
                 let elapsed = start.elapsed();
                 if elapsed >= timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    if let Some(handle) = stderr_handle {
-                        let _ = handle.join();
-                    }
+                    terminate_child(&mut child, stderr_handle);
                     return Err(AppError::Decode(format!(
                         "{label} timed out after {}",
                         format_timeout(timeout)
                     )));
                 }
-                std::thread::sleep(poll_interval.min(timeout - elapsed));
+                std::thread::sleep(SUBPROCESS_POLL_INTERVAL.min(timeout - elapsed));
             }
             Err(err) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                if let Some(handle) = stderr_handle {
-                    let _ = handle.join();
-                }
+                terminate_child(&mut child, stderr_handle);
                 return Err(AppError::Decode(format!("{label} wait failed: {err}")));
             }
         }
@@ -88,7 +101,7 @@ pub(crate) fn run_command_with_timeout(
 /// Temporary WAV file deleted on drop.
 #[derive(Debug)]
 pub struct TempDecodedWav {
-    pub path: PathBuf,
+    path: PathBuf,
 }
 
 impl TempDecodedWav {
@@ -116,63 +129,27 @@ pub(crate) fn next_temp_wav_path(prefix: &str) -> PathBuf {
     ))
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn build_afconvert_args(input: &Path, output: &Path) -> Vec<OsString> {
-    vec![
-        OsString::from("-f"),
-        OsString::from("WAVE"),
-        OsString::from("-d"),
-        OsString::from("LEF32"),
-        input.as_os_str().to_os_string(),
-        output.as_os_str().to_os_string(),
-    ]
-}
-
-/// Transcodes unsupported formats to a temporary 32-bit float WAV via CoreAudio `afconvert`.
-#[cfg(target_os = "macos")]
-pub fn decode_platform_fallback(path: &Path) -> Result<TempDecodedWav, AppError> {
-    let guard = TempDecodedWav::new(next_temp_wav_path("afconvert"));
-    let afconvert_bin = if Path::new("/usr/bin/afconvert").exists() {
-        "/usr/bin/afconvert"
-    } else {
-        "afconvert"
-    };
-
-    let mut cmd = Command::new(afconvert_bin);
-    cmd.args(build_afconvert_args(path, guard.path()));
-    let output = run_command_with_timeout(&mut cmd, "afconvert", DECODE_SUBPROCESS_TIMEOUT)?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(AppError::Decode(format!(
-            "afconvert failed ({}): {}",
-            output.status,
-            stderr.trim()
-        )));
-    }
-
-    let meta = std::fs::metadata(guard.path())
-        .map_err(|err| AppError::Decode(format!("afconvert output missing: {err}")))?;
-    if meta.len() == 0 {
-        return Err(AppError::Decode(
-            "afconvert produced an empty file".to_string(),
-        ));
-    }
-
-    Ok(guard)
-}
-
-// Windows uses Media Foundation in audio_io.rs; Linux falls through to ffmpeg.
-#[cfg(not(target_os = "macos"))]
-pub fn decode_platform_fallback(_path: &Path) -> Result<TempDecodedWav, AppError> {
-    Err(AppError::Decode(
-        "No OS-native fallback decoder available on this platform".to_string(),
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+
+    #[cfg(windows)]
+    fn build_stalled_command() -> Command {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut cmd = Command::new("ping");
+        cmd.args(["-n", "6", "127.0.0.1"])
+            .creation_flags(CREATE_NO_WINDOW);
+        cmd
+    }
+
+    #[cfg(not(windows))]
+    fn build_stalled_command() -> Command {
+        let mut cmd = Command::new("sleep");
+        cmd.arg("5");
+        cmd
+    }
 
     #[test]
     fn temp_decoded_wav_removes_file_on_drop() {
@@ -193,24 +170,6 @@ mod tests {
     }
 
     #[test]
-    fn afconvert_args_preserve_float32_wav_format_and_paths() {
-        let input = Path::new("/tmp/sample track.m4a");
-        let output = Path::new("/tmp/seamforge_out.wav");
-        let args = build_afconvert_args(input, output);
-        assert_eq!(
-            args,
-            vec![
-                OsString::from("-f"),
-                OsString::from("WAVE"),
-                OsString::from("-d"),
-                OsString::from("LEF32"),
-                OsString::from("/tmp/sample track.m4a"),
-                OsString::from("/tmp/seamforge_out.wav"),
-            ]
-        );
-    }
-
-    #[test]
     fn temp_wav_paths_are_unique() {
         let a = next_temp_wav_path("uniq");
         let b = next_temp_wav_path("uniq");
@@ -220,25 +179,10 @@ mod tests {
 
     #[test]
     fn run_command_with_timeout_kills_stalled_child_and_returns_decode_error() {
-        #[cfg(windows)]
-        let mut cmd = {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            let mut c = Command::new("ping");
-            c.args(["-n", "6", "127.0.0.1"])
-                .creation_flags(CREATE_NO_WINDOW);
-            c
-        };
-
-        #[cfg(not(windows))]
-        let mut cmd = {
-            let mut c = Command::new("sleep");
-            c.arg("5");
-            c
-        };
+        let mut cmd = build_stalled_command();
 
         let started = Instant::now();
-        let err = run_command_with_timeout(&mut cmd, "test-decoder", Duration::from_millis(120))
+        let err = run_command_with_timeout(&mut cmd, "test-decoder", Duration::from_millis(120), None)
             .expect_err("stalled command should time out");
         let elapsed = started.elapsed();
 
@@ -255,5 +199,68 @@ mod tests {
             elapsed < Duration::from_secs(3),
             "child should be killed promptly on timeout, elapsed={elapsed:?}"
         );
+    }
+
+    #[test]
+    fn run_command_with_timeout_kills_child_promptly_when_cancelled() {
+        let mut cmd = build_stalled_command();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_bg = Arc::clone(&cancel);
+
+        let trigger = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            cancel_bg.store(true, Ordering::Release);
+        });
+
+        let started = Instant::now();
+        let err = run_command_with_timeout(
+            &mut cmd,
+            "cancel-decoder",
+            Duration::from_secs(10),
+            Some(&cancel),
+        )
+        .expect_err("cancelled command must abort");
+        let elapsed = started.elapsed();
+        trigger.join().expect("trigger thread panicked");
+
+        assert!(
+            matches!(err, AppError::Cancelled),
+            "expected AppError::Cancelled, got {err:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "cancelled child should terminate promptly, elapsed={elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn run_command_with_timeout_caps_captured_stderr_to_64_kib() {
+        #[cfg(windows)]
+        let mut cmd = {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let mut c = Command::new("cmd");
+            c.args([
+                "/C",
+                "for /L %i in (1,1,2200) do @echo 0123456789012345678901234567890123456789 1>&2",
+            ])
+            .creation_flags(CREATE_NO_WINDOW);
+            c
+        };
+
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut c = Command::new("sh");
+            c.args([
+                "-c",
+                "i=0; while [ $i -lt 2200 ]; do echo 0123456789012345678901234567890123456789 >&2; i=$((i+1)); done",
+            ]);
+            c
+        };
+
+        let output = run_command_with_timeout(&mut cmd, "noisy-stderr", Duration::from_secs(10), None)
+            .expect("noisy stderr command should exit cleanly without pipe deadlock");
+        assert!(output.status.success());
+        assert_eq!(output.stderr.len(), MAX_STDERR_BYTES as usize);
     }
 }

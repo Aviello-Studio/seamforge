@@ -1,32 +1,17 @@
 use std::fs::File;
+use std::io::BufWriter;
 use std::path::Path;
-use std::sync::OnceLock;
 
 use hound::{SampleFormat as HoundSampleFormat, WavSpec, WavWriter};
 use serde::{Deserialize, Serialize};
-use symphonia::core::codecs::registry::CodecRegistry;
-use symphonia::core::codecs::{CodecParameters, audio::AudioDecoderOptions};
-use symphonia::core::common::Tier;
-use symphonia::core::errors::Error as SymphoniaError;
-use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::{FormatOptions, TrackType};
-use symphonia::core::io::MediaSourceStream;
-use symphonia::core::meta::MetadataOptions;
 
+pub use crate::decode::decode_audio_file;
 use crate::error::AppError;
 
-static CODEC_REGISTRY: OnceLock<CodecRegistry> = OnceLock::new();
-
-fn symphonia_codec_registry() -> &'static CodecRegistry {
-    CODEC_REGISTRY.get_or_init(|| {
-        let mut registry = CodecRegistry::new();
-        symphonia::default::register_enabled_codecs(&mut registry);
-        registry.register_audio_decoder_at_tier::<symphonia_opus::OpusDecoder>(Tier::Fallback);
-        registry
-    })
-}
-
 pub const DEFAULT_WAVEFORM_BUCKETS: usize = 1800;
+
+// Fixed xorshift64 seed so 16-bit PCM TPDF dithering is reproducible across identical exports.
+const TPDF_DITHER_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
 
 #[derive(Debug, Clone)]
 pub struct AudioData {
@@ -80,11 +65,15 @@ impl AudioData {
 }
 
 #[inline]
-fn finite_or_zero(sample: f32) -> f32 {
+pub(crate) fn finite_or_zero(sample: f32) -> f32 {
     if sample.is_finite() { sample } else { 0.0 }
 }
 
-fn path_metadata(path: &Path, default_name: &str, default_format: &str) -> (String, String, String) {
+pub(crate) fn path_metadata(
+    path: &Path,
+    default_name: &str,
+    default_format: &str,
+) -> (String, String, String) {
     let file_name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -98,530 +87,6 @@ fn path_metadata(path: &Path, default_name: &str, default_format: &str) -> (Stri
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| default_format.to_string());
     (file_name, file_path, format_label)
-}
-
-fn decode_temp_wav_as(tmp_wav: &Path, original_path: &Path) -> Result<AudioData, AppError> {
-    let mut data = decode_with_symphonia(tmp_wav)?;
-    let (file_name, file_path, format_label) = path_metadata(original_path, "media", "MEDIA");
-    data.file_name = file_name;
-    data.file_path = file_path;
-    data.format_label = format_label;
-    Ok(data)
-}
-
-fn decode_error_detail(err: &AppError) -> String {
-    match err {
-        AppError::Decode(msg) => msg.clone(),
-        other => other.to_string(),
-    }
-}
-
-pub fn decode_audio_file(path: &Path) -> Result<AudioData, AppError> {
-    if !path.exists() {
-        return Err(AppError::Io(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            "File not found",
-        )));
-    }
-
-    let symphonia_err = match decode_with_symphonia(path) {
-        Ok(data) => return Ok(data),
-        Err(err) => err,
-    };
-
-    #[cfg(windows)]
-    let (platform_label, platform_err) = match decode_with_media_foundation(path) {
-        Ok(data) => return Ok(data),
-        Err(err) => ("Media Foundation", err),
-    };
-
-    #[cfg(not(windows))]
-    let (platform_label, platform_err) = {
-        #[cfg(target_os = "macos")]
-        let label = "afconvert";
-        #[cfg(not(target_os = "macos"))]
-        let label = "Platform decoder";
-
-        match crate::platform_decode::decode_platform_fallback(path) {
-            Ok(guard) => match decode_temp_wav_as(guard.path(), path) {
-                Ok(data) => return Ok(data),
-                Err(err) => (label, err),
-            },
-            Err(err) => (label, err),
-        }
-    };
-
-    let ffmpeg_err = match decode_with_system_ffmpeg(path) {
-        Ok(data) => return Ok(data),
-        Err(err) => err,
-    };
-
-    Err(AppError::Decode(format!(
-        "All decoders failed (Symphonia: {}; {platform_label}: {}; ffmpeg: {})",
-        decode_error_detail(&symphonia_err),
-        decode_error_detail(&platform_err),
-        decode_error_detail(&ffmpeg_err),
-    )))
-}
-
-fn decode_with_symphonia(path: &Path) -> Result<AudioData, AppError> {
-    let file = File::open(path)?;
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
-
-    let mut hint = Hint::new();
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase());
-    if let Some(ref ext_str) = ext {
-        hint.with_extension(ext_str);
-    }
-
-    let mut reader = symphonia::default::get_probe()
-        .probe(
-            &hint,
-            mss,
-            FormatOptions::default(),
-            MetadataOptions::default(),
-        )
-        .map_err(|err| AppError::Decode(err.to_string()))?;
-
-    let track = reader
-        .default_track(TrackType::Audio)
-        .ok_or_else(|| AppError::Decode("No audio track found".to_string()))?;
-
-    let track_id = track.id;
-    let audio_params = match track.codec_params.as_ref() {
-        Some(CodecParameters::Audio(params)) => params.clone(),
-        _ => {
-            return Err(AppError::Decode(
-                "Missing audio codec parameters".to_string(),
-            ));
-        }
-    };
-
-    let mut sample_rate = audio_params.sample_rate.unwrap_or(0);
-    let bit_depth = audio_params.bits_per_sample;
-    let mut channel_count = audio_params
-        .channels
-        .as_ref()
-        .map(|ch| ch.count())
-        .unwrap_or(0);
-
-    let mut decoder = symphonia_codec_registry()
-        .make_audio_decoder(&audio_params, &AudioDecoderOptions::default())
-        .map_err(|err| AppError::Decode(format!("{err} (codec={:?})", audio_params.codec)))?;
-
-    let mut channels: Vec<Vec<f32>> = if channel_count > 0 {
-        let cap = track.num_frames.unwrap_or(0).min(10_000_000) as usize;
-        (0..channel_count)
-            .map(|_| Vec::with_capacity(cap))
-            .collect()
-    } else {
-        Vec::new()
-    };
-
-    let mut interleaved: Vec<f32> = Vec::new();
-
-    loop {
-        let packet = match reader.next_packet() {
-            Ok(Some(packet)) => packet,
-            Ok(None) => break,
-            Err(SymphoniaError::IoError(err))
-                if err.kind() == std::io::ErrorKind::UnexpectedEof =>
-            {
-                break;
-            }
-            Err(SymphoniaError::ResetRequired) => {
-                decoder.reset();
-                continue;
-            }
-            Err(err) => return Err(AppError::Decode(err.to_string())),
-        };
-
-        if packet.track_id != track_id {
-            continue;
-        }
-
-        let decoded = match decoder.decode(&packet) {
-            Ok(decoded) => decoded,
-            Err(SymphoniaError::DecodeError(_)) => continue,
-            Err(SymphoniaError::IoError(err))
-                if err.kind() == std::io::ErrorKind::UnexpectedEof =>
-            {
-                break;
-            }
-            Err(err) => return Err(AppError::Decode(err.to_string())),
-        };
-
-        let spec = decoded.spec();
-        if sample_rate == 0 {
-            sample_rate = spec.rate();
-        }
-        let decoded_channels = spec.channels().count();
-        if decoded_channels == 0 {
-            continue;
-        }
-
-        if channels.is_empty() {
-            channel_count = decoded_channels;
-            channels = (0..channel_count).map(|_| Vec::new()).collect();
-        }
-
-        let frames = decoded.frames();
-        if frames == 0 {
-            continue;
-        }
-
-        interleaved.clear();
-        decoded.copy_to_vec_interleaved(&mut interleaved);
-
-        let actual_ch = channels.len();
-        if decoded_channels == actual_ch {
-            for frame in interleaved.chunks_exact(actual_ch) {
-                for (ch, &sample) in channels.iter_mut().zip(frame.iter()) {
-                    ch.push(finite_or_zero(sample));
-                }
-            }
-        } else {
-            for frame in interleaved.chunks_exact(decoded_channels) {
-                for (idx, ch) in channels.iter_mut().enumerate() {
-                    ch.push(finite_or_zero(frame[idx % decoded_channels]));
-                }
-            }
-        }
-    }
-
-    if sample_rate == 0 || channels.is_empty() || channels[0].is_empty() {
-        return Err(AppError::Decode(
-            "Audio file is empty or contains no decodable samples".to_string(),
-        ));
-    }
-
-    let duration = channels[0].len() as f64 / sample_rate as f64;
-    let (file_name, file_path, format_label) = path_metadata(path, "audio", "AUDIO");
-
-    Ok(AudioData {
-        channels,
-        sample_rate,
-        duration,
-        file_name,
-        file_path,
-        bit_depth,
-        format_label,
-    })
-}
-
-#[cfg(windows)]
-fn decode_with_media_foundation(path: &Path) -> Result<AudioData, AppError> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
-    use windows::Win32::Media::MediaFoundation::{
-        MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
-        MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_SOURCE_READER_ALL_STREAMS,
-        MF_SOURCE_READER_FIRST_AUDIO_STREAM, MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED,
-        MF_SOURCE_READERF_ENDOFSTREAM, MF_VERSION, MFAudioFormat_Float, MFAudioFormat_PCM,
-        MFCreateMediaType, MFCreateSourceReaderFromURL, MFMediaType_Audio, MFSTARTUP_LITE,
-        MFShutdown, MFStartup,
-    };
-    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
-    use windows::core::PCWSTR;
-
-    #[derive(Clone, Copy)]
-    enum MfSampleEncoding {
-        Float32,
-        Pcm16,
-        Pcm24,
-        Pcm32,
-    }
-
-    impl MfSampleEncoding {
-        fn bytes_per_sample(self) -> usize {
-            match self {
-                Self::Float32 | Self::Pcm32 => 4,
-                Self::Pcm24 => 3,
-                Self::Pcm16 => 2,
-            }
-        }
-
-        #[inline]
-        fn read_sample(self, bytes: &[u8]) -> f32 {
-            match self {
-                Self::Float32 => {
-                    finite_or_zero(f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
-                }
-                Self::Pcm16 => i16::from_le_bytes([bytes[0], bytes[1]]) as f32 / 32768.0,
-                Self::Pcm24 => {
-                    let sign = if (bytes[2] & 0x80) != 0 { 0xFF } else { 0x00 };
-                    let raw = i32::from_le_bytes([bytes[0], bytes[1], bytes[2], sign]);
-                    (raw as f32) / 8_388_608.0
-                }
-                Self::Pcm32 => {
-                    let raw = i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-                    (raw as f64 / 2_147_483_648.0) as f32
-                }
-            }
-        }
-    }
-
-    struct MfGuard {
-        com_initialized: bool,
-        mf_started: bool,
-    }
-
-    impl Drop for MfGuard {
-        fn drop(&mut self) {
-            unsafe {
-                if self.mf_started {
-                    let _ = MFShutdown();
-                }
-                if self.com_initialized {
-                    CoUninitialize();
-                }
-            }
-        }
-    }
-
-    unsafe {
-        let com_hr = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let com_initialized = if com_hr.is_ok() {
-            true
-        } else if com_hr == RPC_E_CHANGED_MODE {
-            false
-        } else {
-            return Err(AppError::Decode(format!(
-                "COM initialization failed: {com_hr:?}"
-            )));
-        };
-
-        let mut guard = MfGuard {
-            com_initialized,
-            mf_started: false,
-        };
-
-        MFStartup(MF_VERSION, MFSTARTUP_LITE)
-            .map_err(|err| AppError::Decode(format!("MFStartup: {err}")))?;
-        guard.mf_started = true;
-
-        let wide_path: Vec<u16> = path
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-
-        let reader = MFCreateSourceReaderFromURL(PCWSTR(wide_path.as_ptr()), None)
-            .map_err(|err| AppError::Decode(format!("Unsupported container: {err}")))?;
-
-        let all_streams = MF_SOURCE_READER_ALL_STREAMS.0 as u32;
-        let audio_stream = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
-
-        reader
-            .SetStreamSelection(all_streams, false)
-            .map_err(|err| AppError::Decode(format!("SetStreamSelection(all): {err}")))?;
-        reader
-            .SetStreamSelection(audio_stream, true)
-            .map_err(|_| AppError::Decode("No audio track found in file".to_string()))?;
-
-        let make_audio_media_type =
-            |subtype: &windows::core::GUID,
-             bits_per_sample: Option<u32>|
-             -> Result<windows::Win32::Media::MediaFoundation::IMFMediaType, AppError> {
-                let mt = MFCreateMediaType()
-                    .map_err(|err| AppError::Decode(format!("MFCreateMediaType: {err}")))?;
-                mt.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)
-                    .map_err(|err| AppError::Decode(format!("SetGUID(major): {err}")))?;
-                mt.SetGUID(&MF_MT_SUBTYPE, subtype)
-                    .map_err(|err| AppError::Decode(format!("SetGUID(sub): {err}")))?;
-                if let Some(bits) = bits_per_sample {
-                    mt.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, bits)
-                        .map_err(|err| AppError::Decode(format!("SetUINT32(bits): {err}")))?;
-                }
-                Ok(mt)
-            };
-
-        // Prefer 32-bit float; fall back to 16-bit PCM for codecs whose MFT only outputs integer PCM.
-        let float_type = make_audio_media_type(&MFAudioFormat_Float, None)?;
-        if let Err(float_err) = reader.SetCurrentMediaType(audio_stream, None, &float_type) {
-            let pcm_type = make_audio_media_type(&MFAudioFormat_PCM, Some(16))?;
-            if let Err(pcm_err) = reader.SetCurrentMediaType(audio_stream, None, &pcm_type) {
-                return Err(AppError::Decode(format!(
-                    "Failed to decode audio codec: {float_err} (PCM fallback: {pcm_err})"
-                )));
-            }
-        }
-
-        let detect_encoding = |mt: &windows::Win32::Media::MediaFoundation::IMFMediaType| -> Result<MfSampleEncoding, AppError> {
-            let subtype = mt
-                .GetGUID(&MF_MT_SUBTYPE)
-                .map_err(|err| AppError::Decode(format!("MF_MT_SUBTYPE: {err}")))?;
-            if subtype == MFAudioFormat_Float {
-                return Ok(MfSampleEncoding::Float32);
-            }
-            if subtype == MFAudioFormat_PCM {
-                let bits = mt.GetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE).unwrap_or(16);
-                return match bits {
-                    16 => Ok(MfSampleEncoding::Pcm16),
-                    24 => Ok(MfSampleEncoding::Pcm24),
-                    32 => Ok(MfSampleEncoding::Pcm32),
-                    other => Err(AppError::Decode(format!(
-                        "Unsupported Media Foundation PCM bit depth: {other}"
-                    ))),
-                };
-            }
-            Err(AppError::Decode(
-                "Media Foundation returned an unsupported sample format".to_string(),
-            ))
-        };
-
-        let mut actual_type = reader
-            .GetCurrentMediaType(audio_stream)
-            .map_err(|err| AppError::Decode(format!("GetCurrentMediaType: {err}")))?;
-        let mut encoding = detect_encoding(&actual_type)?;
-        let mut sample_rate = actual_type
-            .GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)
-            .map_err(|err| AppError::Decode(format!("sample_rate: {err}")))?;
-        let mut num_channels = actual_type
-            .GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)
-            .map_err(|err| AppError::Decode(format!("num_channels: {err}")))?
-            as usize;
-
-        if sample_rate == 0 || num_channels == 0 {
-            return Err(AppError::Decode(
-                "Invalid audio track parameters".to_string(),
-            ));
-        }
-
-        let mut channels: Vec<Vec<f32>> = (0..num_channels).map(|_| Vec::new()).collect();
-
-        loop {
-            let mut flags = 0u32;
-            let mut sample = None;
-            reader
-                .ReadSample(
-                    audio_stream,
-                    0,
-                    None,
-                    Some(&mut flags),
-                    None,
-                    Some(&mut sample),
-                )
-                .map_err(|err| AppError::Decode(format!("ReadSample: {err}")))?;
-
-            if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32) != 0 {
-                actual_type = reader
-                    .GetCurrentMediaType(audio_stream)
-                    .map_err(|err| AppError::Decode(format!("GetCurrentMediaType: {err}")))?;
-                encoding = detect_encoding(&actual_type).unwrap_or(encoding);
-                sample_rate = actual_type
-                    .GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)
-                    .unwrap_or(sample_rate);
-                num_channels = actual_type
-                    .GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)
-                    .unwrap_or(num_channels as u32) as usize;
-                if channels.is_empty() && num_channels > 0 {
-                    channels = (0..num_channels).map(|_| Vec::new()).collect();
-                }
-            }
-
-            if let Some(sample) = sample {
-                let buffer = sample
-                    .ConvertToContiguousBuffer()
-                    .map_err(|err| AppError::Decode(format!("ConvertToContiguousBuffer: {err}")))?;
-                let mut ptr = std::ptr::null_mut();
-                let mut current_len = 0u32;
-                buffer
-                    .Lock(&mut ptr, None, Some(&mut current_len))
-                    .map_err(|err| AppError::Decode(format!("Buffer::Lock: {err}")))?;
-
-                let bps = encoding.bytes_per_sample();
-                if !ptr.is_null() && current_len as usize >= bps {
-                    let bytes = std::slice::from_raw_parts(ptr, current_len as usize);
-                    let decoded_ch = num_channels.max(1);
-                    let actual_ch = channels.len();
-                    let frame_bytes = decoded_ch * bps;
-                    for frame in bytes.chunks_exact(frame_bytes) {
-                        if decoded_ch == actual_ch {
-                            for (ch_idx, ch) in channels.iter_mut().enumerate() {
-                                let start = ch_idx * bps;
-                                ch.push(encoding.read_sample(&frame[start..start + bps]));
-                            }
-                        } else {
-                            for (ch_idx, ch) in channels.iter_mut().enumerate() {
-                                let start = (ch_idx % decoded_ch) * bps;
-                                ch.push(encoding.read_sample(&frame[start..start + bps]));
-                            }
-                        }
-                    }
-                }
-
-                let _ = buffer.Unlock();
-            }
-
-            if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
-                break;
-            }
-        }
-
-        drop(reader);
-        drop(guard);
-
-        if channels.is_empty() || channels[0].is_empty() {
-            return Err(AppError::Decode(
-                "Audio track is empty or contains no samples".to_string(),
-            ));
-        }
-
-        let duration = channels[0].len() as f64 / sample_rate as f64;
-        let (file_name, file_path, format_label) = path_metadata(path, "media", "MEDIA");
-
-        Ok(AudioData {
-            channels,
-            sample_rate,
-            duration,
-            file_name,
-            file_path,
-            bit_depth: None,
-            format_label,
-        })
-    }
-}
-
-fn decode_with_system_ffmpeg(path: &Path) -> Result<AudioData, AppError> {
-    use std::process::Command;
-
-    let tmp_wav = crate::platform_decode::TempDecodedWav::new(
-        crate::platform_decode::next_temp_wav_path("ffmpeg"),
-    );
-
-    let mut cmd = Command::new("ffmpeg");
-    cmd.args(["-v", "error", "-nostdin", "-y", "-i"])
-        .arg(path)
-        .args(["-vn", "-map", "0:a:0", "-c:a", "pcm_f32le"])
-        .arg(tmp_wav.path());
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-
-    let output = crate::platform_decode::run_command_with_timeout(
-        &mut cmd,
-        "ffmpeg",
-        crate::platform_decode::DECODE_SUBPROCESS_TIMEOUT,
-    )?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(AppError::Decode(format!(
-            "ffmpeg failed ({}): {}",
-            output.status,
-            stderr.trim()
-        )));
-    }
-
-    decode_temp_wav_as(tmp_wav.path(), path)
 }
 
 pub fn trim_audio(data: &AudioData, start_sec: f64, end_sec: f64) -> Result<AudioData, AppError> {
@@ -739,12 +204,13 @@ pub fn export_wav(
         sample_format,
     };
 
-    let mut writer =
-        WavWriter::create(path, spec).map_err(|err| AppError::Encode(err.to_string()))?;
+    let file = File::create(path).map_err(|err| AppError::Encode(err.to_string()))?;
+    let mut writer = WavWriter::new(BufWriter::new(file), spec)
+        .map_err(|err| AppError::Encode(err.to_string()))?;
 
     match format {
         WavFormat::Pcm16 => {
-            let mut rng: u64 = 0x9E37_79B9_7F4A_7C15;
+            let mut rng: u64 = TPDF_DITHER_SEED;
             for frame_idx in 0..num_frames {
                 for ch in channels {
                     let clamped = finite_or_zero(ch[frame_idx]).clamp(-1.0, 1.0) as f64;
@@ -808,17 +274,6 @@ pub struct ExportResult {
     pub sample_rate: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WavLoopMetadata {
-    pub sample_period_ns: u32,
-    pub midi_unity_note: u32,
-    pub loop_type: u32,
-    pub loop_start: u32,
-    pub loop_end: u32,
-    pub play_count: u32,
-    pub info_comment: Option<String>,
-}
-
 pub fn append_wav_loop_metadata(
     path: &Path,
     sample_rate: u32,
@@ -851,9 +306,8 @@ pub fn append_wav_loop_metadata(
 
     let mut file = OpenOptions::new().read(true).write(true).open(path)?;
     let mut header = [0u8; 12];
-    file.read_exact(&mut header).map_err(|err| {
-        AppError::Encode(format!("Failed to read RIFF WAV header: {err}"))
-    })?;
+    file.read_exact(&mut header)
+        .map_err(|err| AppError::Encode(format!("Failed to read RIFF WAV header: {err}")))?;
     if &header[0..4] != b"RIFF" || &header[8..12] != b"WAVE" {
         return Err(AppError::Encode(
             "File is not a valid RIFF WAVE container".to_string(),
@@ -866,23 +320,24 @@ pub fn append_wav_loop_metadata(
     let sample_period_ns = 1_000_000_000u32 / sample_rate;
     let mut smpl_chunk = Vec::with_capacity(68);
     smpl_chunk.extend_from_slice(b"smpl");
+    // RIFF smpl layout: 36-byte header + one 24-byte forward infinite loop entry at MIDI C4 (60).
     let smpl_fields: [u32; 16] = [
-        60,               // chunk size (36-byte header + 24-byte loop entry)
-        0,                // dwManufacturer
-        0,                // dwProduct
-        sample_period_ns, // dwSamplePeriod
-        60,               // dwMIDIUnityNote
-        0,                // dwMIDIPitchFraction
-        0,                // dwSMPTEFormat
-        0,                // dwSMPTEOffset
-        1,                // dwNumSampleLoops
-        0,                // dwSamplerData
-        0,                // dwIdentifier
-        0,                // dwType (forward)
-        dw_start,         // dwStart
-        dw_end,           // dwEnd
-        0,                // dwFraction
-        0,                // dwPlayCount (infinite)
+        60,
+        0,
+        0,
+        sample_period_ns,
+        60,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        dw_start,
+        dw_end,
+        0,
+        0,
     ];
     for field in smpl_fields {
         smpl_chunk.extend_from_slice(&field.to_le_bytes());
@@ -927,111 +382,6 @@ pub fn append_wav_loop_metadata(
     file.write_all(&new_riff_size.to_le_bytes())?;
     file.flush()?;
     Ok(())
-}
-
-pub fn read_wav_loop_metadata(path: &Path) -> Result<Option<WavLoopMetadata>, AppError> {
-    use std::io::{Read, Seek, SeekFrom};
-
-    let mut file = File::open(path)?;
-    let file_len = file.metadata()?.len();
-    if file_len < 12 {
-        return Err(AppError::Decode(
-            "WAV file is too short for a RIFF header".to_string(),
-        ));
-    }
-
-    let mut header = [0u8; 12];
-    file.read_exact(&mut header)?;
-    if &header[0..4] != b"RIFF" || &header[8..12] != b"WAVE" {
-        return Err(AppError::Decode("Invalid RIFF WAVE header".to_string()));
-    }
-    let riff_size = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as u64;
-    if riff_size + 8 != file_len {
-        return Err(AppError::Decode(format!(
-            "RIFF size ({}) does not match file size ({})",
-            riff_size + 8,
-            file_len
-        )));
-    }
-
-    let mut pos = 12u64;
-    let mut smpl_meta: Option<WavLoopMetadata> = None;
-    let mut info_comment: Option<String> = None;
-
-    while pos + 8 <= file_len {
-        file.seek(SeekFrom::Start(pos))?;
-        let mut chunk_hdr = [0u8; 8];
-        file.read_exact(&mut chunk_hdr)?;
-        let chunk_id = &chunk_hdr[0..4];
-        let chunk_size =
-            u32::from_le_bytes([chunk_hdr[4], chunk_hdr[5], chunk_hdr[6], chunk_hdr[7]]) as u64;
-        let data_start = pos + 8;
-        let data_end = data_start
-            .checked_add(chunk_size)
-            .ok_or_else(|| AppError::Decode("WAV chunk offset overflow".to_string()))?;
-        if data_end > file_len {
-            return Err(AppError::Decode(
-                "WAV chunk size extends past end of file".to_string(),
-            ));
-        }
-
-        if chunk_id == b"smpl" && chunk_size >= 60 {
-            let mut body = [0u8; 60];
-            file.read_exact(&mut body)?;
-            let read_u32 = |off: usize| -> u32 {
-                u32::from_le_bytes([body[off], body[off + 1], body[off + 2], body[off + 3]])
-            };
-            let num_loops = read_u32(28);
-            if num_loops >= 1 {
-                smpl_meta = Some(WavLoopMetadata {
-                    sample_period_ns: read_u32(8),
-                    midi_unity_note: read_u32(12),
-                    loop_type: read_u32(40),
-                    loop_start: read_u32(44),
-                    loop_end: read_u32(48),
-                    play_count: read_u32(56),
-                    info_comment: None,
-                });
-            }
-        } else if chunk_id == b"LIST" && chunk_size >= 4 {
-            let mut list_type = [0u8; 4];
-            file.read_exact(&mut list_type)?;
-            if &list_type == b"INFO" {
-                let mut sub_pos = data_start + 4;
-                while sub_pos + 8 <= data_end {
-                    file.seek(SeekFrom::Start(sub_pos))?;
-                    let mut sub_hdr = [0u8; 8];
-                    file.read_exact(&mut sub_hdr)?;
-                    let sub_id = &sub_hdr[0..4];
-                    let sub_size =
-                        u32::from_le_bytes([sub_hdr[4], sub_hdr[5], sub_hdr[6], sub_hdr[7]]) as u64;
-                    let sub_data_start = sub_pos + 8;
-                    let sub_data_end = sub_data_start + sub_size;
-                    if sub_data_end > data_end {
-                        break;
-                    }
-                    if sub_id == b"ICMT" {
-                        let mut text_buf = vec![0u8; sub_size as usize];
-                        file.read_exact(&mut text_buf)?;
-                        while text_buf.last() == Some(&0) {
-                            text_buf.pop();
-                        }
-                        info_comment = Some(String::from_utf8_lossy(&text_buf).into_owned());
-                    }
-                    sub_pos = sub_data_end + (sub_size % 2);
-                }
-            }
-        }
-
-        pos = data_end + (chunk_size % 2);
-    }
-
-    if let Some(mut meta) = smpl_meta {
-        meta.info_comment = info_comment;
-        Ok(Some(meta))
-    } else {
-        Ok(None)
-    }
 }
 
 pub fn derive_split_export_paths(base_path: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
@@ -1245,6 +595,123 @@ mod tests {
     use super::*;
     use std::f64::consts::PI;
 
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct WavLoopMetadata {
+        sample_period_ns: u32,
+        midi_unity_note: u32,
+        loop_type: u32,
+        loop_start: u32,
+        loop_end: u32,
+        play_count: u32,
+        info_comment: Option<String>,
+    }
+
+    fn read_wav_loop_metadata(path: &Path) -> Result<Option<WavLoopMetadata>, AppError> {
+        use std::io::{Read, Seek, SeekFrom};
+
+        let mut file = File::open(path)?;
+        let file_len = file.metadata()?.len();
+        if file_len < 12 {
+            return Err(AppError::Decode(
+                "WAV file is too short for a RIFF header".to_string(),
+            ));
+        }
+
+        let mut header = [0u8; 12];
+        file.read_exact(&mut header)?;
+        if &header[0..4] != b"RIFF" || &header[8..12] != b"WAVE" {
+            return Err(AppError::Decode("Invalid RIFF WAVE header".to_string()));
+        }
+        let riff_size = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as u64;
+        if riff_size + 8 != file_len {
+            return Err(AppError::Decode(format!(
+                "RIFF size ({}) does not match file size ({})",
+                riff_size + 8,
+                file_len
+            )));
+        }
+
+        let mut pos = 12u64;
+        let mut smpl_meta: Option<WavLoopMetadata> = None;
+        let mut info_comment: Option<String> = None;
+
+        while pos + 8 <= file_len {
+            file.seek(SeekFrom::Start(pos))?;
+            let mut chunk_hdr = [0u8; 8];
+            file.read_exact(&mut chunk_hdr)?;
+            let chunk_id = &chunk_hdr[0..4];
+            let chunk_size =
+                u32::from_le_bytes([chunk_hdr[4], chunk_hdr[5], chunk_hdr[6], chunk_hdr[7]]) as u64;
+            let data_start = pos + 8;
+            let data_end = data_start
+                .checked_add(chunk_size)
+                .ok_or_else(|| AppError::Decode("WAV chunk offset overflow".to_string()))?;
+            if data_end > file_len {
+                return Err(AppError::Decode(
+                    "WAV chunk size extends past end of file".to_string(),
+                ));
+            }
+
+            if chunk_id == b"smpl" && chunk_size >= 60 {
+                let mut body = [0u8; 60];
+                file.read_exact(&mut body)?;
+                let read_u32 = |off: usize| -> u32 {
+                    u32::from_le_bytes([body[off], body[off + 1], body[off + 2], body[off + 3]])
+                };
+                let num_loops = read_u32(28);
+                if num_loops >= 1 {
+                    smpl_meta = Some(WavLoopMetadata {
+                        sample_period_ns: read_u32(8),
+                        midi_unity_note: read_u32(12),
+                        loop_type: read_u32(40),
+                        loop_start: read_u32(44),
+                        loop_end: read_u32(48),
+                        play_count: read_u32(56),
+                        info_comment: None,
+                    });
+                }
+            } else if chunk_id == b"LIST" && chunk_size >= 4 {
+                let mut list_type = [0u8; 4];
+                file.read_exact(&mut list_type)?;
+                if &list_type == b"INFO" {
+                    let mut sub_pos = data_start + 4;
+                    while sub_pos + 8 <= data_end {
+                        file.seek(SeekFrom::Start(sub_pos))?;
+                        let mut sub_hdr = [0u8; 8];
+                        file.read_exact(&mut sub_hdr)?;
+                        let sub_id = &sub_hdr[0..4];
+                        let sub_size = u32::from_le_bytes([
+                            sub_hdr[4], sub_hdr[5], sub_hdr[6], sub_hdr[7],
+                        ]) as u64;
+                        let sub_data_start = sub_pos + 8;
+                        let sub_data_end = sub_data_start + sub_size;
+                        if sub_data_end > data_end {
+                            break;
+                        }
+                        if sub_id == b"ICMT" {
+                            let mut text_buf = vec![0u8; sub_size as usize];
+                            file.read_exact(&mut text_buf)?;
+                            while text_buf.last() == Some(&0) {
+                                text_buf.pop();
+                            }
+                            info_comment = Some(String::from_utf8_lossy(&text_buf).into_owned());
+                        }
+                        sub_pos = sub_data_end + (sub_size % 2);
+                    }
+                }
+            }
+
+            pos = data_end + (chunk_size % 2);
+        }
+
+        if let Some(mut meta) = smpl_meta {
+            meta.info_comment = info_comment;
+            Ok(Some(meta))
+        } else {
+            Ok(None)
+        }
+    }
+
     fn temp_wav_path(tag: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!(
             "seamforge_test_{}_{}_{}.wav",
@@ -1327,7 +794,11 @@ mod tests {
 
             assert_eq!(decoded.sample_rate, sr, "sample rate mismatch for {tag}");
             assert_eq!(decoded.channels.len(), 2, "channel count mismatch for {tag}");
-            assert_eq!(decoded.frame_count(), frames, "frame count mismatch for {tag}");
+            assert_eq!(
+                decoded.frame_count(),
+                frames,
+                "frame count mismatch for {tag}"
+            );
 
             let mut max_err = 0.0f32;
             for c in 0..2 {
@@ -1353,66 +824,6 @@ mod tests {
         let _ = std::fs::remove_file(&p1);
         let _ = std::fs::remove_file(&p2);
         assert_eq!(bytes1, bytes2, "PCM16 TPDF dithering must be deterministic");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn media_foundation_decodes_stereo_audio_accurately() {
-        let sr = 48_000u32;
-        let frames = 4800usize;
-        let left: Vec<f32> = (0..frames)
-            .map(|i| (2.0 * PI * 440.0 * i as f64 / sr as f64).sin() as f32 * 0.6)
-            .collect();
-        let right: Vec<f32> = (0..frames)
-            .map(|i| (2.0 * PI * 660.0 * i as f64 / sr as f64).cos() as f32 * 0.5)
-            .collect();
-        let path = temp_wav_path("mf_test");
-        export_wav(&path, &[left.clone(), right.clone()], sr, WavFormat::Float32)
-            .expect("export should succeed");
-        let decoded = decode_with_media_foundation(&path).expect("Media Foundation decode failed");
-        let _ = std::fs::remove_file(&path);
-
-        assert_eq!(decoded.sample_rate, sr);
-        assert_eq!(decoded.channels.len(), 2);
-        assert_eq!(decoded.frame_count(), frames);
-        let max_err = decoded.channels[0]
-            .iter()
-            .zip(left.iter())
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0f32, f32::max);
-        assert!(max_err < 1e-4, "unexpected MF error: {max_err}");
-    }
-
-    #[test]
-    fn symphonia_codec_registry_supports_opus_decoder() {
-        use symphonia::core::codecs::audio::{AudioCodecParameters, well_known::CODEC_ID_OPUS};
-        use symphonia::core::audio::{Channels, Position};
-
-        // RFC 7845 OpusHead header
-        let opus_head: Vec<u8> = vec![
-            b'O', b'p', b'u', b's', b'H', b'e', b'a', b'd',
-            1,    // version
-            2,    // channels
-            0x38, 0x01, // pre-skip = 312
-            0x80, 0xBB, 0x00, 0x00, // input sample rate = 48000
-            0x00, 0x00, // output gain = 0
-            0,    // channel mapping family = 0
-        ];
-
-        let mut params = AudioCodecParameters::new();
-        params
-            .for_codec(CODEC_ID_OPUS)
-            .with_sample_rate(48_000)
-            .with_channels(Channels::Positioned(Position::FRONT_LEFT | Position::FRONT_RIGHT))
-            .with_extra_data(opus_head.into_boxed_slice());
-
-        let decoder = symphonia_codec_registry()
-            .make_audio_decoder(&params, &AudioDecoderOptions::default());
-        assert!(
-            decoder.is_ok(),
-            "OpusDecoder must be registered in Symphonia codec registry: {:?}",
-            decoder.err()
-        );
     }
 
     #[test]
@@ -1487,12 +898,28 @@ mod tests {
     #[test]
     fn derive_split_export_paths_strips_suffixes_cleanly() {
         let cases = [
-            ("boss-theme-seamless.wav", "boss-theme-intro.wav", "boss-theme-loop.wav"),
-            ("boss-theme-loop.wav", "boss-theme-intro.wav", "boss-theme-loop.wav"),
-            ("boss_theme_LOOP.wav", "boss_theme-intro.wav", "boss_theme-loop.wav"),
+            (
+                "boss-theme-seamless.wav",
+                "boss-theme-intro.wav",
+                "boss-theme-loop.wav",
+            ),
+            (
+                "boss-theme-loop.wav",
+                "boss-theme-intro.wav",
+                "boss-theme-loop.wav",
+            ),
+            (
+                "boss_theme_LOOP.wav",
+                "boss_theme-intro.wav",
+                "boss_theme-loop.wav",
+            ),
             ("boss-seamless-loop.wav", "boss-intro.wav", "boss-loop.wav"),
             ("battle.wav", "battle-intro.wav", "battle-loop.wav"),
-            ("музыка-seamless.wav", "музыка-intro.wav", "музыка-loop.wav"),
+            (
+                "музыка-seamless.wav",
+                "музыка-intro.wav",
+                "музыка-loop.wav",
+            ),
         ];
 
         for (input, expected_intro, expected_loop) in cases {
@@ -1520,7 +947,7 @@ mod tests {
             .collect();
 
         let active = AudioData {
-            channels: vec![left.clone(), right.clone()],
+            channels: vec![left, right],
             sample_rate: sr,
             duration: 1.0,
             file_name: "theme.wav".to_string(),
@@ -1642,9 +1069,9 @@ mod tests {
         assert_eq!(dec_intro.frame_count(), 13_920);
         assert_eq!(dec_split_loop.frame_count(), 22_080);
 
-        let split_junc_l = (dec_split_loop.channels[0][0]
-            - dec_intro.channels[0][dec_intro.frame_count() - 1])
-            .abs();
+        let split_junc_l =
+            (dec_split_loop.channels[0][0] - dec_intro.channels[0][dec_intro.frame_count() - 1])
+                .abs();
         assert!(
             split_junc_l <= expected_step_l,
             "Split Intro->Loop discontinuity: {split_junc_l} > {expected_step_l}"
@@ -1669,7 +1096,10 @@ mod tests {
         )
         .expect("zero-start TaggedWav");
         assert_eq!(res_zero_tagged.loop_start_sample, 0);
-        assert_eq!(res_zero_tagged.loop_length_samples, rendered_zero.channels[0].len() as u64);
+        assert_eq!(
+            res_zero_tagged.loop_length_samples,
+            rendered_zero.channels[0].len() as u64
+        );
         let meta_zero = read_wav_loop_metadata(&p_zero_tagged).unwrap().unwrap();
         assert_eq!(meta_zero.loop_start, 0);
         let _ = std::fs::remove_file(&p_zero_tagged);
@@ -1734,34 +1164,6 @@ mod tests {
         assert!(
             jump < 0.015,
             "DC-biased TaggedWav should transition smoothly at Intro->Loop junction, got jump={jump}"
-        );
-    }
-
-    #[test]
-    fn decode_audio_file_reports_all_attempted_decoders_on_invalid_file() {
-        let path = temp_wav_path("invalid_payload");
-        std::fs::write(&path, b"not a valid audio stream").expect("write invalid test file");
-        let err = decode_audio_file(&path).expect_err("invalid file must fail decoding");
-        let _ = std::fs::remove_file(&path);
-
-        assert!(
-            matches!(err, AppError::Decode(_)),
-            "expected AppError::Decode, got {err:?}"
-        );
-        let msg = err.to_string();
-        assert!(msg.contains("Symphonia"), "missing Symphonia error: {msg}");
-        assert!(msg.contains("ffmpeg"), "missing ffmpeg error: {msg}");
-        #[cfg(windows)]
-        assert!(
-            msg.contains("Media Foundation"),
-            "missing Media Foundation error: {msg}"
-        );
-        #[cfg(target_os = "macos")]
-        assert!(msg.contains("afconvert"), "missing afconvert error: {msg}");
-        #[cfg(not(any(windows, target_os = "macos")))]
-        assert!(
-            msg.contains("Platform decoder"),
-            "missing Platform decoder error: {msg}"
         );
     }
 }

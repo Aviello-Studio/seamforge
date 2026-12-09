@@ -1,4 +1,5 @@
 pub mod audio_io;
+pub(crate) mod decode;
 pub mod dsp;
 pub mod error;
 pub mod platform_decode;
@@ -6,15 +7,17 @@ pub mod playback;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Duration;
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 
 use crate::audio_io::{
     AudioData, AudioSummary, DEFAULT_WAVEFORM_BUCKETS, ExportMode, ExportResult, WavFormat,
-    decode_audio_file, export_loop_audio, export_wav as write_wav_file, trim_audio,
+    export_loop_audio, trim_audio,
 };
+use crate::decode::decode_audio_file_cancellable;
 use crate::dsp::{
     AnalysisConfig, AnalysisResult, CrossfadeCurve, RenderedLoop, SeamPreviewData,
     compute_seam_preview, find_musical_loops_with_config, render_seamless_loop,
@@ -22,6 +25,8 @@ use crate::dsp::{
 };
 use crate::error::AppError;
 use crate::playback::{PlaybackController, PlaybackMode, PlaybackState};
+
+const DECODE_SHUTDOWN_WAIT: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -36,12 +41,7 @@ pub struct SessionState {
     pub active_audio: Option<Arc<AudioData>>,
     pub rendered_loop: Option<Arc<RenderedLoop>>,
     pub generation: u64,
-}
-
-#[derive(Debug)]
-enum ExportWavSource {
-    Rendered(Arc<RenderedLoop>),
-    Active(Arc<AudioData>),
+    pub render_seq: u64,
 }
 
 impl SessionState {
@@ -62,6 +62,16 @@ impl SessionState {
             .map(Arc::clone)
             .ok_or(AppError::NoAudioLoaded)?;
         Ok((audio, self.generation))
+    }
+
+    fn next_render_snapshot(&mut self) -> Result<(Arc<AudioData>, u64, u64), AppError> {
+        let audio = self
+            .active_audio
+            .as_ref()
+            .map(Arc::clone)
+            .ok_or(AppError::NoAudioLoaded)?;
+        self.render_seq = self.render_seq.wrapping_add(1);
+        Ok((audio, self.generation, self.render_seq))
     }
 
     fn snap_source(&self) -> Result<Arc<AudioData>, AppError> {
@@ -110,9 +120,13 @@ impl SessionState {
     fn commit_rendered_loop(
         &mut self,
         expected_gen: u64,
+        expected_render_seq: u64,
         rendered: Arc<RenderedLoop>,
     ) -> Result<(), AppError> {
-        if self.generation != expected_gen || self.active_audio.is_none() {
+        if self.generation != expected_gen
+            || self.render_seq != expected_render_seq
+            || self.active_audio.is_none()
+        {
             return Err(AppError::Cancelled);
         }
         self.rendered_loop = Some(rendered);
@@ -138,25 +152,139 @@ impl SessionState {
     }
 }
 
-fn select_export_loop(session: &SessionState) -> Result<ExportWavSource, AppError> {
-    if let Some(rendered) = session.rendered_loop.as_ref() {
-        return Ok(ExportWavSource::Rendered(Arc::clone(rendered)));
-    }
-    if let Some(active) = session.active_audio.as_ref() {
-        return Ok(ExportWavSource::Active(Arc::clone(active)));
-    }
-    Err(AppError::NoLoopRendered)
-}
-
 fn select_export_context(
     session: &SessionState,
 ) -> (Option<Arc<AudioData>>, Option<Arc<RenderedLoop>>) {
     (session.active_audio.clone(), session.rendered_loop.clone())
 }
 
+#[derive(Default)]
+struct CancelSlotState {
+    active: Option<Arc<AtomicBool>>,
+    closed: bool,
+}
+
+#[derive(Default)]
+struct CancelSlot {
+    state: Mutex<CancelSlotState>,
+}
+
+impl CancelSlot {
+    fn next_token(&self) -> Arc<AtomicBool> {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.closed {
+            return Arc::new(AtomicBool::new(true));
+        }
+        let next = Arc::new(AtomicBool::new(false));
+        if let Some(prev) = guard.active.replace(Arc::clone(&next)) {
+            prev.store(true, Ordering::Release);
+        }
+        next
+    }
+
+    fn cancel_current(&self) {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(token) = guard.active.take() {
+            token.store(true, Ordering::Release);
+        }
+    }
+
+    fn finish_token(&self, token: &Arc<AtomicBool>) {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard
+            .active
+            .as_ref()
+            .is_some_and(|cur| Arc::ptr_eq(cur, token))
+        {
+            guard.active = None;
+        }
+    }
+
+    fn shutdown(&self) {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.closed = true;
+        if let Some(token) = guard.active.take() {
+            token.store(true, Ordering::Release);
+        }
+    }
+}
+
+#[derive(Default)]
+struct DecodeTracker {
+    cancel: CancelSlot,
+    active_workers: Mutex<usize>,
+    idle_cv: Condvar,
+}
+
+struct DecodeWorkerGuard {
+    tracker: Arc<DecodeTracker>,
+    token: Arc<AtomicBool>,
+}
+
+impl Drop for DecodeWorkerGuard {
+    fn drop(&mut self) {
+        self.tracker.cancel.finish_token(&self.token);
+        let mut count = self
+            .tracker
+            .active_workers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *count = count.saturating_sub(1);
+        if *count == 0 {
+            self.tracker.idle_cv.notify_all();
+        }
+    }
+}
+
+impl DecodeTracker {
+    fn begin(self: &Arc<Self>) -> (Arc<AtomicBool>, DecodeWorkerGuard) {
+        let mut count = self
+            .active_workers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *count += 1;
+        drop(count);
+
+        let token = self.cancel.next_token();
+        let guard = DecodeWorkerGuard {
+            tracker: Arc::clone(self),
+            token: Arc::clone(&token),
+        };
+        (token, guard)
+    }
+
+    fn cancel_current(&self) {
+        self.cancel.cancel_current();
+    }
+
+    fn shutdown(&self, wait_timeout: Duration) {
+        self.cancel.shutdown();
+        let count = self
+            .active_workers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _ = self
+            .idle_cv
+            .wait_timeout_while(count, wait_timeout, |&mut active| active > 0);
+    }
+}
+
 pub struct AppState {
     pub session: Mutex<SessionState>,
-    pub analysis_cancel: Arc<AtomicBool>,
+    analysis_cancel: CancelSlot,
+    decode_tracker: Arc<DecodeTracker>,
     pub playback: PlaybackController,
 }
 
@@ -164,7 +292,8 @@ impl AppState {
     pub fn new() -> Self {
         Self {
             session: Mutex::new(SessionState::default()),
-            analysis_cancel: Arc::new(AtomicBool::new(false)),
+            analysis_cancel: CancelSlot::default(),
+            decode_tracker: Arc::new(DecodeTracker::default()),
             playback: PlaybackController::new(),
         }
     }
@@ -174,6 +303,12 @@ impl AppState {
             .lock()
             .map_err(|_| AppError::Internal("Lock error".to_string()))
     }
+
+    pub fn shutdown(&self) {
+        self.analysis_cancel.shutdown();
+        self.decode_tracker.shutdown(DECODE_SHUTDOWN_WAIT);
+        self.playback.shutdown();
+    }
 }
 
 impl Default for AppState {
@@ -182,17 +317,27 @@ impl Default for AppState {
     }
 }
 
+impl Drop for AppState {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
 #[tauri::command]
 async fn load_audio(path: String, state: State<'_, AppState>) -> Result<AudioSummary, AppError> {
     state.playback.pause();
     let expected_gen = state.lock_session()?.generation;
+    let (cancel, worker_guard) = state.decode_tracker.begin();
 
-    let decoded = tauri::async_runtime::spawn_blocking(move || decode_audio_file(Path::new(&path)))
-        .await
-        .map_err(|err| AppError::Internal(format!("Decode worker thread interrupted: {err}")))??;
+    let (decoded, summary) = tauri::async_runtime::spawn_blocking(move || {
+        let _guard = worker_guard;
+        let decoded = Arc::new(decode_audio_file_cancellable(Path::new(&path), Some(&cancel))?);
+        let summary = decoded.summary(DEFAULT_WAVEFORM_BUCKETS);
+        Ok::<_, AppError>((decoded, summary))
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("Decode worker thread interrupted: {err}")))??;
 
-    let decoded = Arc::new(decoded);
-    let summary = decoded.summary(DEFAULT_WAVEFORM_BUCKETS);
     state
         .lock_session()?
         .commit_pending_audio(expected_gen, decoded)?;
@@ -200,7 +345,7 @@ async fn load_audio(path: String, state: State<'_, AppState>) -> Result<AudioSum
 }
 
 #[tauri::command]
-fn apply_trim(
+async fn apply_trim(
     start_sec: f64,
     end_sec: f64,
     state: State<'_, AppState>,
@@ -208,12 +353,18 @@ fn apply_trim(
     state.playback.reset();
 
     let (source, expected_gen) = state.lock_session()?.trim_source()?;
-    let trimmed = Arc::new(trim_audio(&source, start_sec, end_sec)?);
-    let summary = trimmed.summary(DEFAULT_WAVEFORM_BUCKETS);
+    let (trimmed, summary) = tauri::async_runtime::spawn_blocking(move || {
+        let trimmed = Arc::new(trim_audio(&source, start_sec, end_sec)?);
+        let summary = trimmed.summary(DEFAULT_WAVEFORM_BUCKETS);
+        Ok::<_, AppError>((trimmed, summary))
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("Trim worker thread interrupted: {err}")))??;
 
-    state
-        .lock_session()?
-        .commit_trimmed_audio(expected_gen, trimmed)?;
+    let mut session = state.lock_session()?;
+    session.commit_trimmed_audio(expected_gen, trimmed)?;
+    state.playback.reset();
+    drop(session);
 
     Ok(summary)
 }
@@ -229,7 +380,8 @@ fn cancel_trim(state: State<'_, AppState>) -> Result<(), AppError> {
 
 #[tauri::command]
 fn clear_audio(state: State<'_, AppState>) -> Result<(), AppError> {
-    state.analysis_cancel.store(true, Ordering::SeqCst);
+    state.analysis_cancel.cancel_current();
+    state.decode_tracker.cancel_current();
     state.playback.reset();
     state.lock_session()?.clear();
     Ok(())
@@ -243,23 +395,28 @@ async fn analyze_loops(
 ) -> Result<AnalysisResult, AppError> {
     let (audio, expected_gen) = state.lock_session()?.active_snapshot()?;
 
-    state.analysis_cancel.store(false, Ordering::SeqCst);
-    let cancel = Arc::clone(&state.analysis_cancel);
+    let cancel = state.analysis_cancel.next_token();
+    let run_cancel = Arc::clone(&cancel);
     let cfg = config.unwrap_or_default();
 
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        find_musical_loops_with_config(&audio, &cfg, &cancel, &|progress, stage| {
-            let _ = app.emit(
-                "analysis-progress",
-                AnalysisProgressEvent {
-                    progress,
-                    stage: stage.to_string(),
-                },
-            );
+    let worker_res = tauri::async_runtime::spawn_blocking(move || {
+        find_musical_loops_with_config(&audio, &cfg, &run_cancel, &|progress, stage| {
+            if !run_cancel.load(Ordering::Relaxed) {
+                let _ = app.emit(
+                    "analysis-progress",
+                    AnalysisProgressEvent {
+                        progress,
+                        stage: stage.to_string(),
+                    },
+                );
+            }
         })
     })
     .await
-    .map_err(|err| AppError::Internal(format!("Analysis worker thread interrupted: {err}")))??;
+    .map_err(|err| AppError::Internal(format!("Analysis worker thread interrupted: {err}")));
+
+    state.analysis_cancel.finish_token(&cancel);
+    let result = worker_res??;
 
     state.lock_session()?.verify_generation(expected_gen)?;
     Ok(result)
@@ -267,43 +424,50 @@ async fn analyze_loops(
 
 #[tauri::command]
 fn cancel_analysis(state: State<'_, AppState>) -> Result<(), AppError> {
-    state.analysis_cancel.store(true, Ordering::SeqCst);
+    state.analysis_cancel.cancel_current();
     Ok(())
 }
 
 #[tauri::command]
-fn update_loop_params(
+async fn update_loop_params(
     start_sec: f64,
     end_sec: f64,
     crossfade_ms: f64,
     curve: CrossfadeCurve,
     state: State<'_, AppState>,
 ) -> Result<SeamPreviewData, AppError> {
-    let (audio, expected_gen) = state.lock_session()?.active_snapshot()?;
+    let (audio, expected_gen, expected_render_seq) =
+        state.lock_session()?.next_render_snapshot()?;
 
-    let rendered = Arc::new(render_seamless_loop(
-        &audio.channels,
-        audio.sample_rate,
-        start_sec,
-        end_sec,
-        crossfade_ms,
-        curve,
-    )?);
+    let (rendered, preview) = tauri::async_runtime::spawn_blocking(move || {
+        let rendered = Arc::new(render_seamless_loop(
+            &audio.channels,
+            audio.sample_rate,
+            start_sec,
+            end_sec,
+            crossfade_ms,
+            curve,
+        )?);
+        let preview = compute_seam_preview(
+            &audio.channels,
+            audio.sample_rate,
+            start_sec,
+            end_sec,
+            crossfade_ms,
+            curve,
+        )?;
+        Ok::<_, AppError>((rendered, preview))
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("Render worker thread interrupted: {err}")))??;
 
-    let preview = compute_seam_preview(
-        &audio.channels,
-        audio.sample_rate,
-        start_sec,
-        end_sec,
-        crossfade_ms,
-        curve,
-    )?;
-
-    state
-        .lock_session()?
-        .commit_rendered_loop(expected_gen, Arc::clone(&rendered))?;
-
+    // Commit rendered_loop and forward to playback under the same session lock so
+    // an older worker cannot overtake a newer worker between session commit and audio queue.
+    let mut session = state.lock_session()?;
+    session.commit_rendered_loop(expected_gen, expected_render_seq, Arc::clone(&rendered))?;
     state.playback.update_loop_buffer(rendered);
+    drop(session);
+
     Ok(preview)
 }
 
@@ -388,39 +552,7 @@ fn set_playback_volume(volume: f32, state: State<'_, AppState>) -> Result<f32, A
 }
 
 #[tauri::command]
-fn export_wav(
-    output_path: String,
-    format: WavFormat,
-    state: State<'_, AppState>,
-) -> Result<String, AppError> {
-    let source = {
-        let session = state.lock_session()?;
-        select_export_loop(&session)?
-    };
-
-    match source {
-        ExportWavSource::Rendered(rendered) => {
-            write_wav_file(
-                Path::new(&output_path),
-                &rendered.channels,
-                rendered.sample_rate,
-                format,
-            )?;
-        }
-        ExportWavSource::Active(active) => {
-            write_wav_file(
-                Path::new(&output_path),
-                &active.channels,
-                active.sample_rate,
-                format,
-            )?;
-        }
-    }
-    Ok(output_path)
-}
-
-#[tauri::command]
-fn export_loop(
+async fn export_loop(
     output_path: String,
     format: WavFormat,
     mode: ExportMode,
@@ -431,13 +563,17 @@ fn export_loop(
         select_export_context(&session)
     };
 
-    export_loop_audio(
-        Path::new(&output_path),
-        maybe_active.as_deref(),
-        maybe_loop.as_deref(),
-        format,
-        mode,
-    )
+    tauri::async_runtime::spawn_blocking(move || {
+        export_loop_audio(
+            Path::new(&output_path),
+            maybe_active.as_deref(),
+            maybe_loop.as_deref(),
+            format,
+            mode,
+        )
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("Export worker thread interrupted: {err}")))?
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -461,23 +597,30 @@ pub fn run() {
             seek_playback,
             get_playback_state,
             set_playback_volume,
-            export_wav,
             export_loop,
         ])
         .build(tauri::generate_context!())
         .expect("error while building SeamForge application");
 
-    app.run(|app_handle, event| match event {
+    let _ = app.run_return(|app_handle, event| match event {
         RunEvent::WindowEvent {
-            event: tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed,
+            label,
+            event: tauri::WindowEvent::CloseRequested { .. },
             ..
+        } if label == "main" => {
+            app_handle.state::<AppState>().shutdown();
         }
-        | RunEvent::ExitRequested { .. }
-        | RunEvent::Exit => {
-            let state = app_handle.state::<AppState>();
-            state.analysis_cancel.store(true, Ordering::SeqCst);
-            state.playback.shutdown();
-            std::process::exit(0);
+        RunEvent::WindowEvent {
+            label,
+            event: tauri::WindowEvent::Destroyed,
+            ..
+        } if label == "main" => {
+            app_handle.state::<AppState>().shutdown();
+            #[cfg(target_os = "macos")]
+            app_handle.exit(0);
+        }
+        RunEvent::Exit => {
+            app_handle.state::<AppState>().shutdown();
         }
         _ => {}
     });
@@ -486,6 +629,8 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform_decode::{TempDecodedWav, next_temp_wav_path, run_command_with_timeout};
+    use std::process::Command;
 
     fn sample_audio(label: &str, value: f32) -> Arc<AudioData> {
         Arc::new(AudioData {
@@ -531,13 +676,14 @@ mod tests {
         assert!(session.pending_audio.is_none());
         assert!(session.rendered_loop.is_none());
 
-        let (_, active_gen) = session.active_snapshot().expect("active snapshot");
+        let (_, active_gen, render_seq1) = session.next_render_snapshot().expect("render snapshot");
         assert_eq!(active_gen, 2);
+        assert_eq!(render_seq1, 1);
 
         let loop_a = sample_loop(0.25);
         session
-            .commit_rendered_loop(active_gen, Arc::clone(&loop_a))
-            .expect("matching generation should commit rendered loop");
+            .commit_rendered_loop(active_gen, render_seq1, Arc::clone(&loop_a))
+            .expect("matching generation and render_seq should commit rendered loop");
         assert!(session.rendered_loop.is_some());
 
         // Simulate a newer load + trim advancing generation while an older worker was in flight.
@@ -552,7 +698,7 @@ mod tests {
         assert_eq!(gen4, 4);
 
         // Stale render and analysis from generation 2 must be rejected.
-        let stale_render = session.commit_rendered_loop(active_gen, sample_loop(0.1));
+        let stale_render = session.commit_rendered_loop(active_gen, render_seq1, sample_loop(0.1));
         assert!(matches!(stale_render, Err(AppError::Cancelled)));
         assert!(
             session.rendered_loop.is_none(),
@@ -572,10 +718,11 @@ mod tests {
         ));
 
         // Clear advances generation and invalidates generation 4 snapshots.
+        let (_, _, render_seq2) = session.next_render_snapshot().expect("gen4 render");
         session.clear();
         assert_eq!(session.generation, 5);
         assert!(matches!(
-            session.commit_rendered_loop(gen4, sample_loop(0.75)),
+            session.commit_rendered_loop(gen4, render_seq2, sample_loop(0.75)),
             Err(AppError::Cancelled)
         ));
         assert!(matches!(
@@ -585,12 +732,141 @@ mod tests {
     }
 
     #[test]
-    fn select_export_helpers_preserve_consistent_pairing() {
+    fn session_render_seq_rejects_stale_out_of_order_loop_commits() {
         let mut session = SessionState::default();
+        let track = sample_audio("track_a", 0.4);
+        let gen1 = session
+            .commit_pending_audio(0, Arc::clone(&track))
+            .expect("load track");
+        let gen2 = session
+            .commit_trimmed_audio(gen1, Arc::clone(&track))
+            .expect("trim track");
+
+        // Worker 1 starts first (render_seq = 1), followed by Worker 2 (render_seq = 2)
+        // within the exact same audio generation.
+        let (_, g_w1, seq_w1) = session.next_render_snapshot().expect("worker 1 snapshot");
+        let (_, g_w2, seq_w2) = session.next_render_snapshot().expect("worker 2 snapshot");
+        assert_eq!(g_w1, gen2);
+        assert_eq!(g_w2, gen2);
+        assert_eq!(seq_w1, 1);
+        assert_eq!(seq_w2, 2);
+
+        // Even if Worker 1 finishes first, Worker 2 is already in flight so Worker 1 is stale.
         assert!(matches!(
-            select_export_loop(&session),
-            Err(AppError::NoLoopRendered)
+            session.commit_rendered_loop(g_w1, seq_w1, sample_loop(0.1)),
+            Err(AppError::Cancelled)
         ));
+        assert!(session.rendered_loop.is_none());
+
+        // Worker 2 finishes and commits cleanly.
+        let newest_loop = sample_loop(0.9);
+        session
+            .commit_rendered_loop(g_w2, seq_w2, Arc::clone(&newest_loop))
+            .expect("newest render_seq must commit");
+        assert_eq!(
+            session.rendered_loop.as_ref().map(|l| l.channels[0][0]),
+            Some(0.9)
+        );
+
+        // A late retry or second stale worker from seq_w1 after seq_w2 committed is also rejected.
+        assert!(matches!(
+            session.commit_rendered_loop(g_w1, seq_w1, sample_loop(0.2)),
+            Err(AppError::Cancelled)
+        ));
+        assert_eq!(
+            session.rendered_loop.as_ref().map(|l| l.channels[0][0]),
+            Some(0.9)
+        );
+    }
+
+    #[test]
+    fn analysis_cancel_slot_isolates_per_run_tokens_on_mode_switch() {
+        let slot = CancelSlot::default();
+        let run1 = slot.next_token();
+        assert!(!run1.load(Ordering::Acquire));
+
+        // Starting Run 2 (e.g. switching AnalysisMode) cancels Run 1 and issues a fresh false token.
+        let run2 = slot.next_token();
+        assert!(
+            run1.load(Ordering::Acquire),
+            "Run 1 token must stay cancelled when Run 2 starts"
+        );
+        assert!(
+            !run2.load(Ordering::Acquire),
+            "Run 2 token must start uncancelled"
+        );
+
+        // Late completion of Run 1 must not clear Run 2's active token.
+        slot.finish_token(&run1);
+        slot.cancel_current();
+        assert!(
+            run2.load(Ordering::Acquire),
+            "cancel_current must still cancel Run 2 after Run 1 finished"
+        );
+
+        slot.shutdown();
+        let after_shutdown = slot.next_token();
+        assert!(after_shutdown.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn decode_tracker_shutdown_terminates_active_subprocess_and_drops_temp_wav() {
+        let tracker = Arc::new(DecodeTracker::default());
+        let (cancel, worker_guard) = tracker.begin();
+        let tmp_path = next_temp_wav_path("shutdown_drop_check");
+        std::fs::write(&tmp_path, b"RIFF").expect("create temp wav marker");
+        assert!(tmp_path.exists());
+
+        let started_barrier = Arc::new(std::sync::Barrier::new(2));
+        let started_bg = Arc::clone(&started_barrier);
+        let tmp_path_bg = tmp_path.clone();
+
+        let worker = std::thread::spawn(move || {
+            let _guard = worker_guard;
+            let temp_wav = TempDecodedWav::new(tmp_path_bg);
+            #[cfg(windows)]
+            let mut cmd = {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                let mut c = Command::new("ping");
+                c.args(["-n", "6", "127.0.0.1"])
+                    .creation_flags(CREATE_NO_WINDOW);
+                c
+            };
+            #[cfg(not(windows))]
+            let mut cmd = {
+                let mut c = Command::new("sleep");
+                c.arg("5");
+                c
+            };
+
+            started_bg.wait();
+            let res = run_command_with_timeout(
+                &mut cmd,
+                "ffmpeg",
+                Duration::from_secs(10),
+                Some(&cancel),
+            );
+            drop(temp_wav);
+            res
+        });
+
+        started_barrier.wait();
+        std::thread::sleep(Duration::from_millis(30));
+
+        tracker.shutdown(Duration::from_secs(2));
+        assert!(
+            !tmp_path.exists(),
+            "TempDecodedWav must be dropped before DecodeTracker::shutdown returns"
+        );
+
+        let res = worker.join().expect("decode worker panicked");
+        assert!(matches!(res, Err(AppError::Cancelled)));
+    }
+
+    #[test]
+    fn select_export_context_preserves_consistent_pairing() {
+        let mut session = SessionState::default();
         let (ctx_active, ctx_loop) = select_export_context(&session);
         assert!(ctx_active.is_none());
         assert!(ctx_loop.is_none());
@@ -603,11 +879,6 @@ mod tests {
             .commit_trimmed_audio(gen1, Arc::clone(&track_a))
             .expect("trim track_a");
 
-        // Before rendering a loop, export_wav falls back to active audio and export_loop sees no loop.
-        match select_export_loop(&session).expect("active fallback") {
-            ExportWavSource::Active(active) => assert_eq!(active.file_name, "track_a.wav"),
-            ExportWavSource::Rendered(_) => panic!("expected active audio fallback"),
-        }
         let (ctx_active, ctx_loop) = select_export_context(&session);
         assert_eq!(
             ctx_active.as_ref().map(|a| a.file_name.as_str()),
@@ -615,15 +886,12 @@ mod tests {
         );
         assert!(ctx_loop.is_none());
 
-        // After rendering at matching generation, both helpers return the paired track + loop.
+        let (_, render_gen, render_seq) = session.next_render_snapshot().expect("render snapshot");
+        assert_eq!(render_gen, gen2);
         let loop_a = sample_loop(0.25);
         session
-            .commit_rendered_loop(gen2, Arc::clone(&loop_a))
+            .commit_rendered_loop(render_gen, render_seq, Arc::clone(&loop_a))
             .expect("commit rendered loop");
-        match select_export_loop(&session).expect("rendered source") {
-            ExportWavSource::Rendered(r) => assert_eq!(r.channels[0][0], 0.25),
-            ExportWavSource::Active(_) => panic!("expected rendered loop"),
-        }
         let (ctx_active, ctx_loop) = select_export_context(&session);
         assert_eq!(
             ctx_active.as_ref().map(|a| a.file_name.as_str()),
