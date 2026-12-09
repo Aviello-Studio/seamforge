@@ -1,3 +1,4 @@
+mod biquad;
 mod candidates;
 mod features;
 mod rhythm;
@@ -13,10 +14,12 @@ use crate::audio_io::AudioData;
 use crate::error::AppError;
 
 pub use seam::{
-    compute_seam_preview, crossfade_weights, render_seamless_loop, snap_to_zero_crossing,
+    compute_seam_preview, render_loop_and_preview, render_seamless_loop, snap_to_zero_crossing,
 };
 
-pub type SeamPreview = SeamPreviewData;
+pub(crate) const SILENCE_FLOOR_DB: f32 = -65.0;
+pub(crate) const VOCAL_TRACK_MASK_THRESH: f32 = 0.25;
+pub(crate) const LONG_TRACK_SEC: f64 = 60.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnalysisStage {
@@ -203,17 +206,7 @@ pub fn find_musical_loops_with_config(
 
     if total_frames < min_frame_size || duration < 0.6 {
         on_progress(1.0, AnalysisStage::Done.as_key());
-        return Ok(build_fallback_result(
-            duration,
-            data.sample_rate,
-            120.0,
-            0.0,
-            4,
-            0,
-            0.0,
-            AnalysisRegime::BeatlessContinuous,
-            Vec::new(),
-        ));
+        return Ok(build_fallback_result(duration, data.sample_rate, None));
     }
 
     check_cancelled(cancel)?;
@@ -247,13 +240,7 @@ pub fn find_musical_loops_with_config(
         return Ok(build_fallback_result(
             duration,
             data.sample_rate,
-            rhythm_res.bpm,
-            rhythm_res.bpm_confidence,
-            rhythm_res.beats_per_bar,
-            rhythm_res.downbeat_offset,
-            rhythm_res.meter_confidence,
-            rhythm_res.regime,
-            rhythm_res.beat_times,
+            Some(rhythm_res),
         ));
     }
 
@@ -264,25 +251,22 @@ pub fn find_musical_loops_with_config(
     let done_candidates = AtomicUsize::new(0);
     let progress_stride = (total_candidates / 12).max(1);
     let track_stats = seam::TrackSeamStats::from_features(&feat);
+    let scorer = seam::SeamScorer {
+        data,
+        feat: &feat,
+        beat_times: &rhythm_res.beat_times,
+        bpm: rhythm_res.bpm,
+        beats_per_bar: rhythm_res.beats_per_bar,
+        downbeat_offset: rhythm_res.downbeat_offset,
+        max_crossfade_ms: config.max_crossfade_ms,
+        track_stats: &track_stats,
+    };
 
     let evaluated_res: Result<Vec<seam::EvaluatedCandidate>, AppError> = raw_pool
         .par_iter()
         .map_init(FftPlanner::<f64>::new, |fft_planner, raw| {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(AppError::Cancelled);
-            }
-            let res = seam::refine_and_score_candidate_with_stats(
-                data,
-                &feat,
-                raw,
-                &rhythm_res.beat_times,
-                rhythm_res.bpm,
-                rhythm_res.beats_per_bar,
-                rhythm_res.downbeat_offset,
-                config.max_crossfade_ms,
-                &track_stats,
-                fft_planner,
-            );
+            check_cancelled(cancel)?;
+            let res = scorer.score(raw, fft_planner);
             let done = done_candidates.fetch_add(1, Ordering::Relaxed) + 1;
             if done == total_candidates || done % progress_stride == 0 {
                 let frac = (done as f32 / total_candidates as f32).clamp(0.0, 1.0);
@@ -304,7 +288,7 @@ pub fn find_musical_loops_with_config(
 
     let mut final_candidates: Vec<LoopCandidate> = Vec::with_capacity(8);
     let mut deferred_for_diversity: Vec<seam::EvaluatedCandidate> = Vec::new();
-    let enforce_duration_diversity = duration > 60.0;
+    let enforce_duration_diversity = duration > LONG_TRACK_SEC;
 
     for cand in evaluated {
         if is_near_duplicate(&final_candidates, &cand) {
@@ -385,18 +369,77 @@ pub(crate) fn check_cancelled(cancel: &AtomicBool) -> Result<(), AppError> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[inline]
+pub(crate) fn parabolic_offset(y_prev: f64, y_curr: f64, y_next: f64, eps: f64) -> f64 {
+    let denom = y_prev - 2.0 * y_curr + y_next;
+    if denom < -eps {
+        (0.5 * (y_prev - y_next) / denom).clamp(-0.5, 0.5)
+    } else {
+        0.0
+    }
+}
+
+pub(crate) trait FloatOrd: Copy {
+    fn total_cmp_val(self, other: Self) -> std::cmp::Ordering;
+}
+
+impl FloatOrd for f32 {
+    #[inline]
+    fn total_cmp_val(self, other: Self) -> std::cmp::Ordering {
+        self.total_cmp(&other)
+    }
+}
+
+impl FloatOrd for f64 {
+    #[inline]
+    fn total_cmp_val(self, other: Self) -> std::cmp::Ordering {
+        self.total_cmp(&other)
+    }
+}
+
+/// Partitions `vals` in O(n) to return the `q`-quantile (`q` in `[0.0, 1.0]`).
+#[inline]
+pub(crate) fn quantile_in_place<T: FloatOrd>(vals: &mut [T], q: f64) -> Option<T> {
+    if vals.is_empty() {
+        return None;
+    }
+    let q_clamped = q.clamp(0.0, 1.0);
+    let idx = if (q_clamped - 0.5).abs() < 1e-12 {
+        vals.len() / 2
+    } else {
+        (((vals.len() - 1) as f64) * q_clamped + 1e-12).floor() as usize
+    };
+    let target = idx.min(vals.len() - 1);
+    let (_, &mut val, _) = vals.select_nth_unstable_by(target, |a, b| a.total_cmp_val(*b));
+    Some(val)
+}
+
 fn build_fallback_result(
     duration: f64,
     sample_rate: u32,
-    bpm: f64,
-    bpm_confidence: f32,
-    beats_per_bar: u32,
-    downbeat_offset: usize,
-    meter_confidence: f32,
-    regime: AnalysisRegime,
-    beat_times: Vec<f64>,
+    rhythm: Option<rhythm::RhythmAnalysis>,
 ) -> AnalysisResult {
+    let (bpm, bpm_confidence, beats_per_bar, downbeat_offset, meter_confidence, regime, beat_times) =
+        match rhythm {
+            Some(r) => (
+                r.bpm,
+                r.bpm_confidence,
+                r.beats_per_bar,
+                r.downbeat_offset,
+                r.meter_confidence,
+                r.regime,
+                r.beat_times,
+            ),
+            None => (
+                120.0,
+                0.0,
+                4,
+                0,
+                0.0,
+                AnalysisRegime::BeatlessContinuous,
+                Vec::new(),
+            ),
+        };
     let crossfade_ms = ((duration * 40.0).clamp(8.0, 60.0)).round();
     let fade_sec = (crossfade_ms / 1000.0).min(duration * 0.25);
     let loop_duration = (duration - fade_sec).max(0.0);
@@ -445,14 +488,17 @@ mod tests {
         assert!(res.meter_confidence.is_finite());
         assert!(res.duration_sec.is_finite());
         assert!(res.beat_times.iter().all(|t| t.is_finite()));
-        assert!(!res.candidates.is_empty(), "must return at least one candidate");
+        assert!(
+            !res.candidates.is_empty(),
+            "must return at least one candidate"
+        );
         for c in &res.candidates {
             assert!(c.start.is_finite());
             assert!(c.end.is_finite());
             assert!(c.end > c.start);
             assert!(c.loop_duration.is_finite());
             assert!(c.crossfade_ms.is_finite());
-            assert!(c.confidence >= 1 && c.confidence <= 99);
+            assert!((1..=99).contains(&c.confidence));
             assert!(c.diagnostics.harmony.is_finite());
             assert!(c.diagnostics.recurrence.is_finite());
             assert!(c.diagnostics.rhythm.is_finite());
@@ -504,12 +550,11 @@ mod tests {
             let env = (-in_beat * 14.0).exp();
             let bar = ((t / (beat_sec * 4.0)).floor() as usize) % 2;
             let f0 = if bar == 0 { 220.0 } else { 261.63 };
-            ch[i] = ((2.0 * PI * f0 * t).sin() * 0.4 + (2.0 * PI * 65.0 * t).sin() * env * 0.5)
-                as f32;
+            ch[i] =
+                ((2.0 * PI * f0 * t).sin() * 0.4 + (2.0 * PI * 65.0 * t).sin() * env * 0.5) as f32;
         }
         let margined = make_audio(vec![ch.clone(), ch], sr);
-        let res_margined =
-            find_musical_loops(&margined, &cancel, &|_, _| {}).expect("margined ok");
+        let res_margined = find_musical_loops(&margined, &cancel, &|_, _| {}).expect("margined ok");
         assert_result_finite(&res_margined);
     }
 
@@ -815,8 +860,10 @@ mod tests {
             } else {
                 0.0
             };
-            let reese_l = (2.0 * PI * 55.0 * tp).sin() * 0.28 + (2.0 * PI * 110.4 * tp).sin() * 0.10;
-            let reese_r = (2.0 * PI * 55.0 * tp).sin() * 0.28 + (2.0 * PI * 109.6 * tp).sin() * 0.10;
+            let reese_l =
+                (2.0 * PI * 55.0 * tp).sin() * 0.28 + (2.0 * PI * 110.4 * tp).sin() * 0.10;
+            let reese_r =
+                (2.0 * PI * 55.0 * tp).sin() * 0.28 + (2.0 * PI * 109.6 * tp).sin() * 0.10;
 
             left[i] = (kick + snare + reese_l).clamp(-0.98, 0.98) as f32;
             right[i] = (kick + snare + reese_r).clamp(-0.98, 0.98) as f32;
@@ -878,8 +925,8 @@ mod tests {
 
             let kick = (2.0 * PI * 62.0 * in_beat).sin() * (-in_beat * 28.0).exp() * 0.28;
             let t_bar = t % bar_sec;
-            let pad_l = (2.0 * PI * 220.0 * t_bar).sin() * 0.14
-                + (2.0 * PI * 261.63 * t_bar).sin() * 0.10;
+            let pad_l =
+                (2.0 * PI * 220.0 * t_bar).sin() * 0.14 + (2.0 * PI * 261.63 * t_bar).sin() * 0.10;
             let pad_r = (2.0 * PI * 220.0 * t_bar + 1.5).sin() * 0.14
                 + (2.0 * PI * 261.63 * t_bar + 1.9).sin() * 0.10;
 
@@ -998,7 +1045,8 @@ mod tests {
                 (2.0 * PI * 190.0 * in_beat).sin() * (-in_beat * 36.0).exp() * 0.18
             };
             let root = bar_roots[bar_idx];
-            let pad_l = (2.0 * PI * root * tp).sin() * 0.18 + (2.0 * PI * root * 1.5 * tp).sin() * 0.12;
+            let pad_l =
+                (2.0 * PI * root * tp).sin() * 0.18 + (2.0 * PI * root * 1.5 * tp).sin() * 0.12;
             let pad_r = (2.0 * PI * root * tp + 0.5).sin() * 0.18
                 + (2.0 * PI * root * 1.5 * tp + 0.8).sin() * 0.12;
             left[i] = (kick + pad_l).clamp(-0.98, 0.98) as f32;
@@ -1009,7 +1057,11 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let res = find_musical_loops(&audio, &cancel, &|_, _| {}).expect("5/4 ok");
         assert_result_finite(&res);
-        assert_eq!(res.beats_per_bar, 5, "expected 5/4 meter, got {}", res.beats_per_bar);
+        assert_eq!(
+            res.beats_per_bar, 5,
+            "expected 5/4 meter, got {}",
+            res.beats_per_bar
+        );
         let best = &res.candidates[0];
         assert_eq!(
             best.seam_metrics.bar_phase_err, 0,

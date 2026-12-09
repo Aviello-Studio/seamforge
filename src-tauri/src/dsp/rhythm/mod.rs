@@ -1,18 +1,21 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+mod meter;
+
+use std::sync::atomic::AtomicBool;
 
 use rayon::prelude::*;
 
+use self::meter::detect_meter_dbn;
 use crate::dsp::features::{
     ExtractedFeatures, FrameFeatures, NUM_BANDS, NUM_CONTRAST, NUM_MFCC, PreconditionedAudio,
-    chroma_cosine,
 };
-use crate::dsp::{AnalysisMode, AnalysisRegime};
+use crate::dsp::{
+    AnalysisMode, AnalysisRegime, SILENCE_FLOOR_DB, check_cancelled, parabolic_offset,
+    quantile_in_place,
+};
 use crate::error::AppError;
 
-const CANDIDATE_METERS: [usize; 10] = [2, 3, 4, 5, 6, 7, 8, 9, 11, 12];
 const MI_BINS: usize = 40;
 
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub(crate) struct BeatFeature {
     pub beat_frame: usize,
@@ -24,18 +27,14 @@ pub(crate) struct BeatFeature {
     pub rms_db: f32,
     pub sub_bass_db: f32,
     pub centroid: f32,
-    pub low_ratio: f32,
     pub flatness: f32,
     pub onset: f32,
-    pub hnr_pitch: f32,
     pub vocal_level: f32,
-    pub svad_level: f32,
     pub vocal_at_boundary: f32,
     pub vocal_prev_tail: f32,
     pub consonant_at_boundary: f32,
 }
 
-#[allow(dead_code)]
 pub(crate) struct RhythmAnalysis {
     pub bpm: f64,
     pub bpm_confidence: f32,
@@ -43,57 +42,68 @@ pub(crate) struct RhythmAnalysis {
     pub downbeat_offset: usize,
     pub meter_confidence: f32,
     pub regime: AnalysisRegime,
-    pub beat_frames: Vec<usize>,
     pub beat_times: Vec<f64>,
     pub onset_flux: Vec<f64>,
     pub beat_features: Vec<BeatFeature>,
 }
 
-pub(crate) fn analyze_rhythm(
-    pre: &PreconditionedAudio,
+struct NormalizedOdfs {
+    mel: Vec<f64>,
+    complex: Vec<f64>,
+    low: Vec<f64>,
+    infogain: Vec<f64>,
+    drum: Vec<f64>,
+    hat: Vec<f64>,
+    mel_int: Vec<f64>,
+    low_int: Vec<f64>,
+    onset_flux: Vec<f64>,
+    low_ms: f64,
+    drum_ms: f64,
+}
+
+struct OdfBank<'a> {
+    mix: &'a [f64],
+    mel: &'a [f64],
+    low: &'a [f64],
+    drum: &'a [f64],
+    hat: &'a [f64],
+}
+
+impl<'a> NormalizedOdfs {
+    fn as_bank(&'a self) -> OdfBank<'a> {
+        OdfBank {
+            mix: &self.onset_flux,
+            mel: &self.mel,
+            low: &self.low,
+            drum: &self.drum,
+            hat: &self.hat,
+        }
+    }
+
+    fn any_amp_active(&self) -> bool {
+        mean_square(&self.mel) > 0.012 || self.low_ms > 0.012 || mean_square(&self.infogain) > 0.012
+    }
+}
+
+struct TempoEstimate {
+    bpm: f64,
+    period_frames: f64,
+    regularity: f64,
+    conf_peak: f64,
+}
+
+fn build_normalized_odfs(
     feat: &ExtractedFeatures,
-    mode: AnalysisMode,
-    cancel: &AtomicBool,
-) -> Result<RhythmAnalysis, AppError> {
-    if cancel.load(Ordering::Relaxed) {
-        return Err(AppError::Cancelled);
-    }
-
+    half_win: usize,
+    atk_win: usize,
+) -> NormalizedOdfs {
     let n = feat.frames.len();
-    let fps = feat.frames_per_sec.max(1.0);
-    let duration = pre.duration_sec;
-
-    if n < 16 || duration < 0.6 {
-        let beat_times = build_uniform_markers(duration);
-        return Ok(RhythmAnalysis {
-            bpm: 120.0,
-            bpm_confidence: 0.0,
-            beats_per_bar: 4,
-            downbeat_offset: 0,
-            meter_confidence: 0.0,
-            regime: AnalysisRegime::BeatlessContinuous,
-            beat_frames: Vec::new(),
-            beat_times,
-            onset_flux: vec![0.0; n],
-            beat_features: Vec::new(),
-        });
-    }
-
-    let peak_rms_db = feat
-        .frames
-        .iter()
-        .map(|f| f.rms_db)
-        .fold(-120.0f32, f32::max);
-
-    let half_win = ((0.10 * fps).round() as usize).clamp(4, 32);
-    let atk_win = ((0.025 * fps).round() as usize).clamp(1, 10);
-    let beat_rad = ((0.032 * fps).round() as usize).clamp(1, 10);
-
     let mut odf_drum_raw = vec![0.0f64; n];
     let mut odf_hat_raw = vec![0.0f64; n];
     let mut prev_sub = 0.0f64;
     let mut prev_mid = 0.0f64;
     let mut prev_hi = 0.0f64;
+
     for (i, f) in feat.frames.iter().enumerate() {
         let e_sub = db_to_log_energy(f.bands4[0]);
         let e_mid = db_to_log_energy(f.bands4[1]);
@@ -135,83 +145,86 @@ pub(crate) fn analyze_rhythm(
         (&drum_int, 0.030, 0.85),
         (&hat_int, 0.030, 0.85),
     ];
-    let norm_odfs: Vec<Vec<f64>> = raw_slices
+    let mut norm_odfs: Vec<Vec<f64>> = raw_slices
         .par_iter()
         .map(|&(raw, floor, mean_coeff)| {
             adaptive_onset_envelope_with_floor(raw, half_win, floor, mean_coeff)
         })
         .collect();
 
-    let odf_mel = &norm_odfs[0];
-    let odf_complex = &norm_odfs[1];
-    let odf_low = &norm_odfs[2];
-    let odf_infogain = &norm_odfs[3];
-    let odf_drum = &norm_odfs[4];
-    let odf_hat = &norm_odfs[5];
+    let hat = norm_odfs.pop().unwrap_or_default();
+    let drum = norm_odfs.pop().unwrap_or_default();
+    let infogain = norm_odfs.pop().unwrap_or_default();
+    let low = norm_odfs.pop().unwrap_or_default();
+    let complex = norm_odfs.pop().unwrap_or_default();
+    let mel = norm_odfs.pop().unwrap_or_default();
 
-    let low_ms = mean_square(odf_low);
-    let drum_ms = mean_square(odf_drum);
+    let low_ms = mean_square(&low);
+    let drum_ms = mean_square(&drum);
     let perc_factor = smoothstep((low_ms.max(drum_ms) - 0.008) / 0.015);
     let mut onset_flux = vec![0.0f64; n];
     for i in 0..n {
         let v_gate = perc_factor * smoothstep((feat.frames[i].svad as f64 - 0.30) / 0.25);
         let non_low_scale = 1.0 - 0.72 * v_gate;
-        let bass_blend = 0.65 * odf_low[i] + 0.35 * odf_drum[i];
-        onset_flux[i] = (non_low_scale
-            * (0.35 * odf_mel[i] + 0.20 * odf_complex[i] + 0.20 * odf_infogain[i])
-            + 0.25 * odf_low[i]
+        let bass_blend = 0.65 * low[i] + 0.35 * drum[i];
+        onset_flux[i] = (non_low_scale * (0.35 * mel[i] + 0.20 * complex[i] + 0.20 * infogain[i])
+            + 0.25 * low[i]
             + 0.54 * v_gate * bass_blend)
             .clamp(0.0, 1.5);
     }
 
-    if peak_rms_db < -65.0 {
-        let beat_times = build_uniform_markers(duration);
-        let beat_frames = times_to_frames(&beat_times, fps, n);
-        let beat_features = build_beat_features(&feat.frames, &onset_flux, &beat_frames, fps);
-        return Ok(RhythmAnalysis {
-            bpm: 120.0,
-            bpm_confidence: 0.0,
-            beats_per_bar: 4,
-            downbeat_offset: 0,
-            meter_confidence: 0.0,
-            regime: AnalysisRegime::BeatlessContinuous,
-            beat_frames,
-            beat_times,
-            onset_flux,
-            beat_features,
-        });
+    NormalizedOdfs {
+        mel,
+        complex,
+        low,
+        infogain,
+        drum,
+        hat,
+        mel_int,
+        low_int,
+        onset_flux,
+        low_ms,
+        drum_ms,
     }
+}
 
-    let has_real_sub_track = feat
-        .frames
-        .iter()
-        .filter(|f| f.sub_bass_db > f.rms_db - 26.0)
-        .count()
-        * 10
-        >= n;
+struct MultiTrackerSelection {
+    beat_frames: Vec<usize>,
+    beat_times: Vec<f64>,
+    conf_agree: f64,
+    active_tracker_count: usize,
+}
 
-    let (bpm, period_frames, tempo_regularity, conf_peak) = estimate_tempo_octave_aware(
-        &onset_flux,
-        odf_mel,
-        odf_low,
-        odf_drum,
-        odf_hat,
-        has_real_sub_track,
-        fps,
-        beat_rad,
-    );
+struct RhythmTrackCtx<'a> {
+    pre: &'a PreconditionedAudio,
+    feat: &'a ExtractedFeatures,
+    odfs: &'a NormalizedOdfs,
+    frame_rms: &'a [f32],
+    tempo: &'a TempoEstimate,
+    fps: f64,
+    mode: AnalysisMode,
+}
 
-    let mean_vcm = feat
+fn run_multi_odf_trackers(
+    ctx: &RhythmTrackCtx<'_>,
+    has_real_sub_track: bool,
+    beat_rad: usize,
+    cancel: &AtomicBool,
+) -> Result<MultiTrackerSelection, AppError> {
+    let n = ctx.feat.frames.len();
+    let duration = ctx.pre.duration_sec;
+    let mean_vcm = ctx
+        .feat
         .frames
         .iter()
         .map(|f| f.vocal_cut_mask as f64)
         .sum::<f64>()
         / n.max(1) as f64;
-    let low_acf_peak = if low_ms > 0.012 && n > 16 {
-        let target = (period_frames.round() as usize).max(2);
+    let low_acf_peak = if ctx.odfs.low_ms > 0.012 && n > 16 {
+        let target = (ctx.tempo.period_frames.round() as usize).max(2);
         let max_l = (target + beat_rad).min(n.saturating_sub(8));
         if max_l >= 2 {
-            let a_low = compute_unbiased_acf(odf_low, max_l);
+            let a_low = compute_unbiased_acf(&ctx.odfs.low, max_l);
             let lo = target.saturating_sub(beat_rad).max(1);
             let hi = (target + beat_rad).min(max_l);
             max_in_range(&a_low, lo, hi + 1)
@@ -221,71 +234,68 @@ pub(crate) fn analyze_rhythm(
     } else {
         0.0
     };
-    let low_periodic = low_ms > 0.012 && low_acf_peak >= 0.40;
-    let use_vocal_attenuated = mean_vcm > 0.12 && (low_ms > 0.012 || drum_ms > 0.012);
+    let low_periodic = ctx.odfs.low_ms > 0.012 && low_acf_peak >= 0.40;
+    let use_vocal_attenuated =
+        mean_vcm > 0.12 && (ctx.odfs.low_ms > 0.012 || ctx.odfs.drum_ms > 0.012);
 
     let (odf_mel_voc, odf_complex_voc, odf_infogain_voc) = if use_vocal_attenuated {
         let attenuate = |src: &[f64]| -> Vec<f64> {
             src.iter()
                 .enumerate()
                 .map(|(i, &v)| {
-                    let s = feat.frames[i].svad as f64;
-                    (v * (1.0 - 0.75 * s) + 0.35 * s * odf_drum[i]).clamp(0.0, 1.5)
+                    let s = ctx.feat.frames[i].svad as f64;
+                    (v * (1.0 - 0.75 * s) + 0.35 * s * ctx.odfs.drum[i]).clamp(0.0, 1.5)
                 })
                 .collect()
         };
         (
-            attenuate(odf_mel),
-            attenuate(odf_complex),
-            attenuate(odf_infogain),
+            attenuate(&ctx.odfs.mel),
+            attenuate(&ctx.odfs.complex),
+            attenuate(&ctx.odfs.infogain),
         )
     } else {
         (Vec::new(), Vec::new(), Vec::new())
     };
 
-    let frame_rms: Vec<f32> = feat.frames.iter().map(|f| f.rms_db).collect();
     let odf_refs: [&[f64]; 4] = if use_vocal_attenuated {
-        [&odf_mel_voc, &odf_complex_voc, odf_low, &odf_infogain_voc]
+        [
+            &odf_mel_voc,
+            &odf_complex_voc,
+            &ctx.odfs.low,
+            &odf_infogain_voc,
+        ]
     } else {
-        [odf_mel, odf_complex, odf_low, odf_infogain]
+        [
+            &ctx.odfs.mel,
+            &ctx.odfs.complex,
+            &ctx.odfs.low,
+            &ctx.odfs.infogain,
+        ]
     };
-    let fwd_hops = if mode == AnalysisMode::Vocal { 2usize } else { 4usize };
-    let refine_beats = |frames: &[usize]| -> Vec<f64> {
-        frames
-            .iter()
-            .map(|&f| {
-                refine_onset_time_sec(
-                    &pre.mono,
-                    pre.sample_rate as f64,
-                    f,
-                    feat.hop_size,
-                    feat.frame_size_main,
-                    duration,
-                    fwd_hops,
-                )
-            })
-            .collect()
+    let fwd_hops = if ctx.mode == AnalysisMode::Vocal {
+        2usize
+    } else {
+        4usize
     };
+
     let tracker_outputs: Vec<Option<(Vec<usize>, Vec<f64>)>> = odf_refs
         .par_iter()
         .map(|odf| {
             if mean_square(odf) <= 0.012 {
                 return None;
             }
-            let penalty_w = 4.0 + 10.0 * tempo_regularity.clamp(0.0, 1.0);
+            let penalty_w = 4.0 + 10.0 * ctx.tempo.regularity.clamp(0.0, 1.0);
             let frames_tracked =
-                track_beats_dp_adaptive(odf, &frame_rms, period_frames, penalty_w);
+                track_beats_dp_adaptive(odf, ctx.frame_rms, ctx.tempo.period_frames, penalty_w);
             if frames_tracked.is_empty() {
                 return None;
             }
-            let times = refine_beats(&frames_tracked);
+            let times = refine_beat_times(ctx.pre, ctx.feat, &frames_tracked, fwd_hops);
             Some((frames_tracked, times))
         })
         .collect();
 
-    if cancel.load(Ordering::Relaxed) {
-        return Err(AppError::Cancelled);
-    }
+    check_cancelled(cancel)?;
 
     let mut active_trackers: Vec<(&[usize], &[f64])> = Vec::with_capacity(4);
     let mut low_tracker_idx: Option<usize> = None;
@@ -301,27 +311,75 @@ pub(crate) fn analyze_rhythm(
         }
     }
 
-    let any_amp_odf_active = [0usize, 2, 3].iter().any(|&idx| mean_square(&norm_odfs[idx]) > 0.012);
-    let (conf_agree, winner_idx) =
-        mutual_agreement_gate(&active_trackers, duration, conf_peak, low_tracker_idx);
+    let (conf_agree, winner_idx) = mutual_agreement_gate(
+        &active_trackers,
+        duration,
+        ctx.tempo.conf_peak,
+        low_tracker_idx,
+    );
+    let active_tracker_count = active_trackers.len();
 
-    let (mut beat_frames, mut beat_times) = if let Some(&(bf, bt)) = active_trackers.get(winner_idx)
-    {
+    let (beat_frames, beat_times) = if let Some(&(bf, bt)) = active_trackers.get(winner_idx) {
         (bf.to_vec(), bt.to_vec())
     } else {
-        let penalty_w = 4.0 + 10.0 * tempo_regularity.clamp(0.0, 1.0);
-        let bf = track_beats_dp_adaptive(&onset_flux, &frame_rms, period_frames, penalty_w);
-        let bt = refine_beats(&bf);
+        let penalty_w = 4.0 + 10.0 * ctx.tempo.regularity.clamp(0.0, 1.0);
+        let bf = track_beats_dp_adaptive(
+            &ctx.odfs.onset_flux,
+            ctx.frame_rms,
+            ctx.tempo.period_frames,
+            penalty_w,
+        );
+        let bt = refine_beat_times(ctx.pre, ctx.feat, &bf, fwd_hops);
         (bf, bt)
     };
 
-    let (phys_score, crest_score) =
-        beat_physical_impulse_score(&mel_int, &low_int, &feat.frames, &beat_frames, fps);
+    Ok(MultiTrackerSelection {
+        beat_frames,
+        beat_times,
+        conf_agree,
+        active_tracker_count,
+    })
+}
+
+fn refine_beat_times(
+    pre: &PreconditionedAudio,
+    feat: &ExtractedFeatures,
+    frames: &[usize],
+    fwd_hops: usize,
+) -> Vec<f64> {
+    frames
+        .iter()
+        .map(|&f| {
+            refine_onset_time_sec(
+                &pre.mono,
+                pre.sample_rate as f64,
+                f,
+                feat.hop_size,
+                feat.frame_size_main,
+                pre.duration_sec,
+                fwd_hops,
+            )
+        })
+        .collect()
+}
+
+fn classify_rhythm_regime(
+    ctx: &RhythmTrackCtx<'_>,
+    sel: &mut MultiTrackerSelection,
+) -> (AnalysisRegime, f32) {
+    let any_amp_odf_active = ctx.odfs.any_amp_active();
+    let (phys_score, crest_score) = beat_physical_impulse_score(
+        &ctx.odfs.mel_int,
+        &ctx.odfs.low_int,
+        &ctx.feat.frames,
+        &sel.beat_frames,
+        ctx.fps,
+    );
     let g_phys = if !any_amp_odf_active {
         0.0
     } else {
         let (lo_s, span_s, lo_c, span_c) =
-            if matches!(mode, AnalysisMode::Auto | AnalysisMode::Ambient) {
+            if matches!(ctx.mode, AnalysisMode::Auto | AnalysisMode::Ambient) {
                 (0.30, 0.38, 5.5, 9.0)
             } else {
                 (0.12, 0.28, 3.0, 6.0)
@@ -331,53 +389,50 @@ pub(crate) fn analyze_rhythm(
         (g_beat * g_crest).clamp(0.0, 1.0)
     };
 
-    let base_conf = if active_trackers.len() <= 1 {
-        0.35 * conf_peak
+    let base_conf = if sel.active_tracker_count <= 1 {
+        0.35 * ctx.tempo.conf_peak
     } else {
-        0.55 * conf_agree + 0.45 * conf_peak
+        0.55 * sel.conf_agree + 0.45 * ctx.tempo.conf_peak
     };
-    let raw_conf = base_conf * (0.12 + 0.88 * g_phys);
-    let bpm_confidence = raw_conf.clamp(0.0, 1.0) as f32;
+    let bpm_confidence = (base_conf * (0.12 + 0.88 * g_phys)).clamp(0.0, 1.0) as f32;
 
-    let ibi_cv = compute_ibi_cv(&beat_times);
-    let rubato_cv_thresh = 0.085_f64.max(0.9 / period_frames.max(1.0));
-    let (thresh_beat, thresh_rubato) = match mode {
+    let ibi_cv = compute_ibi_cv(&sel.beat_times);
+    let rubato_cv_thresh = 0.085_f64.max(0.9 / ctx.tempo.period_frames.max(1.0));
+    let (thresh_beat, thresh_rubato) = match ctx.mode {
         AnalysisMode::Auto => (0.50f32, 0.26f32),
         AnalysisMode::Rhythmic => (0.36f32, 0.18f32),
         AnalysisMode::Vocal => (0.38f32, 0.24f32),
         AnalysisMode::Ambient => (0.74f32, 0.50f32),
     };
+    let fwd_hops = if ctx.mode == AnalysisMode::Vocal {
+        2usize
+    } else {
+        4usize
+    };
 
-    let regime = if active_trackers.is_empty()
-        || conf_peak < 0.15
+    let regime = if sel.active_tracker_count == 0
+        || ctx.tempo.conf_peak < 0.15
         || bpm_confidence < thresh_rubato
-        || beat_frames.len() < 4
+        || sel.beat_frames.len() < 4
     {
-        if mode != AnalysisMode::Ambient && !active_trackers.is_empty() && any_amp_odf_active {
-            let rubato_bf = track_beats_dp_adaptive(&onset_flux, &frame_rms, period_frames, 3.0);
-            let (r_phys, r_crest) =
-                beat_physical_impulse_score(&mel_int, &low_int, &feat.frames, &rubato_bf, fps);
-            let onset_crispness = if feat.odf_mel_raw.len() >= 16 {
-                let mut sorted: Vec<f64> = feat
-                    .odf_mel_raw
-                    .iter()
-                    .copied()
-                    .filter(|v| v.is_finite())
-                    .collect();
-                if sorted.len() >= 16 {
-                    sorted.sort_by(|a, b| a.total_cmp(b));
-                    let mean = sorted.iter().sum::<f64>() / sorted.len() as f64;
-                    let p98 = sorted[(sorted.len() * 98) / 100];
-                    p98 / (mean + 1e-6)
-                } else {
-                    0.0
-                }
-            } else {
-                0.0
-            };
+        if ctx.mode != AnalysisMode::Ambient && sel.active_tracker_count > 0 && any_amp_odf_active {
+            let rubato_bf = track_beats_dp_adaptive(
+                &ctx.odfs.onset_flux,
+                ctx.frame_rms,
+                ctx.tempo.period_frames,
+                3.0,
+            );
+            let (r_phys, r_crest) = beat_physical_impulse_score(
+                &ctx.odfs.mel_int,
+                &ctx.odfs.low_int,
+                &ctx.feat.frames,
+                &rubato_bf,
+                ctx.fps,
+            );
+            let onset_crispness = compute_onset_crispness(&ctx.feat.odf_mel_raw);
             if rubato_bf.len() >= 4 && r_phys >= 0.42 && r_crest >= 7.0 && onset_crispness >= 5.0 {
-                beat_frames = rubato_bf;
-                beat_times = refine_beats(&beat_frames);
+                sel.beat_frames = rubato_bf;
+                sel.beat_times = refine_beat_times(ctx.pre, ctx.feat, &sel.beat_frames, fwd_hops);
                 AnalysisRegime::ElasticRubato
             } else {
                 AnalysisRegime::BeatlessContinuous
@@ -387,39 +442,49 @@ pub(crate) fn analyze_rhythm(
         }
     } else if bpm_confidence < thresh_beat || ibi_cv > rubato_cv_thresh {
         if ibi_cv > rubato_cv_thresh {
-            beat_frames = track_beats_dp_adaptive(&onset_flux, &frame_rms, period_frames, 3.5);
-            beat_times = refine_beats(&beat_frames);
+            sel.beat_frames = track_beats_dp_adaptive(
+                &ctx.odfs.onset_flux,
+                ctx.frame_rms,
+                ctx.tempo.period_frames,
+                3.5,
+            );
+            sel.beat_times = refine_beat_times(ctx.pre, ctx.feat, &sel.beat_frames, fwd_hops);
         }
         AnalysisRegime::ElasticRubato
     } else {
         AnalysisRegime::Metered
     };
 
-    if regime == AnalysisRegime::BeatlessContinuous {
-        if beat_times.len() < 4 {
-            beat_times = build_uniform_markers(duration);
-            beat_frames = times_to_frames(&beat_times, fps, n);
-        }
-        let beat_features = build_beat_features(&feat.frames, &onset_flux, &beat_frames, fps);
-        return Ok(RhythmAnalysis {
-            bpm,
-            bpm_confidence,
-            beats_per_bar: 4,
-            downbeat_offset: 0,
-            meter_confidence: 0.0,
-            regime,
-            beat_frames,
-            beat_times,
-            onset_flux,
-            beat_features,
-        });
-    }
+    (regime, bpm_confidence)
+}
 
-    let beat_features = build_beat_features(&feat.frames, &onset_flux, &beat_frames, fps);
+fn compute_onset_crispness(odf_mel_raw: &[f64]) -> f64 {
+    if odf_mel_raw.len() < 16 {
+        return 0.0;
+    }
+    let mut vals: Vec<f64> = odf_mel_raw
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .collect();
+    if vals.len() < 16 {
+        return 0.0;
+    }
+    let mean = vals.iter().sum::<f64>() / vals.len() as f64;
+    let p98 = quantile_in_place(&mut vals, 0.98).unwrap_or(0.0);
+    p98 / (mean + 1e-6)
+}
+
+fn compute_meter_low_envelope(
+    frames: &[FrameFeatures],
+    odf_low: &[f64],
+    atk_win: usize,
+) -> Vec<f64> {
+    let n = frames.len();
     let mut sub_flux_raw = vec![0.0f64; n];
-    let mut prev_s = db_to_log_energy(feat.frames[0].bands4[0]);
+    let mut prev_s = db_to_log_energy(frames[0].bands4[0]);
     for i in 1..n {
-        let s1 = db_to_log_energy(feat.frames[i].bands4[0]);
+        let s1 = db_to_log_energy(frames[i].bands4[0]);
         sub_flux_raw[i] = (s1 - prev_s).max(0.0);
         prev_s = s1;
     }
@@ -428,19 +493,128 @@ pub(crate) fn analyze_rhythm(
     for i in 0..n {
         meter_low[i] = 0.60 * odf_low[i] + 0.40 * sub_int[i];
     }
-    let (beats_per_bar, downbeat_offset, meter_confidence) =
-        detect_meter_dbn(&beat_features, &beat_frames, &meter_low, odf_drum, &onset_flux, fps);
+    meter_low
+}
+
+pub(crate) fn analyze_rhythm(
+    pre: &PreconditionedAudio,
+    feat: &ExtractedFeatures,
+    mode: AnalysisMode,
+    cancel: &AtomicBool,
+) -> Result<RhythmAnalysis, AppError> {
+    check_cancelled(cancel)?;
+
+    let n = feat.frames.len();
+    let fps = feat.frames_per_sec.max(1.0);
+    let duration = pre.duration_sec;
+
+    if n < 16 || duration < 0.6 {
+        let beat_times = build_uniform_markers(duration);
+        return Ok(RhythmAnalysis {
+            bpm: 120.0,
+            bpm_confidence: 0.0,
+            beats_per_bar: 4,
+            downbeat_offset: 0,
+            meter_confidence: 0.0,
+            regime: AnalysisRegime::BeatlessContinuous,
+            beat_times,
+            onset_flux: vec![0.0; n],
+            beat_features: Vec::new(),
+        });
+    }
+
+    let peak_rms_db = feat
+        .frames
+        .iter()
+        .map(|f| f.rms_db)
+        .fold(-120.0f32, f32::max);
+
+    let half_win = ((0.10 * fps).round() as usize).clamp(4, 32);
+    let atk_win = ((0.025 * fps).round() as usize).clamp(1, 10);
+    let beat_rad = ((0.032 * fps).round() as usize).clamp(1, 10);
+
+    let odfs = build_normalized_odfs(feat, half_win, atk_win);
+
+    if peak_rms_db < SILENCE_FLOOR_DB {
+        let beat_times = build_uniform_markers(duration);
+        let beat_frames = times_to_frames(&beat_times, fps, n);
+        let beat_features = build_beat_features(&feat.frames, &odfs.onset_flux, &beat_frames, fps);
+        return Ok(RhythmAnalysis {
+            bpm: 120.0,
+            bpm_confidence: 0.0,
+            beats_per_bar: 4,
+            downbeat_offset: 0,
+            meter_confidence: 0.0,
+            regime: AnalysisRegime::BeatlessContinuous,
+            beat_times,
+            onset_flux: odfs.onset_flux,
+            beat_features,
+        });
+    }
+
+    let has_real_sub_track = feat
+        .frames
+        .iter()
+        .filter(|f| f.sub_bass_db > f.rms_db - 26.0)
+        .count()
+        * 10
+        >= n;
+
+    let tempo = estimate_tempo_octave_aware(&odfs.as_bank(), has_real_sub_track, fps, beat_rad);
+    let frame_rms: Vec<f32> = feat.frames.iter().map(|f| f.rms_db).collect();
+    let track_ctx = RhythmTrackCtx {
+        pre,
+        feat,
+        odfs: &odfs,
+        frame_rms: &frame_rms,
+        tempo: &tempo,
+        fps,
+        mode,
+    };
+
+    let mut sel = run_multi_odf_trackers(&track_ctx, has_real_sub_track, beat_rad, cancel)?;
+    let (regime, bpm_confidence) = classify_rhythm_regime(&track_ctx, &mut sel);
+
+    if regime == AnalysisRegime::BeatlessContinuous {
+        if sel.beat_times.len() < 4 {
+            sel.beat_times = build_uniform_markers(duration);
+            sel.beat_frames = times_to_frames(&sel.beat_times, fps, n);
+        }
+        let beat_features =
+            build_beat_features(&feat.frames, &odfs.onset_flux, &sel.beat_frames, fps);
+        return Ok(RhythmAnalysis {
+            bpm: tempo.bpm,
+            bpm_confidence,
+            beats_per_bar: 4,
+            downbeat_offset: 0,
+            meter_confidence: 0.0,
+            regime,
+            beat_times: sel.beat_times,
+            onset_flux: odfs.onset_flux,
+            beat_features,
+        });
+    }
+
+    let beat_features = build_beat_features(&feat.frames, &odfs.onset_flux, &sel.beat_frames, fps);
+    let meter_low = compute_meter_low_envelope(&feat.frames, &odfs.low, atk_win);
+    let meter = detect_meter_dbn(
+        &beat_features,
+        &sel.beat_frames,
+        &meter_low,
+        &odfs.drum,
+        &odfs.onset_flux,
+        fps,
+    );
 
     Ok(RhythmAnalysis {
-        bpm,
+        bpm: tempo.bpm,
         bpm_confidence,
-        beats_per_bar,
-        downbeat_offset,
-        meter_confidence,
+        beats_per_bar: meter.beats_per_bar,
+        downbeat_offset: meter.downbeat_offset,
+        meter_confidence: meter.confidence,
         regime,
-        beat_frames,
-        beat_times,
-        onset_flux,
+        beat_times: sel.beat_times,
+        onset_flux: odfs.onset_flux,
         beat_features,
     })
 }
@@ -451,22 +625,20 @@ fn db_to_log_energy(db: f32) -> f64 {
 }
 
 #[inline]
-fn mean_square(vals: &[f64]) -> f64 {
+pub(super) fn mean_square(vals: &[f64]) -> f64 {
     vals.iter().map(|&v| v * v).sum::<f64>() / vals.len().max(1) as f64
 }
 
 #[inline]
-fn max_in_range(slice: &[f64], lo: usize, hi: usize) -> f64 {
+pub(super) fn max_in_range(slice: &[f64], lo: usize, hi: usize) -> f64 {
     slice[lo..hi].iter().copied().fold(0.0f64, f64::max)
 }
 
 #[inline]
-fn slice_median(src: &[f64], buf: &mut Vec<f64>) -> f64 {
+pub(super) fn slice_median(src: &[f64], buf: &mut Vec<f64>) -> f64 {
     buf.clear();
     buf.extend_from_slice(src);
-    let mid = buf.len() / 2;
-    let (_, med_ref, _) = buf.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
-    *med_ref
+    quantile_in_place(buf, 0.5).unwrap_or(0.0)
 }
 
 fn times_to_frames(times: &[f64], fps: f64, n: usize) -> Vec<usize> {
@@ -497,7 +669,7 @@ fn build_uniform_markers(duration: f64) -> Vec<f64> {
     out
 }
 
-pub(crate) fn adaptive_onset_envelope_with_floor(
+fn adaptive_onset_envelope_with_floor(
     raw: &[f64],
     half_win: usize,
     noise_floor: f64,
@@ -520,12 +692,11 @@ pub(crate) fn adaptive_onset_envelope_with_floor(
         out[i] = (raw[i] - mean_coeff * local_mean).max(0.0);
     }
 
-    let mut sorted: Vec<f64> = out.iter().copied().filter(|&v| v > 1e-9).collect();
-    if sorted.is_empty() {
+    let mut active: Vec<f64> = out.iter().copied().filter(|&v| v > 1e-9).collect();
+    let Some(raw_p99) = quantile_in_place(&mut active, 0.99) else {
         return out;
-    }
-    sorted.sort_by(|a, b| a.total_cmp(b));
-    let p99 = sorted[(sorted.len() - 1) * 99 / 100].max(noise_floor.max(1e-9));
+    };
+    let p99 = raw_p99.max(noise_floor.max(1e-9));
     for v in &mut out {
         *v = (*v / p99).clamp(0.0, 1.5);
     }
@@ -558,7 +729,7 @@ fn compute_unbiased_acf(signal: &[f64], max_lag: usize) -> Vec<f64> {
     acf
 }
 
-fn smoothstep(x: f64) -> f64 {
+pub(super) fn smoothstep(x: f64) -> f64 {
     let t = x.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
@@ -608,10 +779,10 @@ fn beat_physical_impulse_score(
     for i in 0..n {
         comb[i] = mel_ex[i] + 0.8 * low_ex[i];
     }
-    let mut comb_sorted = comb.clone();
-    comb_sorted.sort_by(|a, b| a.total_cmp(b));
-    let bg_med = comb_sorted[n / 2];
-    let global_crest = comb_sorted[(n - 1) * 95 / 100] / (bg_med + 0.015);
+    let mut comb_scratch = comb.clone();
+    let bg_med = quantile_in_place(&mut comb_scratch, 0.5).unwrap_or(0.0);
+    let comb_p95 = quantile_in_place(&mut comb_scratch, 0.95).unwrap_or(0.0);
+    let global_crest = comb_p95 / (bg_med + 0.015);
 
     let mut beat_sum = 0.0f64;
     let mut sub_beat_cnt = 0usize;
@@ -634,12 +805,12 @@ fn beat_physical_impulse_score(
         beat_peaks.push(c_peak);
     }
     let phys_score = beat_sum / beat_frames.len() as f64;
-    beat_peaks.sort_by(|a, b| a.total_cmp(b));
-    let beat_snr = beat_peaks[beat_peaks.len() / 2] / (bg_med + 0.015);
+    let beat_med = quantile_in_place(&mut beat_peaks, 0.5).unwrap_or(0.0);
+    let beat_snr = beat_med / (bg_med + 0.015);
     let low_crest = if sub_beat_cnt * 2 >= beat_frames.len() {
-        let mut low_sorted = low_ex;
-        low_sorted.sort_by(|a, b| a.total_cmp(b));
-        low_sorted[(n - 1) * 95 / 100] / (low_sorted[n / 2] + 0.015)
+        let low_med = quantile_in_place(&mut low_ex, 0.5).unwrap_or(0.0);
+        let low_p95 = quantile_in_place(&mut low_ex, 0.95).unwrap_or(0.0);
+        low_p95 / (low_med + 0.015)
     } else {
         0.0
     };
@@ -682,20 +853,18 @@ struct PulseStats {
 }
 
 fn compute_pulse_stats(
-    odf_mix: &[f64],
-    odf_drum: &[f64],
-    odf_low: &[f64],
-    odf_hat: &[f64],
+    odfs: &OdfBank<'_>,
     period_f64: f64,
     bpm: f64,
     has_real_sub_track: bool,
     rad: usize,
 ) -> PulseStats {
-    let n = odf_mix
+    let n = odfs
+        .mix
         .len()
-        .min(odf_drum.len())
-        .min(odf_low.len())
-        .min(odf_hat.len());
+        .min(odfs.drum.len())
+        .min(odfs.low.len())
+        .min(odfs.hat.len());
     if n < 8 || period_f64 < 2.0 {
         return PulseStats {
             drum_cov: 0.0,
@@ -712,7 +881,7 @@ fn compute_pulse_stats(
         let mut pos = p as f64;
         while (pos.round() as usize) < n {
             let idx = pos.round() as usize;
-            s += odf_mix[idx] + 1.2 * odf_drum[idx];
+            s += odfs.mix[idx] + 1.2 * odfs.drum[idx];
             pos += period_f64;
         }
         if s > best_sum {
@@ -737,9 +906,9 @@ fn compute_pulse_stats(
         }
         let lo = idx.saturating_sub(rad);
         let hi = (idx + rad + 1).min(n);
-        let d_pk = max_in_range(odf_drum, lo, hi);
-        let m_pk = max_in_range(odf_mix, lo, hi);
-        let h_pk = max_in_range(odf_hat, lo, hi);
+        let d_pk = max_in_range(odfs.drum, lo, hi);
+        let m_pk = max_in_range(odfs.mix, lo, hi);
+        let h_pk = max_in_range(odfs.hat, lo, hi);
         let p_drum = smoothstep((d_pk - 0.05) / 0.15);
         let p_act = smoothstep((m_pk.max(d_pk) - 0.12) / 0.18);
         let hat_floor = if d_pk < 0.08 && bpm > 130.0 {
@@ -765,8 +934,8 @@ fn compute_pulse_stats(
         if mid_idx < n {
             let mlo = mid_idx.saturating_sub(rad);
             let mhi = (mid_idx + rad + 1).min(n);
-            let d_mid = max_in_range(odf_drum, mlo, mhi);
-            let l_mid = max_in_range(odf_low, mlo, mhi);
+            let d_mid = max_in_range(odfs.drum, mlo, mhi);
+            let l_mid = max_in_range(odfs.low, mlo, mhi);
             let md_pk = d_mid.max(low_mid_w * l_mid);
             mid_sum += smoothstep((md_pk - 0.08) / 0.18);
             mid_cnt += 1;
@@ -791,58 +960,24 @@ fn compute_pulse_stats(
 
 fn parabolic_lag(acf: &[f64], lag: usize) -> f64 {
     if lag > 1 && lag + 1 < acf.len() {
-        let y_prev = acf[lag - 1];
-        let y_curr = acf[lag];
-        let y_next = acf[lag + 1];
-        let denom = y_prev - 2.0 * y_curr + y_next;
-        if denom < -1e-12 {
-            return lag as f64 + (0.5 * (y_prev - y_next) / denom).clamp(-0.5, 0.5);
-        }
+        return lag as f64 + parabolic_offset(acf[lag - 1], acf[lag], acf[lag + 1], 1e-12);
     }
     lag as f64
 }
 
-#[allow(clippy::too_many_arguments)]
-fn estimate_tempo_octave_aware(
-    odf_mix: &[f64],
-    odf_mel: &[f64],
-    odf_low: &[f64],
-    odf_drum: &[f64],
-    odf_hat: &[f64],
-    has_real_sub_track: bool,
+struct LagBounds {
+    min_lag: usize,
+    max_lag: usize,
+    max_acf_lag: usize,
     frames_per_sec: f64,
-    beat_rad: usize,
-) -> (f64, f64, f64, f64) {
-    let n = odf_mix.len();
-    let default_bpm = 120.0;
-    let default_period = 60.0 * frames_per_sec / default_bpm;
-    if n < 16 {
-        return (default_bpm, default_period, 0.0, 0.0);
-    }
+}
 
-    let min_lag = (frames_per_sec * 60.0 / 220.0).floor().max(2.0) as usize;
-    let tau_40 = (frames_per_sec * 60.0 / 40.0).ceil();
-    let max_lag = (tau_40.min((n * 3 / 4).max(min_lag + 1) as f64)) as usize;
-    if max_lag <= min_lag + 2 {
-        return (default_bpm, default_period, 0.0, 0.0);
-    }
-
-    let max_acf_lag = ((tau_40 * 2.05).ceil() as usize).min(n.saturating_sub(8));
-    if max_acf_lag <= min_lag {
-        return (default_bpm, default_period, 0.0, 0.0);
-    }
-
-    let a_mix = compute_unbiased_acf(odf_mix, max_acf_lag);
-    let a_mel = compute_unbiased_acf(odf_mel, max_acf_lag);
-    let a_low = compute_unbiased_acf(odf_low, max_acf_lag);
-    let a_drum = compute_unbiased_acf(odf_drum, max_acf_lag);
-    let drum_rms = mean_square(odf_drum).sqrt();
-    let drum_weight = smoothstep((drum_rms - 0.04) / 0.08);
+fn find_anchor_lags(a_mix: &[f64], bounds: &LagBounds) -> Option<(usize, usize)> {
     let acf_pos = |idx: usize| -> f64 { a_mix.get(idx).copied().unwrap_or(0.0).max(0.0) };
-
-    let (mut anchor_lag, mut raw_anchor_lag) = (min_lag, min_lag);
+    let (mut anchor_lag, mut raw_anchor_lag) = (bounds.min_lag, bounds.min_lag);
     let (mut best_init, mut best_raw_init) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
-    for lag in min_lag..=max_lag {
+
+    for lag in bounds.min_lag..=bounds.max_lag {
         let val_lo = (lag / 4).max(2);
         let val_hi = (lag * 3 / 4).max(val_lo + 1).min(lag - 1);
         let valley = a_mix[val_lo..=val_hi]
@@ -852,7 +987,7 @@ fn estimate_tempo_octave_aware(
         if (a_mix[lag] - valley).max(0.0) < 0.05 {
             continue;
         }
-        let prior = tempo_prior(60.0 * frames_per_sec / lag as f64);
+        let prior = tempo_prior(60.0 * bounds.frames_per_sec / lag as f64);
         let raw_s = acf_pos(lag)
             + 0.30 * acf_pos(lag * 2)
             + 0.20 * acf_pos(lag / 2)
@@ -868,19 +1003,25 @@ fn estimate_tempo_octave_aware(
         }
     }
 
-    if best_init <= 1e-9 {
-        return (default_bpm, default_period, 0.0, 0.0);
-    }
+    (best_init > 1e-9).then_some((anchor_lag, raw_anchor_lag))
+}
 
+fn collect_octave_lag_candidates(
+    a_mix: &[f64],
+    anchor_lag: usize,
+    raw_anchor_lag: usize,
+    snap_rad: usize,
+    bounds: &LagBounds,
+) -> Vec<usize> {
     let ratios = [0.25f64, 1.0 / 3.0, 0.5, 1.0, 2.0, 3.0, 4.0];
-    let snap_rad = ((0.025 * frames_per_sec).round() as usize).clamp(2, 6);
     let dedup_rad = (snap_rad as isize / 2).min(2);
     let mut cands: Vec<usize> = Vec::new();
     let mut push_candidates = |seed: usize, scale_ratios: &[f64]| {
         for &r in scale_ratios {
             let raw = (seed as f64 * r).round() as usize;
-            if raw >= min_lag && raw <= max_lag {
-                let (snapped, _) = best_acf_around(&a_mix, raw, min_lag, max_lag, snap_rad);
+            if raw >= bounds.min_lag && raw <= bounds.max_lag {
+                let (snapped, _) =
+                    best_acf_around(a_mix, raw, bounds.min_lag, bounds.max_lag, snap_rad);
                 if !cands
                     .iter()
                     .any(|&c| (c as isize - snapped as isize).abs() <= dedup_rad)
@@ -893,9 +1034,14 @@ fn estimate_tempo_octave_aware(
     push_candidates(anchor_lag, &ratios);
     push_candidates(raw_anchor_lag, &ratios);
 
-    let fast_max_lag = (frames_per_sec * 60.0 / 110.0).ceil() as usize;
-    let (mut fast_best, mut fast_val) = (min_lag, 0.0f64);
-    for (l, &val) in a_mix.iter().enumerate().take(fast_max_lag.min(max_lag) + 1).skip(min_lag) {
+    let fast_max_lag = (bounds.frames_per_sec * 60.0 / 110.0).ceil() as usize;
+    let (mut fast_best, mut fast_val) = (bounds.min_lag, 0.0f64);
+    for (l, &val) in a_mix
+        .iter()
+        .enumerate()
+        .take(fast_max_lag.min(bounds.max_lag) + 1)
+        .skip(bounds.min_lag)
+    {
         if val > fast_val {
             fast_val = val;
             fast_best = l;
@@ -907,7 +1053,57 @@ fn estimate_tempo_octave_aware(
     if cands.is_empty() {
         cands.push(anchor_lag);
     }
+    cands
+}
 
+fn estimate_tempo_octave_aware(
+    odfs: &OdfBank<'_>,
+    has_real_sub_track: bool,
+    frames_per_sec: f64,
+    beat_rad: usize,
+) -> TempoEstimate {
+    let n = odfs.mix.len();
+    let default_bpm = 120.0;
+    let default_est = TempoEstimate {
+        bpm: default_bpm,
+        period_frames: 60.0 * frames_per_sec / default_bpm,
+        regularity: 0.0,
+        conf_peak: 0.0,
+    };
+    if n < 16 {
+        return default_est;
+    }
+
+    let min_lag = (frames_per_sec * 60.0 / 220.0).floor().max(2.0) as usize;
+    let tau_40 = (frames_per_sec * 60.0 / 40.0).ceil();
+    let max_lag = (tau_40.min((n * 3 / 4).max(min_lag + 1) as f64)) as usize;
+    let max_acf_lag = ((tau_40 * 2.05).ceil() as usize).min(n.saturating_sub(8));
+    if max_lag <= min_lag + 2 || max_acf_lag <= min_lag {
+        return default_est;
+    }
+    let bounds = LagBounds {
+        min_lag,
+        max_lag,
+        max_acf_lag,
+        frames_per_sec,
+    };
+
+    let a_mix = compute_unbiased_acf(odfs.mix, max_acf_lag);
+    let a_mel = compute_unbiased_acf(odfs.mel, max_acf_lag);
+    let a_low = compute_unbiased_acf(odfs.low, max_acf_lag);
+    let a_drum = compute_unbiased_acf(odfs.drum, max_acf_lag);
+    let drum_rms = mean_square(odfs.drum).sqrt();
+    let drum_weight = smoothstep((drum_rms - 0.04) / 0.08);
+
+    let Some((anchor_lag, raw_anchor_lag)) = find_anchor_lags(&a_mix, &bounds) else {
+        return default_est;
+    };
+
+    let snap_rad = ((0.025 * frames_per_sec).round() as usize).clamp(2, 6);
+    let cands =
+        collect_octave_lag_candidates(&a_mix, anchor_lag, raw_anchor_lag, snap_rad, &bounds);
+
+    let acf_pos = |idx: usize| -> f64 { a_mix.get(idx).copied().unwrap_or(0.0).max(0.0) };
     let (mut best_lag, mut best_u) = (anchor_lag, f64::NEG_INFINITY);
     for &lag in &cands {
         let p = parabolic_lag(&a_mix, lag);
@@ -917,16 +1113,7 @@ fn estimate_tempo_octave_aware(
         let s_acf = (1.0 - 0.15 * drum_weight) * a_mix_comb
             + 0.08 * drum_weight * a_drum[lag].max(0.0)
             + 0.07 * drum_weight * a_low[lag].max(0.0);
-        let stats = compute_pulse_stats(
-            odf_mix,
-            odf_drum,
-            odf_low,
-            odf_hat,
-            p,
-            bpm,
-            has_real_sub_track,
-            beat_rad,
-        );
+        let stats = compute_pulse_stats(odfs, p, bpm, has_real_sub_track, beat_rad);
         let groove = 0.35 * smoothstep((stats.drum_cov - 0.45) / 0.35)
             + 0.40 * smoothstep((stats.parity_min - 0.20) / 0.45);
         let hat_pen = 0.52
@@ -953,19 +1140,31 @@ fn estimate_tempo_octave_aware(
 
     let period_frames = parabolic_lag(&a_mix, best_lag).max(2.0);
     let bpm = (60.0 * frames_per_sec / period_frames).clamp(40.0, 220.0);
-    let direct_peak_acf = a_mix[best_lag].max(0.85 * a_mel[best_lag]).clamp(0.0, 1.0);
+    let (regularity, conf_peak) =
+        compute_acf_peak_confidence(&a_mix, &a_mel, best_lag, period_frames, &bounds);
 
-    let sub_rad = ((0.025 * frames_per_sec).round() as isize).clamp(2, 6);
+    TempoEstimate {
+        bpm,
+        period_frames,
+        regularity,
+        conf_peak,
+    }
+}
+
+fn compute_acf_peak_confidence(
+    a_mix: &[f64],
+    a_mel: &[f64],
+    best_lag: usize,
+    period_frames: f64,
+    bounds: &LagBounds,
+) -> (f64, f64) {
+    let direct_peak_acf = a_mix[best_lag].max(0.85 * a_mel[best_lag]).clamp(0.0, 1.0);
+    let sub_rad = ((0.025 * bounds.frames_per_sec).round() as isize).clamp(2, 6);
     let val_lo = (best_lag / 4).max(2);
     let val_hi = (best_lag * 3 / 4)
         .max(val_lo + 1)
         .min(best_lag.saturating_sub(1).max(val_lo));
-    let sub_anchors = [
-        best_lag / 2,
-        best_lag / 3,
-        (best_lag * 2) / 3,
-        best_lag / 4,
-    ];
+    let sub_anchors = [best_lag / 2, best_lag / 3, (best_lag * 2) / 3, best_lag / 4];
     let mut valley = f64::INFINITY;
     for l in val_lo..=val_hi {
         let near_sub = sub_anchors
@@ -987,9 +1186,9 @@ fn estimate_tempo_octave_aware(
         .into_iter()
         .filter_map(|m| {
             let target = (period_frames * m as f64).round() as usize;
-            if target <= max_acf_lag {
-                let lo = target.saturating_sub(h_rad).max(min_lag);
-                let hi = (target + h_rad).min(max_acf_lag);
+            if target <= bounds.max_acf_lag {
+                let lo = target.saturating_sub(h_rad).max(bounds.min_lag);
+                let hi = (target + h_rad).min(bounds.max_acf_lag);
                 let mut best_v = 0.0f64;
                 for l in lo..=hi {
                     let v = a_mix[l].max(0.85 * a_mel[l]);
@@ -1011,21 +1210,16 @@ fn estimate_tempo_octave_aware(
     };
     let prom_ratio = ((peak_acf - valley) / (peak_acf + 0.15)).clamp(0.0, 1.0);
 
-    let mut pos_vals: Vec<f64> = a_mix[min_lag..=max_lag]
+    let mut pos_vals: Vec<f64> = a_mix[bounds.min_lag..=bounds.max_lag]
         .iter()
         .copied()
         .map(|v| v.max(0.0))
         .collect();
-    let med_pos = if pos_vals.is_empty() {
-        0.0
-    } else {
-        pos_vals.sort_by(|a, b| a.total_cmp(b));
-        pos_vals[pos_vals.len() / 2]
-    };
+    let med_pos = quantile_in_place(&mut pos_vals, 0.5).unwrap_or(0.0);
     let raw_conf_peak = ((peak_acf - med_pos) / (1.0 - med_pos + 1e-6)).clamp(0.0, 1.0);
     let conf_peak = (raw_conf_peak * prom_ratio).clamp(0.0, 1.0);
 
-    (bpm, period_frames, peak_acf, conf_peak)
+    (peak_acf, conf_peak)
 }
 
 fn track_beats_dp_adaptive(
@@ -1041,7 +1235,11 @@ fn track_beats_dp_adaptive(
 
     let mut local_onset = vec![0.0f64; n];
     for i in 0..n {
-        let prev = if i > 0 { onset_flux[i - 1] } else { onset_flux[i] };
+        let prev = if i > 0 {
+            onset_flux[i - 1]
+        } else {
+            onset_flux[i]
+        };
         let next = if i + 1 < n {
             onset_flux[i + 1]
         } else {
@@ -1056,9 +1254,7 @@ fn track_beats_dp_adaptive(
     }
 
     let min_step = (0.5 * period_frames).round().max(1.0) as usize;
-    let max_step = (2.0 * period_frames)
-        .round()
-        .max(min_step as f64 + 1.0) as usize;
+    let max_step = (2.0 * period_frames).round().max(min_step as f64 + 1.0) as usize;
     let penalties: Vec<f64> = (0..=max_step)
         .map(|d| {
             if d >= min_step {
@@ -1229,8 +1425,8 @@ fn directional_phase_entropy(beats_a: &[f64], beats_b: &[f64], trim_lo: f64, tri
         while e < -0.5 {
             e += 1.0;
         }
-        let bin = (((e + 0.5) * MI_BINS as f64).floor() as isize).rem_euclid(MI_BINS as isize)
-            as usize;
+        let bin =
+            (((e + 0.5) * MI_BINS as f64).floor() as isize).rem_euclid(MI_BINS as isize) as usize;
         let prev_bin = (bin + MI_BINS - 1) % MI_BINS;
         let next_bin = (bin + 1) % MI_BINS;
         hist[prev_bin] += 0.15;
@@ -1336,12 +1532,13 @@ fn mutual_agreement_gate(
             winner = i;
         }
     }
-    if let Some(low_i) = low_tracker_idx {
-        if low_i < k && per_tracker_w[low_i] > 1e-9 {
-            let m_low = per_tracker_sum[low_i] / per_tracker_w[low_i];
-            if m_low >= 0.70 * best_mean || m_low >= 0.55 {
-                winner = low_i;
-            }
+    if let Some(low_i) = low_tracker_idx
+        && low_i < k
+        && per_tracker_w[low_i] > 1e-9
+    {
+        let m_low = per_tracker_sum[low_i] / per_tracker_w[low_i];
+        if m_low >= 0.70 * best_mean || m_low >= 0.55 {
+            winner = low_i;
         }
     }
 
@@ -1364,7 +1561,7 @@ fn compute_ibi_cv(beat_times: &[f64]) -> f64 {
     var.sqrt() / mean
 }
 
-pub(crate) fn build_beat_features(
+fn build_beat_features(
     frames: &[FrameFeatures],
     onset_flux: &[f64],
     beat_frames: &[usize],
@@ -1397,11 +1594,8 @@ pub(crate) fn build_beat_features(
         let mut rms_sum = 0.0f64;
         let mut sub_db_sum = 0.0f64;
         let mut centroid_sum = 0.0f64;
-        let mut low_sum = 0.0f64;
         let mut flatness_sum = 0.0f64;
-        let mut hnr_sum = 0.0f64;
         let mut vocal_sum = 0.0f64;
-        let mut svad_sum = 0.0f64;
 
         for f in &frames[start..end] {
             for c in 0..12 {
@@ -1420,11 +1614,8 @@ pub(crate) fn build_beat_features(
             rms_sum += f.rms_db as f64;
             sub_db_sum += f.sub_bass_db as f64;
             centroid_sum += f.centroid as f64;
-            low_sum += f.low_ratio as f64;
             flatness_sum += f.flatness as f64;
-            hnr_sum += f.hnr_pitch as f64;
             vocal_sum += f.vocal_cut_mask as f64;
-            svad_sum += f.svad as f64;
         }
 
         let norm: f64 = chroma.iter().map(|v| v * v).sum::<f64>().sqrt();
@@ -1493,428 +1684,15 @@ pub(crate) fn build_beat_features(
             rms_db: (rms_sum / count) as f32,
             sub_bass_db: (sub_db_sum / count) as f32,
             centroid: (centroid_sum / count) as f32,
-            low_ratio: (low_sum / count) as f32,
             flatness: (flatness_sum / count) as f32,
             onset,
-            hnr_pitch: (hnr_sum / count) as f32,
             vocal_level: (vocal_sum / count) as f32,
-            svad_level: (svad_sum / count) as f32,
             vocal_at_boundary,
             vocal_prev_tail,
             consonant_at_boundary,
         });
     }
     out
-}
-
-fn mod_gated_zscore(vals: &[f64]) -> Vec<f64> {
-    let n = vals.len();
-    if n < 2 {
-        return vec![0.0; n];
-    }
-    let end_i = if n > 4 { n - 1 } else { n };
-    let interior = &vals[1..end_i];
-    let ni = interior.len() as f64;
-    let mean = interior.iter().sum::<f64>() / ni;
-    let var = interior.iter().map(|&v| (v - mean).powi(2)).sum::<f64>() / ni;
-    let mut sorted = interior.to_vec();
-    sorted.sort_by(|a, b| a.total_cmp(b));
-    let sn = sorted.len();
-    let p10 = sorted[(sn - 1) * 10 / 100];
-    let p96 = sorted[(sn - 1) * 96 / 100];
-    let rel_mod = (p96 - p10) / (p96 + 1e-6);
-    let mod_gate = smoothstep(((p96 - p10) - 0.08) / 0.16) * smoothstep((rel_mod - 0.26) / 0.20);
-    let denom = (var + 0.08 * 0.08).sqrt();
-    vals.iter().map(|&v| mod_gate * (v - mean) / denom).collect()
-}
-
-fn detect_meter_dbn(
-    beats: &[BeatFeature],
-    beat_frames: &[usize],
-    low_int: &[f64],
-    odf_drum: &[f64],
-    odf_mix: &[f64],
-    fps: f64,
-) -> (u32, usize, f32) {
-    let nb = beats.len();
-    if nb < 4 || low_int.is_empty() || odf_mix.is_empty() {
-        return (4, 0, 0.0);
-    }
-
-    let phys_rad = ((0.032 * fps).round() as usize).clamp(1, 10);
-    let med_rad = ((0.35 * fps).round() as usize).clamp(4, 60);
-    let (mut raw_low, mut raw_drum, mut d_nov, mut d_harm) = (
-        vec![0.0; nb],
-        vec![0.0; nb],
-        vec![0.0; nb],
-        vec![0.0; nb],
-    );
-    let mut med_buf = Vec::with_capacity(med_rad * 2 + 1);
-    for b in 0..nb {
-        let bf = beat_frames[b].min(low_int.len() - 1);
-        let lo = bf.saturating_sub(phys_rad);
-        let hi = (bf + phys_rad + 1).min(low_int.len());
-        raw_low[b] = max_in_range(low_int, lo, hi);
-        raw_drum[b] = max_in_range(odf_drum, lo, hi);
-        let mix_pk = max_in_range(odf_mix, lo, hi);
-        let m_lo = bf.saturating_sub(med_rad);
-        let m_hi = (bf + med_rad + 1).min(odf_mix.len());
-        let med_val = slice_median(&odf_mix[m_lo..m_hi], &mut med_buf);
-        d_nov[b] = (mix_pk / (med_val + 0.12)).clamp(0.0, 2.0) / 2.0;
-        d_harm[b] = if b > 0 {
-            1.0 - chroma_cosine(&beats[b - 1].chroma, &beats[b].chroma)
-        } else {
-            0.0
-        };
-    }
-
-    let norm_by_p90 = |v: &[f64], floor: f64| -> Vec<f64> {
-        let mut nz: Vec<f64> = v.iter().copied().filter(|&x| x > 1e-9).collect();
-        let p90 = if nz.is_empty() {
-            floor
-        } else {
-            nz.sort_by(|a, b| a.total_cmp(b));
-            nz[(nz.len() - 1) * 90 / 100].max(floor)
-        };
-        v.iter().map(|&x| (x / p90).clamp(0.0, 1.5)).collect()
-    };
-    let d_low = norm_by_p90(&raw_low, 0.02);
-    let d_drum = norm_by_p90(&raw_drum, 0.05);
-    let (u_low, u_drum, u_nov, u_harm) = (
-        mod_gated_zscore(&d_low),
-        mod_gated_zscore(&d_drum),
-        mod_gated_zscore(&d_nov),
-        mod_gated_zscore(&d_harm),
-    );
-    let acf_norm = |sig: &[f64], lag: usize| -> f64 {
-        if nb <= lag + 2 {
-            return 0.0;
-        }
-        let (mut num, mut den_a, mut den_b) = (0.0f64, 0.0f64, 0.0f64);
-        for b in 1..(nb - lag) {
-            num += sig[b] * sig[b + lag];
-            den_a += sig[b] * sig[b];
-            den_b += sig[b + lag] * sig[b + lag];
-        }
-        let den = (den_a * den_b).sqrt();
-        if den > 1e-6 {
-            (num / den).clamp(-1.0, 1.0)
-        } else {
-            1.0
-        }
-    };
-    let low_mod = mean_square(&u_low).sqrt() > 0.10;
-    let drum_mod = mean_square(&u_drum).sqrt() > 0.10;
-    let harm_mod = mean_square(&u_harm).sqrt() > 0.10;
-    if !low_mod && !drum_mod && !harm_mod {
-        return (4, 0, 0.50);
-    }
-    let rhy_acf = |lag: usize| -> f64 {
-        let al = if low_mod { acf_norm(&u_low, lag) } else { 0.0 };
-        let ad = if drum_mod { acf_norm(&u_drum, lag) } else { 0.0 };
-        al.max(ad)
-    };
-    let even_rhy_acf = [2usize, 4]
-        .into_iter()
-        .filter(|&lag| nb > lag + 2)
-        .map(rhy_acf)
-        .fold(0.0f64, f64::max);
-    let odd_rhy_acf = [3usize, 5, 7, 11]
-        .into_iter()
-        .filter(|&lag| nb > lag + 2)
-        .map(rhy_acf)
-        .fold(0.0f64, f64::max);
-    let even_drum_groove =
-        (low_mod || drum_mod) && even_rhy_acf >= 0.35 && odd_rhy_acf < even_rhy_acf - 0.18;
-    let (w_l_bar, w_d_bar, w_h_bar) = if even_drum_groove {
-        (0.50, 0.30, 0.12)
-    } else {
-        (0.45, 0.22, 0.30)
-    };
-    let (w_l_r, w_d_r, w_h_r) = if even_drum_groove {
-        (0.45, 0.43, 0.12)
-    } else {
-        (0.40, 0.35, 0.25)
-    };
-
-    let (mut u_rhythm, mut u_bar_accent, mut u_downbeat) =
-        (vec![0.0f64; nb], vec![0.0f64; nb], vec![0.0f64; nb]);
-    for b in 0..nb {
-        u_rhythm[b] = 0.55 * u_low[b] + 0.30 * u_drum[b] + 0.15 * u_nov[b];
-        u_bar_accent[b] =
-            w_l_bar * u_low[b] + w_d_bar * u_drum[b] + 0.08 * u_nov[b] + w_h_bar * u_harm[b];
-        u_downbeat[b] = 0.58 * u_low[b] + 0.34 * u_harm[b] + 0.08 * u_drum[b];
-    }
-
-    let mut r_bar_cache = vec![0.0f64; 13];
-    let mut r_harm_cache = vec![0.0f64; 13];
-    for m in 2..=12 {
-        if nb <= m + 2 {
-            continue;
-        }
-        let (acf_l, acf_d, acf_h) = (
-            acf_norm(&u_low, m),
-            acf_norm(&u_drum, m),
-            acf_norm(&u_harm, m),
-        );
-        let (mut s_sum, mut cnt) = (0.0f64, 0usize);
-        for b in 1..(nb.saturating_sub(1 + m)) {
-            let r_l = (1.0 - (d_low[b] - d_low[b + m]).abs()).clamp(0.0, 1.0);
-            let r_d = (1.0 - (d_drum[b] - d_drum[b + m]).abs()).clamp(0.0, 1.0);
-            let r_h = (1.0 - (d_harm[b] - d_harm[b + m]).abs()).clamp(0.0, 1.0);
-            s_sum += w_l_r * r_l + w_d_r * r_d + w_h_r * r_h;
-            cnt += 1;
-        }
-        let l1_sim = if cnt > 0 { s_sum / cnt as f64 } else { 0.0 };
-        let pearson = w_l_r * acf_l + w_d_r * acf_d + w_h_r * acf_h;
-        r_bar_cache[m] = 0.45 * l1_sim + 0.55 * (0.5 * (pearson + 1.0));
-        r_harm_cache[m] = 0.5 * (acf_h + 1.0);
-    }
-
-    let mut scores: Vec<(usize, usize, f64)> = Vec::new();
-    for &m in &CANDIDATE_METERS {
-        if nb < m + 2 || (m >= 7 && (m % 2 == 1 || m == 9) && nb < 2 * m) {
-            continue;
-        }
-        let mut weights = [0.0f64; 12];
-        weights[0] = 1.0;
-        if m >= 4 && m % 2 == 0 {
-            weights[m / 2] = 0.20;
-            let w_weak = -1.20 / (m - 2) as f64;
-            for (phi, w) in weights[..m].iter_mut().enumerate() {
-                if phi != 0 && phi != m / 2 {
-                    *w = w_weak;
-                }
-            }
-        } else {
-            let w_weak = -1.0 / (m - 1) as f64;
-            weights[1..m].fill(w_weak);
-        }
-
-        let mut dp_prev = [f64::NEG_INFINITY; 12];
-        let mut dp_curr = [f64::NEG_INFINITY; 12];
-        let mut back = vec![0usize; nb * m];
-        for phi in 0..m {
-            dp_prev[phi] = weights[phi] * u_bar_accent[0];
-        }
-        for b in 1..nb {
-            let row = b * m;
-            for phi in 0..m {
-                let emit = weights[phi] * u_bar_accent[b];
-                let (prev_normal, prev_stay, prev_skip) =
-                    ((phi + m - 1) % m, phi, (phi + m - 2) % m);
-                let (mut best_p, mut best_v) = (prev_normal, dp_prev[prev_normal]);
-                let stay_v = dp_prev[prev_stay] - 7.0;
-                if stay_v > best_v {
-                    best_v = stay_v;
-                    best_p = prev_stay;
-                }
-                if m > 2 {
-                    let skip_v = dp_prev[prev_skip] - 7.0;
-                    if skip_v > best_v {
-                        best_v = skip_v;
-                        best_p = prev_skip;
-                    }
-                }
-                dp_curr[phi] = best_v + emit;
-                back[row + phi] = best_p;
-            }
-            dp_prev[..m].copy_from_slice(&dp_curr[..m]);
-        }
-
-        let mut cur_phi = 0usize;
-        let mut best_final = dp_prev[0];
-        for (phi, &v) in dp_prev[..m].iter().enumerate().skip(1) {
-            if v > best_final {
-                best_final = v;
-                cur_phi = phi;
-            }
-        }
-        let mut path = vec![0usize; nb];
-        path[nb - 1] = cur_phi;
-        for b in (1..nb).rev() {
-            path[b - 1] = back[b * m + path[b]];
-        }
-
-        let mut phase_sum = [0.0f64; 12];
-        let mut phase_rhy_sum = [0.0f64; 12];
-        let mut phase_harm_sum = [0.0f64; 12];
-        let mut phase_cnt = [0usize; 12];
-        let mut offset_votes = [0usize; 12];
-        let mut offset_downbeat_score = [0.0f64; 12];
-        for b in 0..nb {
-            let p = path[b];
-            if b > 0 && (b + 1 < nb || nb <= 6) {
-                phase_sum[p] += u_bar_accent[b];
-                phase_rhy_sum[p] += u_rhythm[b];
-                phase_harm_sum[p] += u_harm[b];
-                phase_cnt[p] += 1;
-                offset_downbeat_score[b % m] += u_downbeat[b];
-            }
-            let off = (b as isize - p as isize).rem_euclid(m as isize) as usize;
-            offset_votes[off] += 1;
-        }
-        let phase_means = |sums: &[f64; 12]| -> [f64; 12] {
-            std::array::from_fn(|p| {
-                if p < m && phase_cnt[p] > 0 {
-                    sums[p] / phase_cnt[p] as f64
-                } else {
-                    0.0
-                }
-            })
-        };
-        let u_bar = phase_means(&phase_sum);
-        let u_rhy_bar = phase_means(&phase_rhy_sum);
-        let u_harm_bar = phase_means(&phase_harm_sum);
-        let u_max_other = u_bar[1..m].iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        let contrast = if m == 4 {
-            let u_mean_weak = 0.5 * (u_bar[1] + u_bar[3]);
-            0.80 * (u_bar[0] - u_mean_weak) + 0.20 * (u_bar[0] - u_bar[2]).max(0.0)
-        } else if m == 6 {
-            let u_mean_weak = 0.25 * (u_bar[1] + u_bar[2] + u_bar[4] + u_bar[5]);
-            0.82 * (u_bar[0] - u_mean_weak) + 0.18 * (u_bar[0] - u_bar[3]).max(0.0)
-        } else if m >= 8 && m % 2 == 0 {
-            let (mut weak_sum, mut weak_cnt) = (0.0, 0);
-            for (phi, &val) in u_bar[..m].iter().enumerate() {
-                if phi != 0 && phi != m / 2 {
-                    weak_sum += val;
-                    weak_cnt += 1;
-                }
-            }
-            0.65 * (u_bar[0] - weak_sum / weak_cnt.max(1) as f64) + 0.35 * (u_bar[0] - u_max_other)
-        } else if m >= 5 && m % 2 == 1 {
-            let u_mean_other = u_bar[1..m].iter().sum::<f64>() / (m - 1).max(1) as f64;
-            0.55 * (u_bar[0] - u_mean_other) + 0.45 * (u_bar[0] - u_max_other)
-        } else {
-            u_bar[0] - u_max_other
-        };
-
-        let r_bar = r_bar_cache[m];
-        let mut sub_pen = 0.0f64;
-        if m >= 6 {
-            for div in [2usize, 3usize] {
-                if m % div == 0 && m / div >= 2 {
-                    let step = m / div;
-                    let step_rhy_acf = rhy_acf(step);
-                    if m == 6 && step_rhy_acf < 0.20 && rhy_acf(6) >= 0.35 {
-                        continue;
-                    }
-                    let (mut min_du, mut min_du_rhy, mut min_du_harm) =
-                        (f64::INFINITY, f64::INFINITY, f64::INFINITY);
-                    for k in 1..div {
-                        min_du = min_du.min(u_bar[0] - u_bar[k * step]);
-                        min_du_rhy = min_du_rhy.min(u_rhy_bar[0] - u_rhy_bar[k * step]);
-                        min_du_harm = min_du_harm.min(u_harm_bar[0] - u_harm_bar[k * step]);
-                    }
-                    let strong_4beat_subbar = m >= 8
-                        && m % 4 == 0
-                        && step_rhy_acf >= 0.70
-                        && r_bar_cache[step] >= 0.75;
-                    let same_drum_subbar = even_drum_groove
-                        && step_rhy_acf >= 0.45
-                        && (min_du_rhy < 0.55 || strong_4beat_subbar);
-                    let eff_du = if m >= 8 {
-                        let base_du = min_du.min(min_du_rhy + 0.10);
-                        if same_drum_subbar {
-                            base_du
-                        } else if u_harm_bar[0] > 0.25 {
-                            base_du.min(0.25 * base_du + 0.75 * min_du_harm)
-                        } else {
-                            base_du
-                        }
-                    } else {
-                        min_du
-                    };
-                    let raw_dr = r_bar - r_bar_cache[step];
-                    let dr = if m >= 8 && u_harm_bar[0] > 0.25 && !same_drum_subbar {
-                        raw_dr.min((r_harm_cache[m] - r_harm_cache[step]) + 0.05)
-                    } else {
-                        raw_dr
-                    };
-                    let (dr_thresh, du_thresh) = if same_drum_subbar {
-                        (0.16, 1.15)
-                    } else if m >= 8 {
-                        (0.16, 0.78)
-                    } else {
-                        (0.12, 0.65)
-                    };
-                    sub_pen = sub_pen.max(
-                        0.62 * smoothstep((du_thresh - eff_du) / 0.35)
-                            * smoothstep((dr_thresh - dr) / 0.09),
-                    );
-                    if same_drum_subbar && strong_4beat_subbar {
-                        sub_pen = sub_pen.max(0.62 * smoothstep((0.24 - raw_dr) / 0.10));
-                    }
-                }
-            }
-        }
-        let prior = match m {
-            4 => {
-                if rhy_acf(6) > rhy_acf(4) + 0.25
-                    && rhy_acf(3) < 0.25
-                    && r_bar_cache[6] > r_bar_cache[4] + 0.05
-                {
-                    0.02
-                } else {
-                    0.12
-                }
-            }
-            3 => 0.03,
-            2 => -0.24,
-            5 | 7 | 9 | 11 => {
-                if even_drum_groove
-                    || (rhy_acf(m) < 0.25 && (!harm_mod || r_harm_cache[m] < 0.65))
-                {
-                    -0.14
-                } else {
-                    0.0
-                }
-            }
-            _ => 0.0,
-        };
-        let total_score =
-            0.45 * contrast + 0.45 * r_bar - sub_pen - 0.04 * (m as f64).ln() + prior;
-        let modal_offset = offset_votes[..m]
-            .iter()
-            .enumerate()
-            .max_by_key(|&(_, &cnt)| cnt)
-            .map_or(0, |(off, _)| off);
-        let best_db_off = offset_downbeat_score[..m]
-            .iter()
-            .enumerate()
-            .max_by(|a, b| a.1.total_cmp(b.1))
-            .map_or(modal_offset, |(off, _)| off);
-        let slips = path.windows(2).filter(|w| w[1] != (w[0] + 1) % m).count();
-        let chosen_offset = if slips == 0
-            && offset_downbeat_score[best_db_off] > offset_downbeat_score[modal_offset] + 0.15
-        {
-            best_db_off
-        } else {
-            modal_offset
-        };
-        scores.push((m, chosen_offset, total_score));
-    }
-
-    if scores.is_empty() {
-        return (4, 0, 0.0);
-    }
-
-    scores.sort_by(|a, b| b.2.total_cmp(&a.2));
-    let (mut best_m, mut best_off, best_s) = scores[0];
-    let second_s = scores.get(1).map_or(best_s - 0.25, |x| x.2);
-    let mut meter_conf = ((best_s - second_s) / 0.25).clamp(0.0, 1.0) as f32;
-    if !harm_mod
-        && (best_m == 3 || best_m == 6)
-        && meter_conf < 0.20
-        && let Some(&(m4, off4, s4)) = scores.iter().find(|x| x.0 == 4)
-        && best_s - s4 < 0.12
-    {
-        best_m = m4;
-        best_off = off4;
-        meter_conf = 0.25;
-    }
-
-    (best_m as u32, best_off, meter_conf)
 }
 
 #[cfg(test)]
@@ -1956,14 +1734,14 @@ mod tests {
             let mut kick = 0.0;
             for &kt in &[0.0, 2.5] {
                 let dt = (in_beat_pos - kt) * beat_sec;
-                if dt >= 0.0 && dt < 0.28 {
+                if (0.0..0.28).contains(&dt) {
                     kick += (2.0 * PI * (45.0 + 95.0 * (-dt * 40.0).exp()) * dt).sin()
                         * (-dt * 14.0).exp()
                         * 0.58;
                 }
             }
             let dt_snare = (in_beat_pos - 2.0) * beat_sec;
-            let snare = if dt_snare >= 0.0 && dt_snare < 0.15 {
+            let snare = if (0.0..0.15).contains(&dt_snare) {
                 (lcg.next_f64() * 0.25 + (2.0 * PI * 190.0 * dt_snare).sin() * 0.22)
                     * (-dt_snare * 30.0).exp()
             } else {
@@ -2013,7 +1791,7 @@ mod tests {
             let mut kick = 0.0;
             for &kt in &[0.0f64, 2.5f64] {
                 let dt = (in_bar_beats - kt) * beat_sec;
-                if dt >= 0.0 && dt < 0.18 {
+                if (0.0..0.18).contains(&dt) {
                     kick += (2.0 * PI * (50.0 + 120.0 * (-dt * 65.0).exp()) * dt).sin()
                         * (-dt * 38.0).exp()
                         * 0.58;
@@ -2022,7 +1800,7 @@ mod tests {
             let mut snare = 0.0;
             for &(st, amp) in snares {
                 let dt = (in_bar_beats - st) * beat_sec;
-                if dt >= 0.0 && dt < 0.14 {
+                if (0.0..0.14).contains(&dt) {
                     snare += (lcg.next_f64() * 0.35 + (2.0 * PI * 210.0 * dt).sin() * 0.25)
                         * (-dt * 32.0).exp()
                         * amp
@@ -2175,17 +1953,14 @@ mod tests {
         assert!(
             (r.bpm - 75.0).abs() <= 2.0,
             "Phonk/Trap 75 BPM doubled or drifted: got {:.2} (bpm_conf={:.3}, bpb={}, beats={})",
-            r.bpm, r.bpm_confidence, r.beats_per_bar, r.beat_times.len()
+            r.bpm,
+            r.bpm_confidence,
+            r.beats_per_bar,
+            r.beat_times.len()
         );
     }
 
-    fn synth_meter_track(
-        sr: u32,
-        bpm: f64,
-        meter: usize,
-        offset: usize,
-        bars: usize,
-    ) -> Vec<f32> {
+    fn synth_meter_track(sr: u32, bpm: f64, meter: usize, offset: usize, bars: usize) -> Vec<f32> {
         let beat_sec = 60.0 / bpm;
         let total_beats = offset + bars * meter + 1;
         let total = (total_beats as f64 * beat_sec * sr as f64).round() as usize;
@@ -2254,7 +2029,9 @@ mod tests {
             assert!(
                 r.meter_confidence >= 0.35,
                 "Meter confidence too low for meter={meter}: {} (bpm={:.2}, beats={})",
-                r.meter_confidence, r.bpm, r.beat_times.len()
+                r.meter_confidence,
+                r.bpm,
+                r.beat_times.len()
             );
         }
     }
@@ -2287,9 +2064,9 @@ mod tests {
             let kick = (2.0 * PI * (60.0 + 115.0 * (-in_beat * 48.0).exp()) * in_beat).sin()
                 * (-in_beat * 26.0).exp()
                 * 0.55;
-            let guitar = ((2.0 * PI * 110.0 * cur_t).sin() + 0.7 * (2.0 * PI * 165.0 * cur_t).sin())
-                .tanh()
-                * 0.24;
+            let guitar =
+                ((2.0 * PI * 110.0 * cur_t).sin() + 0.7 * (2.0 * PI * 165.0 * cur_t).sin()).tanh()
+                    * 0.24;
             let n_raw = lcg.next_f64();
             cym_hp = 0.65 * (cym_hp + n_raw - prev_n);
             prev_n = n_raw;
@@ -2341,7 +2118,9 @@ mod tests {
                 r.regime,
                 AnalysisRegime::BeatlessContinuous,
                 "Ambient swells failed to route to BeatlessContinuous in {mode:?} (bpm={:.2}, bpm_conf={:.3}, beats={})",
-                r.bpm, r.bpm_confidence, r.beat_times.len()
+                r.bpm,
+                r.bpm_confidence,
+                r.beat_times.len()
             );
             assert!(
                 r.bpm_confidence < 0.30,
@@ -2395,16 +2174,25 @@ mod tests {
             r_dnb.regime,
             AnalysisRegime::Metered,
             "Two-step DnB regime wrong: got {:?} (bpm={:.2}, conf={:.3}, bpb={}, beats={})",
-            r_dnb.regime, r_dnb.bpm, r_dnb.bpm_confidence, r_dnb.beats_per_bar, r_dnb.beat_times.len()
+            r_dnb.regime,
+            r_dnb.bpm,
+            r_dnb.bpm_confidence,
+            r_dnb.beats_per_bar,
+            r_dnb.beat_times.len()
         );
         assert!(
             (r_dnb.bpm - 174.0).abs() <= 2.5,
             "Two-step DnB collapsed from 174 BPM: got {:.2} (bpb={})",
-            r_dnb.bpm, r_dnb.beats_per_bar
+            r_dnb.bpm,
+            r_dnb.beats_per_bar
         );
         assert_eq!(r_dnb.beats_per_bar, 4);
 
-        let r_78_fast = run_stage2(vec![synth_meter_track(sr, 180.0, 7, 2, 10)], sr, AnalysisMode::Auto);
+        let r_78_fast = run_stage2(
+            vec![synth_meter_track(sr, 180.0, 7, 2, 10)],
+            sr,
+            AnalysisMode::Auto,
+        );
         assert_eq!(r_78_fast.regime, AnalysisRegime::Metered);
         assert!(
             (r_78_fast.bpm - 180.0).abs() <= 2.5,
@@ -2414,7 +2202,11 @@ mod tests {
         assert_eq!(r_78_fast.beats_per_bar, 7);
         assert_eq!(r_78_fast.downbeat_offset, 2);
 
-        let r_68_fast = run_stage2(vec![synth_meter_track(sr, 165.0, 6, 0, 10)], sr, AnalysisMode::Auto);
+        let r_68_fast = run_stage2(
+            vec![synth_meter_track(sr, 165.0, 6, 0, 10)],
+            sr,
+            AnalysisMode::Auto,
+        );
         assert_eq!(r_68_fast.regime, AnalysisRegime::Metered);
         assert!(
             (r_68_fast.bpm - 165.0).abs() <= 2.5,
@@ -2430,7 +2222,8 @@ mod tests {
         assert!(
             (r_dnb_clean.bpm - 174.0).abs() <= 2.5,
             "Clean two-step DnB collapsed from 174 BPM: got {:.2} (bpb={})",
-            r_dnb_clean.bpm, r_dnb_clean.beats_per_bar
+            r_dnb_clean.bpm,
+            r_dnb_clean.beats_per_bar
         );
     }
 
@@ -2451,7 +2244,11 @@ mod tests {
             r_pop.beats_per_bar
         );
 
-        let r_78 = run_stage2(vec![synth_meter_track(sr, 136.0, 7, 2, 9)], sr, AnalysisMode::Auto);
+        let r_78 = run_stage2(
+            vec![synth_meter_track(sr, 136.0, 7, 2, 9)],
+            sr,
+            AnalysisMode::Auto,
+        );
         assert_eq!(r_78.regime, AnalysisRegime::Metered);
         assert!(
             (r_78.bpm - 136.0).abs() <= 2.5,
@@ -2491,21 +2288,32 @@ mod tests {
         let r_68 = run_stage2(vec![sig68], sr, AnalysisMode::Auto);
         assert_eq!(r_68.regime, AnalysisRegime::Metered);
         assert_eq!(
-            r_68.beats_per_bar, 6,
+            r_68.beats_per_bar,
+            6,
             "6/8 with 2-bar alternating chords inflated to {}/8 (bpm={:.2}, m_conf={:.3}, beats={}, offset={})",
-            r_68.beats_per_bar, r_68.bpm, r_68.meter_confidence, r_68.beat_times.len(), r_68.downbeat_offset
+            r_68.beats_per_bar,
+            r_68.bpm,
+            r_68.meter_confidence,
+            r_68.beat_times.len(),
+            r_68.downbeat_offset
         );
     }
 
     #[test]
     fn rhythm_slow_ballad_62bpm_is_metered_and_cosine_ambient_pad_is_beatless_in_auto() {
         let sr = 44_100u32;
-        let r_ballad = run_stage2(vec![synth_slow_ballad(sr, 62.0, 24.0)], sr, AnalysisMode::Auto);
+        let r_ballad = run_stage2(
+            vec![synth_slow_ballad(sr, 62.0, 24.0)],
+            sr,
+            AnalysisMode::Auto,
+        );
         assert_eq!(
             r_ballad.regime,
             AnalysisRegime::Metered,
             "62 BPM slow ballad misrouted (bpm={:.2}, conf={:.3}, bpb={})",
-            r_ballad.bpm, r_ballad.bpm_confidence, r_ballad.beats_per_bar
+            r_ballad.bpm,
+            r_ballad.bpm_confidence,
+            r_ballad.beats_per_bar
         );
         assert!((r_ballad.bpm - 62.0).abs() <= 2.0);
         assert_eq!(r_ballad.beats_per_bar, 4);
@@ -2533,7 +2341,8 @@ mod tests {
                 r_pad.regime,
                 AnalysisRegime::BeatlessContinuous,
                 "Cosine ambient pad ({period_sec}s) misrouted in Auto (bpm={:.2}, conf={:.3})",
-                r_pad.bpm, r_pad.bpm_confidence
+                r_pad.bpm,
+                r_pad.bpm_confidence
             );
             assert!(r_pad.bpm_confidence < 0.26);
         }
@@ -2577,10 +2386,18 @@ mod tests {
         for bpm in [105.0f64, 115.0, 125.0, 128.0, 132.0, 138.0] {
             let r = run_stage2(vec![synth_2bar_pop(sr, bpm)], sr, AnalysisMode::Auto);
             assert_eq!(r.regime, AnalysisRegime::Metered);
-            assert_eq!(r.beats_per_bar, 4, "4/4 2-bar pop failed at {bpm} BPM: got {}", r.beats_per_bar);
+            assert_eq!(
+                r.beats_per_bar, 4,
+                "4/4 2-bar pop failed at {bpm} BPM: got {}",
+                r.beats_per_bar
+            );
         }
 
-        let r_192 = run_stage2(vec![synth_2bar_pop(192_000, 120.0)], 192_000, AnalysisMode::Auto);
+        let r_192 = run_stage2(
+            vec![synth_2bar_pop(192_000, 120.0)],
+            192_000,
+            AnalysisMode::Auto,
+        );
         assert_eq!(r_192.regime, AnalysisRegime::Metered);
         assert!((r_192.bpm - 120.0).abs() <= 2.0);
         assert_eq!(r_192.beats_per_bar, 4);
@@ -2632,18 +2449,31 @@ mod tests {
                 prev_n = n_raw;
                 let hat = hat_hp * (-in_beat * 95.0).exp() * 0.14;
                 let ch = chords[bar];
-                let pad = ((2.0 * PI * ch[0] * t).sin() + 0.7 * (2.0 * PI * ch[1] * t).sin()) * 0.14;
+                let pad =
+                    ((2.0 * PI * ch[0] * t).sin() + 0.7 * (2.0 * PI * ch[1] * t).sin()) * 0.14;
                 *s = (kick + snare + hat + pad).clamp(-0.98, 0.98) as f32;
             }
             let r_68 = run_stage2(vec![sig68], sr, AnalysisMode::Auto);
             assert_eq!(r_68.regime, AnalysisRegime::Metered);
-            assert_eq!(r_68.beats_per_bar, 6, "6/8+snare+hats failed at {bpm68} BPM: got {}", r_68.beats_per_bar);
+            assert_eq!(
+                r_68.beats_per_bar, 6,
+                "6/8+snare+hats failed at {bpm68} BPM: got {}",
+                r_68.beats_per_bar
+            );
             assert_eq!(r_68.downbeat_offset, 0);
         }
 
-        let r_11 = run_stage2(vec![synth_meter_track(sr, 154.0, 11, 3, 6)], sr, AnalysisMode::Auto);
+        let r_11 = run_stage2(
+            vec![synth_meter_track(sr, 154.0, 11, 3, 6)],
+            sr,
+            AnalysisMode::Auto,
+        );
         assert_eq!(r_11.regime, AnalysisRegime::Metered);
-        assert!((r_11.bpm - 154.0).abs() <= 2.5, "11/8 154 BPM halved: got {:.2}", r_11.bpm);
+        assert!(
+            (r_11.bpm - 154.0).abs() <= 2.5,
+            "11/8 154 BPM halved: got {:.2}",
+            r_11.bpm
+        );
         assert_eq!(r_11.beats_per_bar, 11);
         assert_eq!(r_11.downbeat_offset, 3);
     }
@@ -2653,7 +2483,11 @@ mod tests {
         let sr = 44_100u32;
         for bpm in [52.0f64, 54.0, 56.0, 57.5, 59.0, 62.0, 66.0] {
             let dur = if bpm < 55.0 { 26.0 } else { 24.0 };
-            let r = run_stage2(vec![synth_slow_ballad(sr, bpm, dur)], sr, AnalysisMode::Auto);
+            let r = run_stage2(
+                vec![synth_slow_ballad(sr, bpm, dur)],
+                sr,
+                AnalysisMode::Auto,
+            );
             assert_eq!(
                 r.regime,
                 AnalysisRegime::Metered,
@@ -2661,7 +2495,7 @@ mod tests {
                 r.bpm_confidence
             );
             assert!((r.bpm - bpm).abs() <= 2.0);
-            assert_eq!(r.beats_per_bar, 4);
+            assert_eq!(r_ballad_bpb(&r), 4);
         }
 
         let n_amb = sr as usize * 16;
@@ -2689,5 +2523,9 @@ mod tests {
         let r_ocean = run_stage2(vec![ocean], sr, AnalysisMode::Auto);
         assert_eq!(r_ocean.regime, AnalysisRegime::BeatlessContinuous);
         assert!(r_ocean.bpm_confidence < 0.26);
+    }
+
+    fn r_ballad_bpb(r: &RhythmAnalysis) -> u32 {
+        r.beats_per_bar
     }
 }
