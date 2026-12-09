@@ -1,17 +1,22 @@
 import type React from 'react'
 import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, ChevronDown, Magnet, SlidersHorizontal } from 'lucide-react'
-import type { AnalysisRegime, CrossfadeCurve, SeamMetrics, SeamPreviewData } from '../api/types'
-import { computeMaxCrossfadeMs } from '../lib/analysis'
+import type { CrossfadeCurve, SeamMetrics, SeamPreviewData } from '../api/types'
+import {
+  computeMaxCrossfadeMs,
+  hasVocalCutRisk,
+  MIN_CROSSFADE_MS,
+  MIN_LOOP_GAP_SEC,
+} from '../lib/analysis'
 import { drawRoundedRect, prepareCanvas2d } from '../lib/canvas'
 import { useElementSize } from '../lib/dom'
 import { clamp, formatTimeDetailed } from '../lib/format'
 import { type TranslationMap, useI18n } from '../lib/i18n'
+import { CANVAS_THEME } from '../lib/theme'
 
 export interface SeamInspectorProps {
   preview: SeamPreviewData | null
   seamMetrics?: SeamMetrics | null
-  regime?: AnalysisRegime | null
   start: number
   end: number
   duration: number
@@ -27,6 +32,20 @@ export interface SeamInspectorProps {
 }
 
 const NUDGE_STEPS_MS = [-10, -1, 1, 10] as const
+
+// Matches Rust CrossfadeCurve weights: EqualPower uses quarter-sine/cosine;
+// ConstantGain uses a Hann raised-cosine S-curve so outgoing + incoming sum to 1.
+export function computeCrossfadeGuideGain(
+  u: number,
+  curve: CrossfadeCurve,
+  incoming: boolean,
+): number {
+  const clamped = clamp(u, 0, 1)
+  if (curve === 'equalPower') {
+    return incoming ? Math.sin(clamped * Math.PI * 0.5) : Math.cos(clamped * Math.PI * 0.5)
+  }
+  return incoming ? 0.5 - 0.5 * Math.cos(clamped * Math.PI) : 0.5 + 0.5 * Math.cos(clamped * Math.PI)
+}
 
 function normalizePercent(value: number): number {
   if (!Number.isFinite(value)) return Number.NaN
@@ -143,14 +162,7 @@ function drawCrossfadeGuides(
     ctx.setLineDash([4, 4])
     for (let i = 0; i <= steps; i += 1) {
       const u = i / steps
-      const gain =
-        curve === 'equalPower'
-          ? incoming
-            ? Math.sin(u * Math.PI * 0.5)
-            : Math.cos(u * Math.PI * 0.5)
-          : incoming
-            ? u
-            : 1 - u
+      const gain = computeCrossfadeGuideGain(u, curve, incoming)
       const x = fadeStartX + u * span
       const y = plotBottom - gain * height
       if (i === 0) ctx.moveTo(x, y)
@@ -160,8 +172,8 @@ function drawCrossfadeGuides(
     ctx.restore()
   }
 
-  drawCurve(false, 'rgba(240, 164, 68, 0.34)')
-  drawCurve(true, 'rgba(96, 180, 248, 0.34)')
+  drawCurve(false, CANVAS_THEME.tailGuide)
+  drawCurve(true, CANVAS_THEME.headGuide)
 }
 
 function drawCanvasPill(
@@ -175,7 +187,7 @@ function drawCanvasPill(
   textColor: string,
 ): { left: number; right: number } {
   ctx.save()
-  ctx.font = '600 10.5px "Segoe UI", system-ui, -apple-system, sans-serif'
+  ctx.font = `600 10.5px ${CANVAS_THEME.fontUi}`
   const textW = ctx.measureText(text).width
   const padX = 7
   const pillW = textW + padX * 2
@@ -222,8 +234,11 @@ export function SeamInspector({
   const [fineTuneOpen, setFineTuneOpen] = useState(defaultFineTuneOpen)
 
   const maxMs = computeMaxCrossfadeMs(start, end)
-  const clampedCrossfade = clamp(Math.round(crossfadeMs), 5, maxMs)
-  const crossfadePct = maxMs > 5 ? clamp(((clampedCrossfade - 5) / (maxMs - 5)) * 100, 0, 100) : 0
+  const clampedCrossfade = clamp(Math.round(crossfadeMs), MIN_CROSSFADE_MS, maxMs)
+  const crossfadePct =
+    maxMs > MIN_CROSSFADE_MS
+      ? clamp(((clampedCrossfade - MIN_CROSSFADE_MS) / (maxMs - MIN_CROSSFADE_MS)) * 100, 0, 100)
+      : 0
 
   useEffect(() => {
     const ctx = prepareCanvas2d(canvasRef.current, size.width, size.height)
@@ -240,13 +255,13 @@ export function SeamInspector({
     const halfH = Math.max(10, (plotBottom - plotTop) / 2 - 4)
 
     const bgGrad = ctx.createLinearGradient(0, 0, 0, height)
-    bgGrad.addColorStop(0, '#080a0f')
-    bgGrad.addColorStop(0.55, '#0d111a')
-    bgGrad.addColorStop(1, '#080a0f')
+    bgGrad.addColorStop(0, CANVAS_THEME.bgInset)
+    bgGrad.addColorStop(0.55, CANVAS_THEME.bgWellMid)
+    bgGrad.addColorStop(1, CANVAS_THEME.bgInset)
     ctx.fillStyle = bgGrad
     ctx.fillRect(0, 0, width, height)
 
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.03)'
+    ctx.strokeStyle = CANVAS_THEME.gridSubtle
     ctx.lineWidth = 1
     ctx.beginPath()
     ctx.moveTo(padX, midY - halfH * 0.55)
@@ -255,7 +270,7 @@ export function SeamInspector({
     ctx.lineTo(width - padX, midY + halfH * 0.55)
     ctx.stroke()
 
-    ctx.strokeStyle = 'rgba(236, 239, 244, 0.12)'
+    ctx.strokeStyle = CANVAS_THEME.zeroLine
     ctx.beginPath()
     ctx.moveTo(padX, midY)
     ctx.lineTo(width - padX, midY)
@@ -270,24 +285,24 @@ export function SeamInspector({
     const fadeMidX = (fadeStartX + fadeEndX) / 2
 
     if (fadeStartX > 0) {
-      ctx.fillStyle = 'rgba(240, 164, 68, 0.035)'
+      ctx.fillStyle = CANVAS_THEME.tailZoneTint
       ctx.fillRect(0, 0, fadeStartX, height)
     }
     if (fadeEndX < width) {
-      ctx.fillStyle = 'rgba(96, 180, 248, 0.035)'
+      ctx.fillStyle = CANVAS_THEME.headZoneTint
       ctx.fillRect(fadeEndX, 0, width - fadeEndX, height)
     }
 
     if (fadeEndX > fadeStartX) {
       const fadeGrad = ctx.createLinearGradient(fadeStartX, 0, fadeEndX, 0)
-      fadeGrad.addColorStop(0, 'rgba(240, 164, 68, 0.09)')
-      fadeGrad.addColorStop(0.5, 'rgba(241, 244, 249, 0.075)')
-      fadeGrad.addColorStop(1, 'rgba(96, 180, 248, 0.09)')
+      fadeGrad.addColorStop(0, CANVAS_THEME.fadeBandTail)
+      fadeGrad.addColorStop(0.5, CANVAS_THEME.fadeBandMid)
+      fadeGrad.addColorStop(1, CANVAS_THEME.fadeBandHead)
       ctx.fillStyle = fadeGrad
       ctx.fillRect(fadeStartX, 0, fadeEndX - fadeStartX, height)
 
       ctx.save()
-      ctx.strokeStyle = 'rgba(240, 164, 68, 0.3)'
+      ctx.strokeStyle = CANVAS_THEME.tailMarker
       ctx.lineWidth = 1
       ctx.setLineDash([3, 3])
       ctx.beginPath()
@@ -295,13 +310,13 @@ export function SeamInspector({
       ctx.lineTo(fadeStartX, height - 4)
       ctx.stroke()
 
-      ctx.strokeStyle = 'rgba(96, 180, 248, 0.3)'
+      ctx.strokeStyle = CANVAS_THEME.headMarker
       ctx.beginPath()
       ctx.moveTo(fadeEndX, topBarH)
       ctx.lineTo(fadeEndX, height - 4)
       ctx.stroke()
 
-      ctx.strokeStyle = 'rgba(241, 244, 249, 0.22)'
+      ctx.strokeStyle = CANVAS_THEME.blendedMarker
       ctx.setLineDash([2, 4])
       ctx.beginPath()
       ctx.moveTo(fadeMidX, topBarH + 2)
@@ -322,11 +337,11 @@ export function SeamInspector({
     const amplitudeScale = peakAbs > 0.001 ? Math.min(3.2, 0.88 / peakAbs) : 1
 
     const waveFillGrad = ctx.createLinearGradient(padX, 0, padX + plotW, 0)
-    waveFillGrad.addColorStop(0, 'rgba(240, 164, 68, 0.16)')
-    waveFillGrad.addColorStop(fadeStartRatio, 'rgba(240, 164, 68, 0.13)')
-    waveFillGrad.addColorStop((fadeStartRatio + fadeEndRatio) * 0.5, 'rgba(241, 244, 249, 0.14)')
-    waveFillGrad.addColorStop(fadeEndRatio, 'rgba(96, 180, 248, 0.13)')
-    waveFillGrad.addColorStop(1, 'rgba(96, 180, 248, 0.16)')
+    waveFillGrad.addColorStop(0, CANVAS_THEME.waveFillTailEdge)
+    waveFillGrad.addColorStop(fadeStartRatio, CANVAS_THEME.waveFillTailInner)
+    waveFillGrad.addColorStop((fadeStartRatio + fadeEndRatio) * 0.5, CANVAS_THEME.waveFillMid)
+    waveFillGrad.addColorStop(fadeEndRatio, CANVAS_THEME.waveFillHeadInner)
+    waveFillGrad.addColorStop(1, CANVAS_THEME.waveFillHeadEdge)
     drawWaveRegionFill(ctx, preview.blended, padX, plotW, midY, halfH, amplitudeScale, waveFillGrad)
 
     if (fadeEndX > fadeStartX + 4) {
@@ -336,24 +351,24 @@ export function SeamInspector({
       ctx.clip()
 
       const tailFade = ctx.createLinearGradient(fadeStartX, 0, fadeEndX, 0)
-      tailFade.addColorStop(0, 'rgba(240, 164, 68, 0.48)')
-      tailFade.addColorStop(1, 'rgba(240, 164, 68, 0.06)')
+      tailFade.addColorStop(0, CANVAS_THEME.tailTraceStart)
+      tailFade.addColorStop(1, CANVAS_THEME.tailTraceEnd)
       drawPolyline(ctx, preview.tail, padX, plotW, midY, halfH, amplitudeScale, tailFade, 1.15)
 
       const headFade = ctx.createLinearGradient(fadeStartX, 0, fadeEndX, 0)
-      headFade.addColorStop(0, 'rgba(96, 180, 248, 0.06)')
-      headFade.addColorStop(1, 'rgba(96, 180, 248, 0.48)')
+      headFade.addColorStop(0, CANVAS_THEME.headTraceStart)
+      headFade.addColorStop(1, CANVAS_THEME.headTraceEnd)
       drawPolyline(ctx, preview.head, padX, plotW, midY, halfH, amplitudeScale, headFade, 1.15)
       ctx.restore()
     }
 
     const waveStrokeGrad = ctx.createLinearGradient(padX, 0, padX + plotW, 0)
-    waveStrokeGrad.addColorStop(0, '#f0a444')
-    waveStrokeGrad.addColorStop(Math.max(0, fadeStartRatio - 0.02), '#f0a444')
-    waveStrokeGrad.addColorStop(fadeStartRatio, '#f6f8fc')
-    waveStrokeGrad.addColorStop(fadeEndRatio, '#f6f8fc')
-    waveStrokeGrad.addColorStop(Math.min(1, fadeEndRatio + 0.02), '#60b4f8')
-    waveStrokeGrad.addColorStop(1, '#60b4f8')
+    waveStrokeGrad.addColorStop(0, CANVAS_THEME.seamTail)
+    waveStrokeGrad.addColorStop(Math.max(0, fadeStartRatio - 0.02), CANVAS_THEME.seamTail)
+    waveStrokeGrad.addColorStop(fadeStartRatio, CANVAS_THEME.seamBlended)
+    waveStrokeGrad.addColorStop(fadeEndRatio, CANVAS_THEME.seamBlended)
+    waveStrokeGrad.addColorStop(Math.min(1, fadeEndRatio + 0.02), CANVAS_THEME.seamHead)
+    waveStrokeGrad.addColorStop(1, CANVAS_THEME.seamHead)
 
     drawPolyline(
       ctx,
@@ -365,7 +380,7 @@ export function SeamInspector({
       amplitudeScale,
       waveStrokeGrad,
       2.1,
-      'rgba(241, 244, 249, 0.24)',
+      CANVAS_THEME.blendedGlow,
     )
 
     const crossfadePillText = `${t.seamCrossfade} · ${clampedCrossfade} ${t.unitMs}`
@@ -375,25 +390,25 @@ export function SeamInspector({
       fadeMidX,
       6,
       width,
-      'rgba(18, 23, 33, 0.88)',
-      'rgba(241, 244, 249, 0.16)',
-      '#e5eaf2',
+      CANVAS_THEME.pillBg,
+      CANVAS_THEME.pillBorder,
+      CANVAS_THEME.textPrimary,
     )
 
     ctx.save()
-    ctx.font = '600 10px "Segoe UI", system-ui, -apple-system, sans-serif'
+    ctx.font = `600 10px ${CANVAS_THEME.fontUi}`
     ctx.textBaseline = 'middle'
 
     const leftW = ctx.measureText(t.seamLegendTail).width
     if (pill.left > leftW + 18) {
-      ctx.fillStyle = 'rgba(240, 164, 68, 0.88)'
+      ctx.fillStyle = CANVAS_THEME.tailLegend
       ctx.textAlign = 'left'
       ctx.fillText(t.seamLegendTail, 10, 15)
     }
 
     const rightW = ctx.measureText(t.seamLegendHead).width
     if (width - pill.right > rightW + 18) {
-      ctx.fillStyle = 'rgba(96, 180, 248, 0.88)'
+      ctx.fillStyle = CANVAS_THEME.headLegend
       ctx.textAlign = 'right'
       ctx.fillText(t.seamLegendHead, width - 10, 15)
     }
@@ -401,10 +416,7 @@ export function SeamInspector({
   }, [preview, size, clampedCrossfade, curve, t])
 
   const seamQuality = formatSeamQuality(preview, t)
-  const showVocalWarning =
-    seamMetrics != null &&
-    Number.isFinite(seamMetrics.vocalCutRisk) &&
-    seamMetrics.vocalCutRisk >= 0.25
+  const showVocalWarning = hasVocalCutRisk(seamMetrics)
 
   const boundaryRows = [
     {
@@ -414,7 +426,8 @@ export function SeamInspector({
       value: start,
       nudgeAria: t.seamNudgeStartAria,
       snapAria: t.seamSnapStartAria,
-      onNudge: (step: number) => onChangeStart(clamp(start + step / 1000, 0, Math.max(0, end - 0.1))),
+      onNudge: (step: number) =>
+        onChangeStart(clamp(start + step / 1000, 0, Math.max(0, end - MIN_LOOP_GAP_SEC))),
     },
     {
       which: 'end' as const,
@@ -423,7 +436,8 @@ export function SeamInspector({
       value: end,
       nudgeAria: t.seamNudgeEndAria,
       snapAria: t.seamSnapEndAria,
-      onNudge: (step: number) => onChangeEnd(clamp(end + step / 1000, start + 0.1, duration)),
+      onNudge: (step: number) =>
+        onChangeEnd(clamp(end + step / 1000, start + MIN_LOOP_GAP_SEC, duration)),
     },
   ]
 
@@ -484,7 +498,7 @@ export function SeamInspector({
                 id="seam-crossfade-slider"
                 className="studio-range"
                 type="range"
-                min={5}
+                min={MIN_CROSSFADE_MS}
                 max={maxMs}
                 step={1}
                 value={clampedCrossfade}
@@ -569,7 +583,7 @@ export function SeamInspector({
                       ))}
                       <button
                         type="button"
-                        className="btn btn--secondary btn--icon nudge-snap-btn"
+                        className="btn btn--icon nudge-snap-btn"
                         disabled={disabled}
                         title={t.seamSnapTitle}
                         aria-label={row.snapAria}

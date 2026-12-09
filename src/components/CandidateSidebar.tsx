@@ -1,6 +1,11 @@
 import { AlertTriangle, RefreshCw, Sparkles, X } from 'lucide-react'
-import type { AnalysisMode, AnalysisRegime, LoopCandidate } from '../api/types'
-import { classifyVocalCutRisk, formatTimeSignature } from '../lib/analysis'
+import type { AnalysisMode, AnalysisRegime, AnalysisStageKey, LoopCandidate } from '../api/types'
+import {
+  classifyVocalCutRisk,
+  formatTimeSignature,
+  hasVocalCutRisk,
+  toPercent,
+} from '../lib/analysis'
 import { clamp, formatTime } from '../lib/format'
 import {
   formatBarsLocalized,
@@ -14,7 +19,7 @@ export interface CandidateSidebarProps {
   selectedId: number | null
   analyzing: boolean
   progress: number
-  progressStage: string
+  progressStage: AnalysisStageKey | ''
   bpm: number | null
   beatsPerBar: number | null
   hasAudio: boolean
@@ -26,12 +31,6 @@ export interface CandidateSidebarProps {
   onAnalyze: () => void
   onCancelAnalysis: () => void
   onSelectCandidate: (candidate: LoopCandidate) => void
-}
-
-function toPercent(value: number): number {
-  if (!Number.isFinite(value)) return 0
-  const normalized = value <= 1.001 ? value * 100 : value
-  return Math.round(clamp(normalized, 0, 100))
 }
 
 function confidenceTier(confidence: number): 'is-high' | 'is-mid' | 'is-low' {
@@ -164,11 +163,7 @@ export function CandidateSidebar({
             >
               <div className="analysis-progress-fill" style={{ width: `${progressPct}%` }} />
             </div>
-            <button
-              type="button"
-              className="btn btn--secondary sidebar-action-btn"
-              onClick={onCancelAnalysis}
-            >
+            <button type="button" className="btn sidebar-action-btn" onClick={onCancelAnalysis}>
               <X size={14} strokeWidth={1.85} aria-hidden="true" />
               <span>{t.sidebarCancel}</span>
             </button>
@@ -197,7 +192,7 @@ export function CandidateSidebar({
             const conf = Math.round(clamp(candidate.confidence, 0, 100))
             const curveTitle =
               candidate.curve === 'constantGain' ? t.seamCurveLinear : t.seamCurveSmooth
-            const showVocalRiskCue = toPercent(candidate.seamMetrics.vocalCutRisk) >= 25
+            const showVocalRiskCue = hasVocalCutRisk(candidate.seamMetrics)
             const vocalRiskTone = classifyVocalCutRisk(candidate.seamMetrics.vocalCutRisk)
 
             return (

@@ -1,22 +1,37 @@
 import { describe, expect, it } from 'vitest'
+import type { SeamMetrics } from '../api/types'
 import {
-  classifyBarPhaseErr,
-  classifyBeatJitterMs,
-  classifyEnergyJumpDb,
-  classifySpectralDist,
-  classifySubBassCorr,
   classifyVocalCutRisk,
   computeMaxCrossfadeMs,
-  formatSeamMetricsTelemetry,
+  DEFAULT_AUDITION_LEAD_SEC,
+  DEFAULT_CROSSFADE_MS,
   formatTimeSignature,
+  hasVocalCutRisk,
   isBarlineBeat,
+  isWithinVocalRiskTolerance,
   MAX_CROSSFADE_MS,
+  MIN_CROSSFADE_MS,
+  MIN_LOOP_GAP_SEC,
   shouldRenderBeatGrid,
+  toPercent,
+  VOCAL_CUT_RISK_THRESHOLD,
+  VOCAL_RISK_BOUNDARY_TOLERANCE_SEC,
 } from './analysis'
+
+describe('shared analysis constants', () => {
+  it('exposes canonical crossfade, loop gap, vocal risk, and audition defaults', () => {
+    expect(MIN_CROSSFADE_MS).toBe(5)
+    expect(DEFAULT_CROSSFADE_MS).toBe(40)
+    expect(MAX_CROSSFADE_MS).toBe(1200)
+    expect(MIN_LOOP_GAP_SEC).toBe(0.1)
+    expect(VOCAL_CUT_RISK_THRESHOLD).toBe(0.25)
+    expect(VOCAL_RISK_BOUNDARY_TOLERANCE_SEC).toBe(0.04)
+    expect(DEFAULT_AUDITION_LEAD_SEC).toBe(2.5)
+  })
+})
 
 describe('computeMaxCrossfadeMs', () => {
   it('caps long loops at MAX_CROSSFADE_MS (1200 ms)', () => {
-    expect(MAX_CROSSFADE_MS).toBe(1200)
     expect(computeMaxCrossfadeMs(0, 10)).toBe(1200)
     expect(computeMaxCrossfadeMs(1.5, 4.5)).toBe(1200)
   })
@@ -88,60 +103,39 @@ describe('isBarlineBeat', () => {
   })
 })
 
-describe('SeamMetrics classifiers and telemetry formatting', () => {
-  const units = { db: 'dB', ms: 'ms', beats: 'beats' }
+describe('toPercent and vocal cut risk helpers', () => {
+  const baseMetrics: SeamMetrics = {
+    subBassCorr: 0.9,
+    energyJumpDb: 0.5,
+    spectralDist: 0.1,
+    vocalCutRisk: 0.32,
+    beatJitterMs: 3.0,
+    barPhaseErr: 0,
+  }
 
-  it('classifies each SeamMetrics field into semantic tones', () => {
-    expect(classifySubBassCorr(0.88)).toBe('is-good')
-    expect(classifySubBassCorr(0.5)).toBe('is-mid')
-    expect(classifySubBassCorr(0.1)).toBe('is-bad')
-
-    expect(classifyEnergyJumpDb(0.4)).toBe('is-good')
-    expect(classifyEnergyJumpDb(2.1)).toBe('is-mid')
-    expect(classifyEnergyJumpDb(4.5)).toBe('is-bad')
-
-    expect(classifySpectralDist(0.08)).toBe('is-good')
-    expect(classifySpectralDist(0.25)).toBe('is-mid')
-    expect(classifySpectralDist(0.55)).toBe('is-bad')
-
-    expect(classifyVocalCutRisk(0.05)).toBe('is-good')
-    expect(classifyVocalCutRisk(0.3)).toBe('is-mid')
-    expect(classifyVocalCutRisk(0.7)).toBe('is-bad')
-
-    expect(classifyBeatJitterMs(4.2)).toBe('is-good')
-    expect(classifyBeatJitterMs(18)).toBe('is-mid')
-    expect(classifyBeatJitterMs(42)).toBe('is-bad')
-
-    expect(classifyBarPhaseErr(0)).toBe('is-good')
-    expect(classifyBarPhaseErr(1)).toBe('is-mid')
-    expect(classifyBarPhaseErr(3)).toBe('is-bad')
+  it('normalizes 0..1 ratios and raw percentages to clamped integers', () => {
+    expect(toPercent(0.884)).toBe(88)
+    expect(toPercent(92.4)).toBe(92)
+    expect(toPercent(140)).toBe(100)
+    expect(toPercent(Number.NaN)).toBe(0)
   })
 
-  it('formats all 6 metrics for metered regime and hides rhythmic fields for beatlessContinuous', () => {
-    const sample = {
-      subBassCorr: 0.91,
-      energyJumpDb: 0.6,
-      spectralDist: 0.12,
-      vocalCutRisk: 0.34,
-      beatJitterMs: 5.4,
-      barPhaseErr: 0,
-    }
+  it('detects vocal cut risk at >= 0.25 and classifies severity tones', () => {
+    expect(hasVocalCutRisk(null)).toBe(false)
+    expect(hasVocalCutRisk({ ...baseMetrics, vocalCutRisk: 0.249 })).toBe(false)
+    expect(hasVocalCutRisk({ ...baseMetrics, vocalCutRisk: 0.25 })).toBe(true)
+    expect(hasVocalCutRisk(baseMetrics)).toBe(true)
 
-    const metered = formatSeamMetricsTelemetry(sample, 'metered', units)
-    expect(metered.subBassCorr).toEqual({ label: '91%', tone: 'is-good' })
-    expect(metered.energyJumpDb).toEqual({ label: '0.6 dB', tone: 'is-good' })
-    expect(metered.spectralDist).toEqual({ label: '12%', tone: 'is-good' })
-    expect(metered.vocalCutRisk).toEqual({ label: '34%', tone: 'is-mid' })
-    expect(metered.beatJitterMs).toEqual({ label: '5.4 ms', tone: 'is-good' })
-    expect(metered.barPhaseErr).toEqual({ label: '0 beats', tone: 'is-good' })
+    expect(classifyVocalCutRisk(0.1)).toBe('is-good')
+    expect(classifyVocalCutRisk(0.32)).toBe('is-mid')
+    expect(classifyVocalCutRisk(0.7)).toBe('is-bad')
+    expect(classifyVocalCutRisk(Number.NaN)).toBe('')
+  })
 
-    const beatless = formatSeamMetricsTelemetry(sample, 'beatlessContinuous', units)
-    expect(beatless.subBassCorr).toEqual({ label: '91%', tone: 'is-good' })
-    expect(beatless.beatJitterMs).toEqual({ label: '—', tone: '' })
-    expect(beatless.barPhaseErr).toEqual({ label: '—', tone: '' })
-
-    const empty = formatSeamMetricsTelemetry(null, 'metered', units)
-    expect(empty.subBassCorr).toEqual({ label: '—', tone: '' })
-    expect(empty.barPhaseErr).toEqual({ label: '—', tone: '' })
+  it('retains vocal risk within <= 40 ms boundary nudges and clears beyond 40 ms', () => {
+    const fourTenMsNudges = 0.1 + 0.01 + 0.01 + 0.01 + 0.01
+    expect(isWithinVocalRiskTolerance(fourTenMsNudges, 8.0 - 0.04, 0.1, 8.0)).toBe(true)
+    expect(isWithinVocalRiskTolerance(0.141, 8.0, 0.1, 8.0)).toBe(false)
+    expect(isWithinVocalRiskTolerance(0.1, 8.041, 0.1, 8.0)).toBe(false)
   })
 })

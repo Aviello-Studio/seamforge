@@ -2,16 +2,17 @@ import type React from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Crosshair, Grid3x3, Maximize2, ZoomIn, ZoomOut } from 'lucide-react'
 import type { AnalysisRegime } from '../api/types'
-import { isBarlineBeat, shouldRenderBeatGrid } from '../lib/analysis'
+import { isBarlineBeat, MIN_LOOP_GAP_SEC, shouldRenderBeatGrid } from '../lib/analysis'
 import {
   drawPeakBars,
   drawRoundedRect,
   drawTimecodeBadges,
   prepareCanvas2d,
 } from '../lib/canvas'
-import { useElementSize } from '../lib/dom'
+import { useElementSize, usePlayheadSync } from '../lib/dom'
 import { clamp, formatTime } from '../lib/format'
 import { useI18n } from '../lib/i18n'
+import { CANVAS_THEME } from '../lib/theme'
 
 export interface WaveformCanvasProps {
   peaks: [number, number][]
@@ -37,7 +38,6 @@ const RULER_H = 20
 const PAD_X = 12
 const MIN_ZOOM = 1
 const MAX_ZOOM = 64
-const MIN_LOOP_GAP = 0.1
 const HANDLE_HIT_PX = 10
 const RULER_STEPS = [0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300]
 
@@ -82,8 +82,9 @@ export function WaveformCanvas({
   const [cursor, setCursor] = useState<string>('crosshair')
 
   const dragRef = useRef<DragState | null>(null)
-  const panDragRef = useRef<{ pointerId: number; originX: number; originViewStart: number } | null>(null)
-  const lastDrawnPlayheadRef = useRef<number>(Number.NaN)
+  const panDragRef = useRef<{ pointerId: number; originX: number; originViewStart: number } | null>(
+    null,
+  )
 
   const safeDuration = Math.max(0.001, duration)
   const viewDuration = safeDuration / zoom
@@ -181,30 +182,30 @@ export function WaveformCanvas({
     const waveHalfH = Math.max(8, (waveBottom - waveTop) * 0.39)
 
     const wellGrad = ctx.createLinearGradient(0, waveTop, 0, waveBottom)
-    wellGrad.addColorStop(0, '#080a0f')
-    wellGrad.addColorStop(0.5, '#0d1018')
-    wellGrad.addColorStop(1, '#080a0f')
+    wellGrad.addColorStop(0, CANVAS_THEME.bgInset)
+    wellGrad.addColorStop(0.5, CANVAS_THEME.bgWellMid)
+    wellGrad.addColorStop(1, CANVAS_THEME.bgInset)
     ctx.fillStyle = wellGrad
     ctx.fillRect(0, 0, width, height)
 
-    ctx.fillStyle = '#12151d'
+    ctx.fillStyle = CANVAS_THEME.bgTopBar
     ctx.fillRect(0, 0, width, TOP_BAR_H)
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.06)'
+    ctx.strokeStyle = CANVAS_THEME.chromeBorder
     ctx.lineWidth = 1
     ctx.beginPath()
     ctx.moveTo(0, TOP_BAR_H - 0.5)
     ctx.lineTo(width, TOP_BAR_H - 0.5)
     ctx.stroke()
 
-    ctx.fillStyle = '#0e1118'
+    ctx.fillStyle = CANVAS_THEME.bgRuler
     ctx.fillRect(0, waveBottom, width, height - waveBottom)
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.055)'
+    ctx.strokeStyle = CANVAS_THEME.chromeBorder
     ctx.beginPath()
     ctx.moveTo(0, waveBottom + 0.5)
     ctx.lineTo(width, waveBottom + 0.5)
     ctx.stroke()
 
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.03)'
+    ctx.strokeStyle = CANVAS_THEME.gridSubtle
     ctx.beginPath()
     ctx.moveTo(plotLeft, waveMidY - waveHalfH * 0.5)
     ctx.lineTo(plotRight, waveMidY - waveHalfH * 0.5)
@@ -212,7 +213,7 @@ export function WaveformCanvas({
     ctx.lineTo(plotRight, waveMidY + waveHalfH * 0.5)
     ctx.stroke()
 
-    ctx.strokeStyle = 'rgba(236, 239, 244, 0.09)'
+    ctx.strokeStyle = CANVAS_THEME.zeroLine
     ctx.beginPath()
     ctx.moveTo(plotLeft, waveMidY)
     ctx.lineTo(plotRight, waveMidY)
@@ -230,8 +231,8 @@ export function WaveformCanvas({
         const x = Math.round(timeToX(bt)) + 0.5
         if (x < plotLeft || x > plotRight) continue
         ctx.strokeStyle = isBarlineBeat(i, barStride, downbeatOffset)
-          ? 'rgba(236, 239, 244, 0.18)'
-          : 'rgba(236, 239, 244, 0.055)'
+          ? CANVAS_THEME.barline
+          : CANVAS_THEME.beatLine
         ctx.lineWidth = 1
         ctx.beginPath()
         ctx.moveTo(x, waveTop)
@@ -240,7 +241,7 @@ export function WaveformCanvas({
       }
     }
 
-    ctx.fillStyle = 'rgba(7, 8, 10, 0.46)'
+    ctx.fillStyle = CANVAS_THEME.dimShade
     if (startX > plotLeft) {
       ctx.fillRect(plotLeft, waveTop, Math.min(plotRight, startX) - plotLeft, waveBottom - waveTop)
     }
@@ -263,14 +264,24 @@ export function WaveformCanvas({
         ctx.fillRect(x0, waveTop, zoneW, waveBottom - waveTop)
       }
 
-      drawFadeZone(start, Math.min(end, start + fadeSec), 'rgba(93, 163, 224, 0.24)', 'rgba(93, 163, 224, 0.04)')
-      drawFadeZone(Math.max(start, end - fadeSec), end, 'rgba(229, 154, 60, 0.04)', 'rgba(229, 154, 60, 0.25)')
+      drawFadeZone(
+        start,
+        Math.min(end, start + fadeSec),
+        CANVAS_THEME.headFadeStrong,
+        CANVAS_THEME.headFadeSoft,
+      )
+      drawFadeZone(
+        Math.max(start, end - fadeSec),
+        end,
+        CANVAS_THEME.tailFadeSoft,
+        CANVAS_THEME.tailFadeStrong,
+      )
     }
 
     const activeWaveGrad = ctx.createLinearGradient(0, waveTop, 0, waveBottom)
-    activeWaveGrad.addColorStop(0, '#f5f8fc')
-    activeWaveGrad.addColorStop(0.5, '#ccd6e6')
-    activeWaveGrad.addColorStop(1, '#f5f8fc')
+    activeWaveGrad.addColorStop(0, CANVAS_THEME.waveActiveEdge)
+    activeWaveGrad.addColorStop(0.5, CANVAS_THEME.waveActiveMid)
+    activeWaveGrad.addColorStop(1, CANVAS_THEME.waveActiveEdge)
 
     if (duration > 0) {
       drawPeakBars(ctx, {
@@ -285,7 +296,7 @@ export function WaveformCanvas({
         activeStart: start,
         activeEnd: end,
         activeFill: activeWaveGrad,
-        inactiveFill: '#3b4252',
+        inactiveFill: CANVAS_THEME.waveInactive,
       })
     }
 
@@ -295,10 +306,10 @@ export function WaveformCanvas({
       const stepSec = RULER_STEPS.find((s) => s >= rawStep) ?? 300
       const firstTick = Math.ceil(clampedViewStart / stepSec) * stepSec
 
-      ctx.font = '400 10px "Cascadia Mono", Consolas, monospace'
+      ctx.font = `400 10px ${CANVAS_THEME.fontMono}`
       ctx.textBaseline = 'middle'
-      ctx.fillStyle = '#6f7786'
-      ctx.strokeStyle = '#323845'
+      ctx.fillStyle = CANVAS_THEME.textMuted
+      ctx.strokeStyle = CANVAS_THEME.rulerTick
       ctx.lineWidth = 1
 
       for (let tickSec = firstTick; tickSec <= viewEnd + 1e-6; tickSec += stepSec) {
@@ -323,14 +334,14 @@ export function WaveformCanvas({
     const barLeft = clamp(startX, plotLeft, plotRight)
     const barRight = clamp(endX, plotLeft, plotRight)
     if (barRight > barLeft) {
-      ctx.fillStyle = 'rgba(229, 154, 60, 0.18)'
+      ctx.fillStyle = CANVAS_THEME.accentTopBarFill
       ctx.fillRect(barLeft, 1, barRight - barLeft, TOP_BAR_H - 2)
-      ctx.fillStyle = 'rgba(229, 154, 60, 0.65)'
+      ctx.fillStyle = CANVAS_THEME.accentTopBarLine
       ctx.fillRect(barLeft, TOP_BAR_H - 2, barRight - barLeft, 1.5)
 
       if (barRight - barLeft >= 74) {
-        ctx.font = '600 10px "Cascadia Mono", Consolas, monospace'
-        ctx.fillStyle = '#f2c17d'
+        ctx.font = `600 10px ${CANVAS_THEME.fontMono}`
+        ctx.fillStyle = CANVAS_THEME.accentLabel
         ctx.textAlign = 'center'
         ctx.textBaseline = 'middle'
         ctx.fillText(formatTime(Math.max(0, end - start)), (barLeft + barRight) / 2, TOP_BAR_H / 2)
@@ -340,7 +351,7 @@ export function WaveformCanvas({
     const drawBoundaryLine = (x: number) => {
       if (x < -12 || x > width + 12) return
       const crispX = Math.round(x) + 0.5
-      ctx.strokeStyle = '#e59a3c'
+      ctx.strokeStyle = CANVAS_THEME.accent
       ctx.lineWidth = 1.5
       ctx.beginPath()
       ctx.moveTo(crispX, 0)
@@ -351,10 +362,10 @@ export function WaveformCanvas({
       const pillH = 16
       const pillX = clamp(x - pillW / 2, 0.5, width - pillW - 0.5)
       drawRoundedRect(ctx, pillX, 3, pillW, pillH, 3)
-      ctx.fillStyle = '#e59a3c'
+      ctx.fillStyle = CANVAS_THEME.accent
       ctx.fill()
 
-      ctx.strokeStyle = '#121417'
+      ctx.strokeStyle = CANVAS_THEME.accentInk
       ctx.lineWidth = 1.2
       ctx.beginPath()
       ctx.moveTo(pillX + pillW / 2, 6.5)
@@ -399,8 +410,6 @@ export function WaveformCanvas({
     ctx.clearRect(0, 0, size.width, size.height)
 
     const current = playheadRef.current
-    lastDrawnPlayheadRef.current = current
-
     const viewEnd = clampedViewStart + viewDuration
     if (!Number.isFinite(current) || current < clampedViewStart || current > viewEnd) return
 
@@ -408,16 +417,16 @@ export function WaveformCanvas({
     const crispX = Math.round(x) + 0.5
 
     ctx.save()
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.65)'
+    ctx.shadowColor = CANVAS_THEME.playheadShadow
     ctx.shadowBlur = 4
-    ctx.strokeStyle = '#ffffff'
+    ctx.strokeStyle = CANVAS_THEME.playhead
     ctx.lineWidth = 1.5
     ctx.beginPath()
     ctx.moveTo(crispX, 0)
     ctx.lineTo(crispX, Math.max(TOP_BAR_H, size.height - RULER_H))
     ctx.stroke()
 
-    ctx.fillStyle = '#ffffff'
+    ctx.fillStyle = CANVAS_THEME.playhead
     ctx.beginPath()
     ctx.moveTo(x - 5, 0)
     ctx.lineTo(x + 5, 0)
@@ -427,26 +436,7 @@ export function WaveformCanvas({
     ctx.restore()
   }, [clampedViewStart, playheadRef, size.height, size.width, timeToX, viewDuration])
 
-  useEffect(() => {
-    drawOverlay()
-    if (isPlaying) {
-      let frameId = 0
-      const tick = () => {
-        drawOverlay()
-        frameId = window.requestAnimationFrame(tick)
-      }
-      frameId = window.requestAnimationFrame(tick)
-      return () => window.cancelAnimationFrame(frameId)
-    }
-
-    // Poll playheadRef while paused so external seeks from TransportBar redraw.
-    const intervalId = window.setInterval(() => {
-      if (Math.abs(playheadRef.current - lastDrawnPlayheadRef.current) > 0.0005) {
-        drawOverlay()
-      }
-    }, 60)
-    return () => window.clearInterval(intervalId)
-  }, [drawOverlay, isPlaying, playheadRef])
+  usePlayheadSync(isPlaying, drawOverlay, playheadRef)
 
   const hitTestMode = (x: number, y: number): DragMode => {
     const startX = timeToX(start)
@@ -514,9 +504,15 @@ export function WaveformCanvas({
     }
 
     if (drag.mode === 'start') {
-      onChangeBounds(clamp(xToTime(x), 0, Math.max(0, drag.originEnd - MIN_LOOP_GAP)), drag.originEnd)
+      onChangeBounds(
+        clamp(xToTime(x), 0, Math.max(0, drag.originEnd - MIN_LOOP_GAP_SEC)),
+        drag.originEnd,
+      )
     } else if (drag.mode === 'end') {
-      onChangeBounds(drag.originStart, clamp(xToTime(x), drag.originStart + MIN_LOOP_GAP, duration))
+      onChangeBounds(
+        drag.originStart,
+        clamp(xToTime(x), drag.originStart + MIN_LOOP_GAP_SEC, duration),
+      )
     } else if (drag.mode === 'move') {
       const deltaSec = ((x - drag.originX) / plotWidth) * viewDuration
       const span = drag.originEnd - drag.originStart
@@ -581,6 +577,30 @@ export function WaveformCanvas({
       event.currentTarget.releasePointerCapture(event.pointerId)
     }
     panDragRef.current = null
+  }
+
+  const handlePanbarKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (zoom <= 1) return
+    const step = viewDuration * (event.shiftKey ? 0.5 : 0.15)
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault()
+      setViewStart((prev) => clamp(prev - step, 0, maxViewStart))
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault()
+      setViewStart((prev) => clamp(prev + step, 0, maxViewStart))
+    } else if (event.key === 'PageUp') {
+      event.preventDefault()
+      setViewStart((prev) => clamp(prev - viewDuration * 0.8, 0, maxViewStart))
+    } else if (event.key === 'PageDown') {
+      event.preventDefault()
+      setViewStart((prev) => clamp(prev + viewDuration * 0.8, 0, maxViewStart))
+    } else if (event.key === 'Home') {
+      event.preventDefault()
+      setViewStart(0)
+    } else if (event.key === 'End') {
+      event.preventDefault()
+      setViewStart(maxViewStart)
+    }
   }
 
   const thumbLeftPct = (clampedViewStart / safeDuration) * 100
@@ -678,6 +698,7 @@ export function WaveformCanvas({
 
       <div className="waveform-well">
         <div
+          id="waveform-stage"
           ref={stageRef}
           className="waveform-stage"
           style={{ cursor }}
@@ -695,11 +716,14 @@ export function WaveformCanvas({
             ref={panbarRef}
             className="waveform-panbar"
             role="scrollbar"
+            tabIndex={0}
+            aria-controls="waveform-stage"
             aria-label={t.waveformPanbarAria}
             aria-orientation="horizontal"
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={Math.round(thumbLeftPct)}
+            onKeyDown={handlePanbarKeyDown}
             onPointerDown={handlePanbarPointerDown}
             onPointerMove={handlePanbarPointerMove}
             onPointerUp={endPanDrag}

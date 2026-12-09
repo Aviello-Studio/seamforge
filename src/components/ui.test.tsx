@@ -1,13 +1,19 @@
-import { useRef } from 'react'
+import { useRef, useState } from 'react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it, vi } from 'vitest'
-import type { AudioSummary, ExportMode, LoopCandidate } from '../api/types'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { AudioSummary, ExportMode, LoopCandidate, WavFormat } from '../api/types'
 import { I18nProvider } from '../lib/i18n'
 import { CandidateSidebar } from './CandidateSidebar'
-import { SeamInspector } from './SeamInspector'
+import { ConfirmDialog } from './ConfirmDialog'
+import { computeCrossfadeGuideGain, SeamInspector } from './SeamInspector'
 import { TitleBar } from './TitleBar'
 import { TransportBar } from './TransportBar'
 import { WaveformCanvas } from './WaveformCanvas'
+
+afterEach(() => {
+  cleanup()
+})
 
 const SAMPLE_AUDIO: AudioSummary = {
   fileName: 'midnight-pulse.wav',
@@ -176,7 +182,6 @@ describe('SeamInspector SSR smoke', () => {
             loopDuration: 8.5,
           }}
           seamMetrics={SAMPLE_CANDIDATE.seamMetrics}
-          regime="metered"
           start={2.0}
           end={10.5}
           duration={20.0}
@@ -211,7 +216,6 @@ describe('SeamInspector SSR smoke', () => {
         <SeamInspector
           preview={null}
           seamMetrics={{ ...SAMPLE_CANDIDATE.seamMetrics, vocalCutRisk: 0.05 }}
-          regime="beatlessContinuous"
           start={2.0}
           end={3.0}
           duration={10}
@@ -386,5 +390,141 @@ describe('TransportBar SSR smoke', () => {
     )
     expect(genericHtml).toContain('Audio output device unavailable')
     expect(genericHtml).not.toContain('Audio output device unavailable:')
+  })
+
+  it('supports arrow-key navigation and focus movement across export radio groups', () => {
+    function InteractiveTransport() {
+      const playheadRef = useRef(2.0)
+      const loopOffsetRef = useRef(0.5)
+      const [mode, setMode] = useState<ExportMode>('loopOnly')
+      const [format, setFormat] = useState<WavFormat>('pcm24')
+      return (
+        <I18nProvider initialLocale="en">
+          <TransportBar
+            isPlaying={false}
+            audioAvailable={true}
+            playheadRef={playheadRef}
+            loopOffsetRef={loopOffsetRef}
+            start={1.0}
+            end={9.0}
+            loopDuration={8.0}
+            volume={0.85}
+            muted={false}
+            exportMode={mode}
+            exportFormat={format}
+            exporting={false}
+            disabled={false}
+            statusText=""
+            defaultExportMenuOpen={true}
+            onTogglePlay={vi.fn()}
+            onAuditionSeam={vi.fn()}
+            onSeek={vi.fn()}
+            onChangeVolume={vi.fn()}
+            onToggleMute={vi.fn()}
+            onChangeExportMode={setMode}
+            onChangeExportFormat={setFormat}
+            onExport={vi.fn()}
+          />
+        </I18nProvider>
+      )
+    }
+
+    render(<InteractiveTransport />)
+    const loopOnlyRadio = screen.getByRole('radio', { name: /Loop only/i })
+    const taggedRadio = screen.getByRole('radio', { name: /Intro \+ Loop \(1 tagged file\)/i })
+    loopOnlyRadio.focus()
+    fireEvent.keyDown(loopOnlyRadio, { key: 'ArrowDown' })
+    expect(taggedRadio.getAttribute('aria-checked')).toBe('true')
+    expect(document.activeElement).toBe(taggedRadio)
+
+    const pcm24Radio = screen.getByRole('radio', { name: '24-bit' })
+    const float32Radio = screen.getByRole('radio', { name: '32-bit float' })
+    pcm24Radio.focus()
+    fireEvent.keyDown(pcm24Radio, { key: 'ArrowRight' })
+    expect(float32Radio.getAttribute('aria-checked')).toBe('true')
+    expect(document.activeElement).toBe(float32Radio)
+  })
+})
+
+describe('computeCrossfadeGuideGain', () => {
+  it('uses Hann raised-cosine S-curve for constantGain and quarter-sine/cosine for equalPower', () => {
+    expect(computeCrossfadeGuideGain(0, 'constantGain', true)).toBeCloseTo(0, 6)
+    expect(computeCrossfadeGuideGain(0, 'constantGain', false)).toBeCloseTo(1, 6)
+    expect(computeCrossfadeGuideGain(0.5, 'constantGain', true)).toBeCloseTo(0.5, 6)
+    expect(computeCrossfadeGuideGain(0.5, 'constantGain', false)).toBeCloseTo(0.5, 6)
+    expect(computeCrossfadeGuideGain(1, 'constantGain', true)).toBeCloseTo(1, 6)
+    expect(computeCrossfadeGuideGain(1, 'constantGain', false)).toBeCloseTo(0, 6)
+
+    const quarterIn = computeCrossfadeGuideGain(0.25, 'constantGain', true)
+    const quarterOut = computeCrossfadeGuideGain(0.25, 'constantGain', false)
+    expect(quarterIn).toBeCloseTo(0.5 - 0.5 * Math.cos(0.25 * Math.PI), 6)
+    expect(quarterIn).toBeLessThan(0.25)
+    expect(quarterIn + quarterOut).toBeCloseTo(1, 6)
+
+    const epIn = computeCrossfadeGuideGain(0.3, 'equalPower', true)
+    const epOut = computeCrossfadeGuideGain(0.3, 'equalPower', false)
+    expect(epIn).toBeCloseTo(Math.sin(0.3 * Math.PI * 0.5), 6)
+    expect(epOut).toBeCloseTo(Math.cos(0.3 * Math.PI * 0.5), 6)
+    expect(epIn * epIn + epOut * epOut).toBeCloseTo(1, 6)
+  })
+})
+
+describe('WaveformCanvas panbar keyboard navigation and ConfirmDialog non-danger focus', () => {
+  it('pans zoomed waveform scrollbar via ArrowRight and ArrowLeft', () => {
+    function InteractiveWaveform() {
+      const playheadRef = useRef(0)
+      return (
+        <I18nProvider initialLocale="en">
+          <WaveformCanvas
+            peaks={[
+              [-0.5, 0.5],
+              [-0.4, 0.4],
+            ]}
+            duration={20}
+            start={2}
+            end={10}
+            crossfadeMs={40}
+            playheadRef={playheadRef}
+            isPlaying={false}
+            beatTimes={[0.5, 1.0, 1.5, 2.0]}
+            regime="metered"
+            showBeats={true}
+            onChangeBounds={vi.fn()}
+            onSeek={vi.fn()}
+            onToggleBeats={vi.fn()}
+          />
+        </I18nProvider>
+      )
+    }
+
+    render(<InteractiveWaveform />)
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
+
+    const panbar = screen.getByRole('scrollbar', { name: 'Waveform navigation' })
+    expect(panbar.tabIndex).toBe(0)
+    const initialVal = Number(panbar.getAttribute('aria-valuenow'))
+    fireEvent.keyDown(panbar, { key: 'ArrowRight' })
+    const movedRightVal = Number(panbar.getAttribute('aria-valuenow'))
+    expect(movedRightVal).toBeGreaterThan(initialVal)
+
+    fireEvent.keyDown(panbar, { key: 'ArrowLeft' })
+    expect(Number(panbar.getAttribute('aria-valuenow'))).toBeLessThan(movedRightVal)
+  })
+
+  it('focuses Confirm button initially when danger is false on ConfirmDialog', () => {
+    render(
+      <I18nProvider initialLocale="en">
+        <ConfirmDialog
+          title="Open a new file?"
+          description="Replace current track"
+          confirmLabel="Open new file"
+          danger={false}
+          onConfirm={vi.fn()}
+          onCancel={vi.fn()}
+        />
+      </I18nProvider>,
+    )
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Open new file' }))
   })
 })

@@ -1,0 +1,345 @@
+import { useCallback, useEffect, useReducer, useRef } from 'react'
+import { isTauriRuntime, parseBackendError, updateLoopParams } from '../api/backend'
+import type {
+  AnalysisMode,
+  AnalysisResult,
+  AnalysisStageKey,
+  AudioSummary,
+  CrossfadeCurve,
+  LoopCandidate,
+  SeamMetrics,
+  SeamPreviewData,
+} from '../api/types'
+import {
+  computeMaxCrossfadeMs,
+  DEFAULT_CROSSFADE_MS,
+  isWithinVocalRiskTolerance,
+  MIN_CROSSFADE_MS,
+  MIN_LOOP_GAP_SEC,
+} from './analysis'
+import { clamp } from './format'
+
+export interface SeamMetricAnchor {
+  start: number
+  end: number
+  seamMetrics: SeamMetrics
+}
+
+export interface LoopSessionState {
+  audio: AudioSummary | null
+  pendingAudio: AudioSummary | null
+  isLoadingFile: boolean
+  loadError: string | null
+  start: number
+  end: number
+  crossfadeMs: number
+  curve: CrossfadeCurve
+  seamPreview: SeamPreviewData | null
+  analyzing: boolean
+  analysisMode: AnalysisMode
+  progress: number
+  progressStage: AnalysisStageKey | ''
+  analysis: AnalysisResult | null
+  selectedCandidateId: number | null
+  metricAnchor: SeamMetricAnchor | null
+}
+
+export const INITIAL_LOOP_SESSION_STATE: LoopSessionState = {
+  audio: null,
+  pendingAudio: null,
+  isLoadingFile: false,
+  loadError: null,
+  start: 0,
+  end: 0,
+  crossfadeMs: DEFAULT_CROSSFADE_MS,
+  curve: 'equalPower',
+  seamPreview: null,
+  analyzing: false,
+  analysisMode: 'auto',
+  progress: 0,
+  progressStage: '',
+  analysis: null,
+  selectedCandidateId: null,
+  metricAnchor: null,
+}
+
+export type LoopSessionAction =
+  | { type: 'FILE_LOAD_STARTED' }
+  | { type: 'FILE_LOAD_SUCCEEDED'; summary: AudioSummary }
+  | { type: 'FILE_LOAD_FAILED'; error: string }
+  | { type: 'LOAD_ERROR_SET'; error: string | null }
+  | { type: 'TRIM_CANCELLED' }
+  | { type: 'TRIM_APPLIED'; audio: AudioSummary }
+  | { type: 'PROJECT_CLEARED' }
+  | { type: 'ANALYSIS_MODE_CHANGED'; mode: AnalysisMode }
+  | { type: 'ANALYSIS_STARTED'; mode: AnalysisMode }
+  | { type: 'ANALYSIS_PROGRESS'; progress: number; stage: AnalysisStageKey }
+  | { type: 'ANALYSIS_SUCCEEDED'; result: AnalysisResult }
+  | { type: 'ANALYSIS_STOPPED' }
+  | { type: 'CANDIDATE_APPLIED'; candidate: LoopCandidate }
+  | { type: 'BOUNDS_CHANGED'; start: number; end: number; crossfadeMs: number }
+  | { type: 'CROSSFADE_CHANGED'; crossfadeMs: number }
+  | { type: 'CURVE_CHANGED'; curve: CrossfadeCurve }
+  | { type: 'SEAM_PREVIEW_UPDATED'; preview: SeamPreviewData | null }
+
+export function loopSessionReducer(
+  state: LoopSessionState,
+  action: LoopSessionAction,
+): LoopSessionState {
+  switch (action.type) {
+    case 'FILE_LOAD_STARTED':
+      return {
+        ...state,
+        isLoadingFile: true,
+        loadError: null,
+        analyzing: false,
+        progress: 0,
+        progressStage: '',
+      }
+    case 'FILE_LOAD_SUCCEEDED':
+      return {
+        ...state,
+        isLoadingFile: false,
+        loadError: null,
+        pendingAudio: action.summary,
+      }
+    case 'FILE_LOAD_FAILED':
+      return {
+        ...state,
+        isLoadingFile: false,
+        loadError: action.error,
+      }
+    case 'LOAD_ERROR_SET':
+      return {
+        ...state,
+        loadError: action.error,
+      }
+    case 'TRIM_CANCELLED':
+      return {
+        ...state,
+        pendingAudio: null,
+      }
+    case 'TRIM_APPLIED':
+      return {
+        ...state,
+        pendingAudio: null,
+        audio: action.audio,
+        loadError: null,
+        start: 0,
+        end: action.audio.duration,
+        crossfadeMs: DEFAULT_CROSSFADE_MS,
+        curve: 'equalPower',
+        seamPreview: null,
+        analyzing: false,
+        progress: 0,
+        progressStage: '',
+        analysis: null,
+        selectedCandidateId: null,
+        metricAnchor: null,
+      }
+    case 'PROJECT_CLEARED':
+      return {
+        ...INITIAL_LOOP_SESSION_STATE,
+        analysisMode: state.analysisMode,
+      }
+    case 'ANALYSIS_MODE_CHANGED':
+      return {
+        ...state,
+        analysisMode: action.mode,
+      }
+    case 'ANALYSIS_STARTED':
+      return {
+        ...state,
+        analysisMode: action.mode,
+        analyzing: true,
+        progress: 0.02,
+        progressStage: 'preparing',
+      }
+    case 'ANALYSIS_PROGRESS':
+      if (!state.analyzing) return state
+      return {
+        ...state,
+        progress: action.progress,
+        progressStage: action.stage,
+      }
+    case 'ANALYSIS_SUCCEEDED':
+      return {
+        ...state,
+        analysis: action.result,
+        ...(action.result.candidates.length === 0
+          ? { selectedCandidateId: null, metricAnchor: null }
+          : null),
+      }
+    case 'ANALYSIS_STOPPED':
+      return {
+        ...state,
+        analyzing: false,
+        progress: 0,
+        progressStage: '',
+      }
+    case 'CANDIDATE_APPLIED':
+      return {
+        ...state,
+        selectedCandidateId: action.candidate.id,
+        start: action.candidate.start,
+        end: action.candidate.end,
+        crossfadeMs: action.candidate.crossfadeMs,
+        curve: action.candidate.curve,
+        metricAnchor: {
+          start: action.candidate.start,
+          end: action.candidate.end,
+          seamMetrics: action.candidate.seamMetrics,
+        },
+      }
+    case 'BOUNDS_CHANGED': {
+      const keepMetrics =
+        state.metricAnchor !== null &&
+        isWithinVocalRiskTolerance(
+          action.start,
+          action.end,
+          state.metricAnchor.start,
+          state.metricAnchor.end,
+        )
+      return {
+        ...state,
+        start: action.start,
+        end: action.end,
+        crossfadeMs: action.crossfadeMs,
+        selectedCandidateId: null,
+        metricAnchor: keepMetrics ? state.metricAnchor : null,
+      }
+    }
+    case 'CROSSFADE_CHANGED':
+      return {
+        ...state,
+        crossfadeMs: action.crossfadeMs,
+        selectedCandidateId: null,
+      }
+    case 'CURVE_CHANGED':
+      return {
+        ...state,
+        curve: action.curve,
+        selectedCandidateId: null,
+      }
+    case 'SEAM_PREVIEW_UPDATED':
+      return {
+        ...state,
+        seamPreview: action.preview,
+      }
+  }
+}
+
+const EMPTY_CANDIDATES: LoopCandidate[] = []
+const EMPTY_BEATS: number[] = []
+const SEAM_DEBOUNCE_MS = 45
+
+export function useLoopSession(onSeamError: (message: string) => void) {
+  const [session, dispatch] = useReducer(loopSessionReducer, INITIAL_LOOP_SESSION_STATE)
+  const analysisRunIdRef = useRef(0)
+  const seamUpdateTimerRef = useRef<number | null>(null)
+  const seamRequestIdRef = useRef(0)
+  const onSeamErrorRef = useRef(onSeamError)
+  onSeamErrorRef.current = onSeamError
+
+  const clearSeamTimer = useCallback(() => {
+    if (seamUpdateTimerRef.current !== null) {
+      window.clearTimeout(seamUpdateTimerRef.current)
+      seamUpdateTimerRef.current = null
+    }
+  }, [])
+
+  const invalidateSeamSync = useCallback(() => {
+    seamRequestIdRef.current += 1
+    clearSeamTimer()
+  }, [clearSeamTimer])
+
+  const nextAnalysisRunId = useCallback(() => {
+    analysisRunIdRef.current += 1
+    return analysisRunIdRef.current
+  }, [])
+
+  const isCurrentAnalysisRun = useCallback((runId: number) => {
+    return runId === analysisRunIdRef.current
+  }, [])
+
+  const syncSeamNow = useCallback(
+    async (
+      nextStart: number,
+      nextEnd: number,
+      nextFadeMs: number,
+      nextCurve: CrossfadeCurve,
+    ) => {
+      clearSeamTimer()
+      if (!isTauriRuntime()) return
+      const reqId = ++seamRequestIdRef.current
+      try {
+        const preview = await updateLoopParams(nextStart, nextEnd, nextFadeMs, nextCurve)
+        if (reqId === seamRequestIdRef.current) {
+          dispatch({ type: 'SEAM_PREVIEW_UPDATED', preview })
+        }
+      } catch (error) {
+        if (reqId === seamRequestIdRef.current) {
+          onSeamErrorRef.current(parseBackendError(error).message)
+        }
+      }
+    },
+    [clearSeamTimer],
+  )
+
+  const scheduleSeamSync = useCallback(
+    (nextStart: number, nextEnd: number, nextFadeMs: number, nextCurve: CrossfadeCurve) => {
+      clearSeamTimer()
+      seamUpdateTimerRef.current = window.setTimeout(() => {
+        seamUpdateTimerRef.current = null
+        void syncSeamNow(nextStart, nextEnd, nextFadeMs, nextCurve)
+      }, SEAM_DEBOUNCE_MS)
+    },
+    [clearSeamTimer, syncSeamNow],
+  )
+
+  useEffect(() => {
+    return () => {
+      clearSeamTimer()
+    }
+  }, [clearSeamTimer])
+
+  const candidates = session.analysis?.candidates ?? EMPTY_CANDIDATES
+  const beatTimes = session.analysis?.beatTimes ?? EMPTY_BEATS
+  const duration = session.audio?.duration ?? 0
+  const maxCrossfadeMs = computeMaxCrossfadeMs(session.start, session.end)
+  const effectiveCrossfadeMs = clamp(session.crossfadeMs, MIN_CROSSFADE_MS, maxCrossfadeMs)
+  const loopDuration =
+    session.seamPreview?.loopDuration ??
+    Math.max(0, session.end - session.start - effectiveCrossfadeMs / 1000)
+  const activeSeamMetrics = session.metricAnchor?.seamMetrics ?? null
+
+  const updateBounds = useCallback(
+    (nextStart: number, nextEnd: number) => {
+      if (!session.audio) return
+      const s = clamp(nextStart, 0, Math.max(0, session.audio.duration - MIN_LOOP_GAP_SEC))
+      const e = clamp(nextEnd, s + MIN_LOOP_GAP_SEC, session.audio.duration)
+      const nextFade = clamp(session.crossfadeMs, MIN_CROSSFADE_MS, computeMaxCrossfadeMs(s, e))
+      dispatch({ type: 'BOUNDS_CHANGED', start: s, end: e, crossfadeMs: nextFade })
+      scheduleSeamSync(s, e, nextFade, session.curve)
+    },
+    [scheduleSeamSync, session.audio, session.crossfadeMs, session.curve],
+  )
+
+  return {
+    session,
+    dispatch,
+    candidates,
+    beatTimes,
+    duration,
+    maxCrossfadeMs,
+    effectiveCrossfadeMs,
+    loopDuration,
+    activeSeamMetrics,
+    invalidateSeamSync,
+    nextAnalysisRunId,
+    isCurrentAnalysisRun,
+    syncSeamNow,
+    scheduleSeamSync,
+    updateBounds,
+  }
+}

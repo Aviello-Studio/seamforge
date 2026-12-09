@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { AlertTriangle, X } from 'lucide-react'
+import { useModalFocusTrap } from '../lib/dom'
 import { useI18n } from '../lib/i18n'
 
 export interface ConfirmDialogProps {
@@ -24,17 +25,20 @@ export function ConfirmDialog({
   onCancel,
 }: ConfirmDialogProps) {
   const { t } = useI18n()
+  const dialogRef = useRef<HTMLElement | null>(null)
+  const cancelButtonRef = useRef<HTMLButtonElement | null>(null)
   const confirmButtonRef = useRef<HTMLButtonElement | null>(null)
   const resolvedCancelLabel = cancelLabel ?? t.confirmCancelDefault
 
-  useEffect(() => {
-    confirmButtonRef.current?.focus()
-  }, [])
+  useModalFocusTrap(dialogRef, {
+    initialFocusRef: danger ? cancelButtonRef : confirmButtonRef,
+  })
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.code === 'Escape') {
         event.preventDefault()
+        event.stopPropagation()
         onCancel()
       } else if (event.code === 'Enter' && !event.repeat) {
         const active = document.activeElement
@@ -49,18 +53,20 @@ export function ConfirmDialog({
 
   return (
     <div
-      className="modal-backdrop"
+      className="modal-backdrop modal-backdrop--confirm"
       role="presentation"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onCancel()
       }}
     >
       <section
+        ref={dialogRef}
         className="confirm-modal"
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="confirm-dialog-title"
         aria-describedby="confirm-dialog-desc"
+        tabIndex={-1}
       >
         <header className="confirm-header">
           <div className="confirm-header-info">
@@ -87,7 +93,7 @@ export function ConfirmDialog({
         </div>
 
         <footer className="confirm-footer">
-          <button type="button" className="btn btn--secondary" onClick={onCancel}>
+          <button ref={cancelButtonRef} type="button" className="btn" onClick={onCancel}>
             {resolvedCancelLabel}
           </button>
           <button

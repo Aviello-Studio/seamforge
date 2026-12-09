@@ -17,18 +17,12 @@ export type AnalysisStageKey =
 export type BackendErrorKind =
   | 'io'
   | 'decode'
-  | 'dsp'
   | 'noAudioLoaded'
   | 'noLoopRendered'
   | 'invalidParams'
   | 'audioDevice'
   | 'cancelled'
   | 'internal'
-
-export interface BackendError {
-  kind: BackendErrorKind
-  message: string
-}
 
 export type AnalysisMode = 'auto' | 'rhythmic' | 'vocal' | 'ambient'
 
@@ -106,7 +100,7 @@ export interface AnalysisResult {
 
 export interface AnalysisProgressEvent {
   progress: number
-  stage: string
+  stage: AnalysisStageKey
 }
 
 export interface SeamPreviewData {

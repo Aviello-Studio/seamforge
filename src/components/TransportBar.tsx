@@ -1,5 +1,5 @@
 import type React from 'react'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Check,
   ChevronUp,
@@ -13,6 +13,7 @@ import {
   Tag,
 } from 'lucide-react'
 import type { ExportMode, WavFormat } from '../api/types'
+import { usePlayheadSync } from '../lib/dom'
 import { clamp, formatTime } from '../lib/format'
 import { useI18n } from '../lib/i18n'
 import { VolumeControl } from './VolumeControl'
@@ -42,6 +43,15 @@ export interface TransportBarProps {
   onChangeExportMode: (mode: ExportMode) => void
   onChangeExportFormat: (format: WavFormat) => void
   onExport: () => void
+}
+
+function nextRadioIndex(key: string, current: number, count: number): number | null {
+  if (count <= 0) return null
+  if (key === 'ArrowDown' || key === 'ArrowRight') return (current + 1) % count
+  if (key === 'ArrowUp' || key === 'ArrowLeft') return (current - 1 + count) % count
+  if (key === 'Home') return 0
+  if (key === 'End') return count - 1
+  return null
 }
 
 export function TransportBar({
@@ -74,9 +84,10 @@ export function TransportBar({
   const currentTimeElRef = useRef<HTMLSpanElement | null>(null)
   const scrubberInputRef = useRef<HTMLInputElement | null>(null)
   const exportWrapRef = useRef<HTMLDivElement | null>(null)
+  const exportTriggerRef = useRef<HTMLButtonElement | null>(null)
+  const modeRadioRefs = useRef<(HTMLButtonElement | null)[]>([])
+  const formatRadioRefs = useRef<(HTMLButtonElement | null)[]>([])
   const isScrubbingRef = useRef(false)
-  const lastSyncedPosRef = useRef<number>(Number.NaN)
-  const lastSyncedOffsetRef = useRef<number>(Number.NaN)
   const [exportMenuOpen, setExportMenuOpen] = useState(defaultExportMenuOpen)
 
   useEffect(() => {
@@ -96,7 +107,11 @@ export function TransportBar({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault()
+        const hadFocusInside = exportWrapRef.current?.contains(document.activeElement) ?? false
         setExportMenuOpen(false)
+        if (hadFocusInside) {
+          exportTriggerRef.current?.focus()
+        }
       }
     }
     window.addEventListener('pointerdown', onPointerDown)
@@ -107,53 +122,24 @@ export function TransportBar({
     }
   }, [exportMenuOpen])
 
-  useEffect(() => {
+  const syncDomFromPlayhead = useCallback(() => {
     const safeEnd = Math.max(start + 0.01, end)
     const maxOffset = Math.max(0, loopDuration)
+    const pos = clamp(playheadRef.current, start, safeEnd)
+    const offset = clamp(loopOffsetRef.current, 0, maxOffset)
 
-    const readPlayhead = () => ({
-      pos: clamp(playheadRef.current, start, safeEnd),
-      offset: clamp(loopOffsetRef.current, 0, maxOffset),
-    })
-
-    const syncDomFromPlayhead = () => {
-      const { pos, offset } = readPlayhead()
-      lastSyncedPosRef.current = pos
-      lastSyncedOffsetRef.current = offset
-
-      if (currentTimeElRef.current) {
-        currentTimeElRef.current.textContent = formatTime(offset)
-      }
-      if (scrubberInputRef.current && !isScrubbingRef.current) {
-        scrubberInputRef.current.value = pos.toFixed(3)
-        const span = Math.max(0.001, safeEnd - start)
-        const pct = clamp(((pos - start) / span) * 100, 0, 100)
-        scrubberInputRef.current.style.setProperty('--range-progress', `${pct.toFixed(1)}%`)
-      }
+    if (currentTimeElRef.current) {
+      currentTimeElRef.current.textContent = formatTime(offset)
     }
-
-    syncDomFromPlayhead()
-    if (isPlaying) {
-      let frameId = 0
-      const tick = () => {
-        syncDomFromPlayhead()
-        frameId = window.requestAnimationFrame(tick)
-      }
-      frameId = window.requestAnimationFrame(tick)
-      return () => window.cancelAnimationFrame(frameId)
+    if (scrubberInputRef.current && !isScrubbingRef.current) {
+      scrubberInputRef.current.value = pos.toFixed(3)
+      const span = Math.max(0.001, safeEnd - start)
+      const pct = clamp(((pos - start) / span) * 100, 0, 100)
+      scrubberInputRef.current.style.setProperty('--range-progress', `${pct.toFixed(1)}%`)
     }
+  }, [end, loopDuration, loopOffsetRef, playheadRef, start])
 
-    const intervalId = window.setInterval(() => {
-      const { pos, offset } = readPlayhead()
-      if (
-        Math.abs(pos - lastSyncedPosRef.current) > 0.0005 ||
-        Math.abs(offset - lastSyncedOffsetRef.current) > 0.0005
-      ) {
-        syncDomFromPlayhead()
-      }
-    }, 60)
-    return () => window.clearInterval(intervalId)
-  }, [end, isPlaying, loopDuration, loopOffsetRef, playheadRef, start])
+  usePlayheadSync(isPlaying, syncDomFromPlayhead, playheadRef, loopOffsetRef)
 
   const safeMax = Math.max(start + 0.01, end)
   const initialPos = clamp(playheadRef.current, start, safeMax)
@@ -215,12 +201,31 @@ export function TransportBar({
       ? `${t.transportAudioUnavailable}: ${audioError.trim()}`
       : t.transportAudioUnavailable
 
+  const handleModeRadioKeyDown = (index: number, event: React.KeyboardEvent<HTMLButtonElement>) => {
+    const nextIdx = nextRadioIndex(event.key, index, exportModeOptions.length)
+    if (nextIdx === null) return
+    event.preventDefault()
+    onChangeExportMode(exportModeOptions[nextIdx].mode)
+    modeRadioRefs.current[nextIdx]?.focus()
+  }
+
+  const handleFormatRadioKeyDown = (
+    index: number,
+    event: React.KeyboardEvent<HTMLButtonElement>,
+  ) => {
+    const nextIdx = nextRadioIndex(event.key, index, wavFormatOptions.length)
+    if (nextIdx === null) return
+    event.preventDefault()
+    onChangeExportFormat(wavFormatOptions[nextIdx].format)
+    formatRadioRefs.current[nextIdx]?.focus()
+  }
+
   return (
     <footer className="transport-bar" aria-label={t.transportRegionAria}>
       <div className="transport-controls">
         <button
           type="button"
-          className={`btn btn--secondary transport-play-btn ${isPlaying ? 'is-playing' : ''}`}
+          className={`btn transport-play-btn ${isPlaying ? 'is-playing' : ''}`}
           onClick={onTogglePlay}
           disabled={disabled || !audioAvailable}
           title={!audioAvailable ? audioUnavailableDetail : t.transportPlayTitle}
@@ -319,8 +324,9 @@ export function TransportBar({
       <div className="transport-export" ref={exportWrapRef}>
         <div className="export-popover-anchor">
           <button
+            ref={exportTriggerRef}
             type="button"
-            className={`btn btn--secondary export-options-trigger ${exportMenuOpen ? 'is-open' : ''}`}
+            className={`btn export-options-trigger ${exportMenuOpen ? 'is-open' : ''}`}
             disabled={disabled || exporting}
             aria-label={t.transportExportModeAria}
             title={t.transportExportModeTitle}
@@ -351,17 +357,22 @@ export function TransportBar({
               <div className="export-popover-section">
                 <div className="export-popover-heading">{t.transportExportSectionMode}</div>
                 <div className="export-mode-list" role="radiogroup" aria-label={t.transportExportModeAria}>
-                  {exportModeOptions.map((opt) => {
+                  {exportModeOptions.map((opt, index) => {
                     const Icon = opt.icon
                     const isSelected = exportMode === opt.mode
                     return (
                       <button
                         key={opt.mode}
+                        ref={(el) => {
+                          modeRadioRefs.current[index] = el
+                        }}
                         type="button"
                         role="radio"
+                        tabIndex={isSelected ? 0 : -1}
                         aria-checked={isSelected}
                         className={`export-mode-card ${isSelected ? 'is-selected' : ''}`}
                         onClick={() => onChangeExportMode(opt.mode)}
+                        onKeyDown={(event) => handleModeRadioKeyDown(index, event)}
                       >
                         <div className="export-mode-card-head">
                           <span className="export-mode-card-title">
@@ -392,18 +403,31 @@ export function TransportBar({
 
               <div className="export-popover-section">
                 <div className="export-popover-heading">{t.transportExportSectionQuality}</div>
-                <div className="export-quality-toggle" role="group" aria-label={t.transportWavFormatAria}>
-                  {wavFormatOptions.map((opt) => (
-                    <button
-                      key={opt.format}
-                      type="button"
-                      className={`export-quality-btn ${exportFormat === opt.format ? 'is-active' : ''}`}
-                      aria-pressed={exportFormat === opt.format}
-                      onClick={() => onChangeExportFormat(opt.format)}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
+                <div
+                  className="export-quality-toggle"
+                  role="radiogroup"
+                  aria-label={t.transportWavFormatAria}
+                >
+                  {wavFormatOptions.map((opt, index) => {
+                    const isSelected = exportFormat === opt.format
+                    return (
+                      <button
+                        key={opt.format}
+                        ref={(el) => {
+                          formatRadioRefs.current[index] = el
+                        }}
+                        type="button"
+                        role="radio"
+                        tabIndex={isSelected ? 0 : -1}
+                        className={`export-quality-btn ${isSelected ? 'is-active' : ''}`}
+                        aria-checked={isSelected}
+                        onClick={() => onChangeExportFormat(opt.format)}
+                        onKeyDown={(event) => handleFormatRadioKeyDown(index, event)}
+                      >
+                        {opt.label}
+                      </button>
+                    )
+                  })}
                 </div>
                 <p className="export-quality-hint">{activeFormat.hint}</p>
               </div>

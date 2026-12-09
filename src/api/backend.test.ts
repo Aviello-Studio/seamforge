@@ -16,7 +16,6 @@ describe('parseBackendError', () => {
     const allKinds: BackendErrorKind[] = [
       'io',
       'decode',
-      'dsp',
       'noAudioLoaded',
       'noLoopRendered',
       'invalidParams',

@@ -1,4 +1,5 @@
 import { AlertCircle, FolderOpen, Loader2, Upload } from 'lucide-react'
+import { SUPPORTED_MEDIA_HINT } from '../api/backend'
 import appIcon from '../assets/app-icon.svg'
 import { useI18n } from '../lib/i18n'
 
@@ -51,7 +52,7 @@ export function EmptyDropzone({
               : t.emptyDefaultTitle}
         </h1>
 
-        <p className="empty-formats">WAV, FLAC, MP3, OGG, M4A, AAC · MP4, MOV, MKV, WebM, AVI</p>
+        <p className="empty-formats">{SUPPORTED_MEDIA_HINT}</p>
 
         <button
           type="button"

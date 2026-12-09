@@ -1,4 +1,5 @@
 import { clamp, formatTime } from './format'
+import { CANVAS_THEME } from './theme'
 
 export function prepareCanvas2d(
   canvas: HTMLCanvasElement | null,
@@ -117,7 +118,7 @@ export function drawTimecodeBadges(ctx: CanvasRenderingContext2D, opts: Timecode
   const badgeH = 17
   const gap = 4
 
-  ctx.font = '500 10px "Cascadia Mono", Consolas, monospace'
+  ctx.font = `500 10px ${CANVAS_THEME.fontMono}`
   const startLabel = formatTime(startSec)
   const endLabel = formatTime(endSec)
   const startW = Math.ceil(ctx.measureText(startLabel).width) + padX * 2
@@ -142,13 +143,13 @@ export function drawTimecodeBadges(ctx: CanvasRenderingContext2D, opts: Timecode
 
   const drawBadge = (x: number, w: number, text: string) => {
     drawRoundedRect(ctx, x, badgeY, w, badgeH, 4)
-    ctx.fillStyle = 'rgba(18, 20, 23, 0.9)'
+    ctx.fillStyle = CANVAS_THEME.badgeBg
     ctx.fill()
-    ctx.strokeStyle = 'rgba(229, 154, 60, 0.5)'
+    ctx.strokeStyle = CANVAS_THEME.badgeBorder
     ctx.lineWidth = 1
     ctx.stroke()
 
-    ctx.fillStyle = '#eceff4'
+    ctx.fillStyle = CANVAS_THEME.textPrimary
     ctx.textAlign = 'left'
     ctx.textBaseline = 'middle'
     ctx.fillText(text, x + padX, badgeY + badgeH / 2 + 0.5)

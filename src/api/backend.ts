@@ -20,7 +20,6 @@ import type {
 const BACKEND_ERROR_KINDS: ReadonlySet<BackendErrorKind> = new Set([
   'io',
   'decode',
-  'dsp',
   'noAudioLoaded',
   'noLoopRendered',
   'invalidParams',
@@ -74,6 +73,8 @@ export function parseBackendError(err: unknown): ParsedBackendError {
 export const AUDIO_EXTENSIONS = ['wav', 'flac', 'mp3', 'ogg', 'm4a', 'aac', 'aiff', 'aif', 'opus', 'wma']
 export const VIDEO_EXTENSIONS = ['mp4', 'mov', 'mkv', 'webm', 'avi', 'wmv', 'm4v', '3gp', 'mpeg', 'mpg']
 export const MEDIA_EXTENSIONS = [...AUDIO_EXTENSIONS, ...VIDEO_EXTENSIONS]
+export const SUPPORTED_MEDIA_HINT =
+  'WAV, FLAC, MP3, OGG, M4A, AAC, AIFF, Opus, WMA · MP4, MOV, MKV, WebM, AVI, WMV, M4V, 3GP, MPEG'
 
 export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window

@@ -1,0 +1,50 @@
+:root {
+  --bg-canvas: #0b0d12;
+  --bg-panel: #141720;
+  --bg-panel-top: #1a1e2a;
+  --bg-elevated: #212634;
+  --bg-inset: #080a0f;
+  --bg-hover: #293042;
+  --bg-active: #323a4f;
+
+  --border-subtle: rgba(255, 255, 255, 0.068);
+  --border-default: rgba(255, 255, 255, 0.115);
+  --border-strong: rgba(255, 255, 255, 0.19);
+
+  --text-primary: #f0f3f8;
+  --text-secondary: #a4aec0;
+  --text-muted: #6e788a;
+
+  --accent: #e89d3e;
+  --accent-hover: #f2af58;
+  --accent-active: #d18629;
+  --accent-soft: rgba(232, 157, 62, 0.13);
+  --accent-border: rgba(232, 157, 62, 0.44);
+  --accent-ink: #17120a;
+
+  --seam-tail: #e89d3e;
+  --seam-head: #5ba4e5;
+  --seam-blended: #f1f4f9;
+
+  --status-ok: #4bc48b;
+  --status-ok-soft: rgba(75, 196, 139, 0.12);
+  --status-warn: #e89d3e;
+  --status-warn-soft: rgba(232, 157, 62, 0.13);
+  --status-err: #e56868;
+  --status-err-soft: rgba(229, 104, 104, 0.14);
+
+  --font-ui: 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-mono: 'Cascadia Mono', 'JetBrains Mono', Consolas, monospace;
+
+  --titlebar-h: 42px;
+
+  --radius-sm: 6px;
+  --radius-md: 11px;
+  --radius-lg: 15px;
+
+  --shadow-modal: 0 28px 72px rgba(0, 0, 0, 0.72), 0 6px 20px rgba(0, 0, 0, 0.45);
+  --shadow-panel: inset 0 1px 0 rgba(255, 255, 255, 0.055), 0 8px 24px rgba(0, 0, 0, 0.34);
+  --shadow-well: inset 0 2px 12px rgba(0, 0, 0, 0.56), inset 0 0 0 1px rgba(0, 0, 0, 0.25);
+
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}

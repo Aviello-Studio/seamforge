@@ -23,18 +23,14 @@ import {
   seekPlayback,
   setPlaybackVolume,
   snapToZeroCrossing,
-  updateLoopParams,
 } from './api/backend'
 import type {
   AnalysisMode,
-  AnalysisResult,
-  AudioSummary,
   CrossfadeCurve,
   ExportMode,
   LoopCandidate,
   PlaybackMode,
   PlaybackState,
-  SeamPreviewData,
   WavFormat,
 } from './api/types'
 import { CandidateSidebar } from './components/CandidateSidebar'
@@ -45,17 +41,20 @@ import { TitleBar } from './components/TitleBar'
 import { TransportBar } from './components/TransportBar'
 import { TrimModal } from './components/TrimModal'
 import { WaveformCanvas } from './components/WaveformCanvas'
-import { computeMaxCrossfadeMs } from './lib/analysis'
+import {
+  DEFAULT_AUDITION_LEAD_SEC,
+  DEFAULT_CROSSFADE_MS,
+  MIN_CROSSFADE_MS,
+  MIN_LOOP_GAP_SEC,
+} from './lib/analysis'
 import { isTextEditableTarget } from './lib/dom'
 import { clamp, defaultExportFileName } from './lib/format'
 import { interpolate, useI18n } from './lib/i18n'
+import { useLoopSession } from './lib/useLoopSession'
 
 type ConfirmAction =
   | { type: 'clear' }
   | { type: 'replace'; path: string; fileName: string }
-
-const EMPTY_CANDIDATES: LoopCandidate[] = []
-const EMPTY_BEATS: number[] = []
 
 function fileNameFromPath(path: string): string {
   const parts = path.split(/[\\/]/)
@@ -63,7 +62,10 @@ function fileNameFromPath(path: string): string {
 }
 
 function defaultAuditionPoint(loopStart: number, loopEnd: number): number {
-  return Math.max(loopStart, loopEnd - Math.min(2.5, (loopEnd - loopStart) * 0.35))
+  return Math.max(
+    loopStart,
+    loopEnd - Math.min(DEFAULT_AUDITION_LEAD_SEC, (loopEnd - loopStart) * 0.35),
+  )
 }
 
 function readSavedVolume(): number {
@@ -79,26 +81,12 @@ function readSavedVolume(): number {
 
 function App() {
   const { t } = useI18n()
-  const [audio, setAudio] = useState<AudioSummary | null>(null)
-  const [pendingAudio, setPendingAudio] = useState<AudioSummary | null>(null)
+  const tRef = useRef(t)
+  tRef.current = t
+
   const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null)
   const [isDragging, setIsDragging] = useState(false)
-  const [isLoadingFile, setIsLoadingFile] = useState(false)
-  const [loadError, setLoadError] = useState<string | null>(null)
-
-  const [start, setStart] = useState(0)
-  const [end, setEnd] = useState(0)
-  const [crossfadeMs, setCrossfadeMs] = useState(40)
-  const [curve, setCurve] = useState<CrossfadeCurve>('constantGain')
-  const [seamPreview, setSeamPreview] = useState<SeamPreviewData | null>(null)
-
-  const [analyzing, setAnalyzing] = useState(false)
-  const [analysisMode, setAnalysisMode] = useState<AnalysisMode>('auto')
-  const [progress, setProgress] = useState(0)
-  const [progressStage, setProgressStage] = useState('')
-  const [analysis, setAnalysis] = useState<AnalysisResult | null>(null)
   const [showBeats, setShowBeats] = useState(true)
-  const [selectedCandidateId, setSelectedCandidateId] = useState<number | null>(null)
 
   const [isPlaying, setIsPlaying] = useState(false)
   const [playbackMode, setPlaybackMode] = useState<PlaybackMode>('idle')
@@ -114,19 +102,83 @@ function App() {
   const statusTimerRef = useRef<number | null>(null)
   const playheadRef = useRef(0)
   const loopOffsetRef = useRef(0)
-  const analysisRunIdRef = useRef(0)
-  const seamUpdateTimerRef = useRef<number | null>(null)
-  const seamRequestIdRef = useRef(0)
+  const playbackSeekSeqRef = useRef(0)
+  const pendingTrimSeekRef = useRef<number | null>(null)
+  const trimSeekInFlightRef = useRef(false)
 
-  const candidates = analysis?.candidates ?? EMPTY_CANDIDATES
-  const beatTimes = analysis?.beatTimes ?? EMPTY_BEATS
-  const duration = audio?.duration ?? 0
-  const maxCrossfadeMs = computeMaxCrossfadeMs(start, end)
-  const effectiveCrossfadeMs = clamp(crossfadeMs, 5, maxCrossfadeMs)
-  const loopDuration = seamPreview?.loopDuration ?? Math.max(0, end - start - effectiveCrossfadeMs / 1000)
-  const selectedCandidate = candidates.find((c) => c.id === selectedCandidateId) ?? null
+  const clearStatusTimer = useCallback(() => {
+    if (statusTimerRef.current !== null) {
+      window.clearTimeout(statusTimerRef.current)
+      statusTimerRef.current = null
+    }
+  }, [])
+
+  const setStatus = useCallback(
+    (text: string) => {
+      clearStatusTimer()
+      setStatusText(text)
+    },
+    [clearStatusTimer],
+  )
+
+  const flashStatus = useCallback(
+    (text: string, durationMs = 3500) => {
+      clearStatusTimer()
+      setStatusText(text)
+      if (durationMs > 0) {
+        statusTimerRef.current = window.setTimeout(() => {
+          statusTimerRef.current = null
+          setStatusText('')
+        }, durationMs)
+      }
+    },
+    [clearStatusTimer],
+  )
+
+  const handleSeamSyncError = useCallback(
+    (message: string) => {
+      setStatus(`${tRef.current.errorSeamRecalcPrefix}: ${message}`)
+    },
+    [setStatus],
+  )
+
+  const {
+    session,
+    dispatch,
+    candidates,
+    beatTimes,
+    duration,
+    maxCrossfadeMs,
+    effectiveCrossfadeMs,
+    loopDuration,
+    activeSeamMetrics,
+    invalidateSeamSync,
+    nextAnalysisRunId,
+    isCurrentAnalysisRun,
+    syncSeamNow,
+    scheduleSeamSync,
+    updateBounds,
+  } = useLoopSession(handleSeamSyncError)
+
+  const {
+    audio,
+    pendingAudio,
+    isLoadingFile,
+    loadError,
+    start,
+    end,
+    curve,
+    seamPreview,
+    analyzing,
+    analysisMode,
+    progress,
+    progressStage,
+    analysis,
+    selectedCandidateId,
+  } = session
 
   const applyPlaybackState = useCallback((state: PlaybackState) => {
+    playbackSeekSeqRef.current += 1
     setIsPlaying(state.playing)
     setPlaybackMode(state.mode)
     setAudioAvailable(state.audioAvailable)
@@ -135,75 +187,25 @@ function App() {
     loopOffsetRef.current = state.loopOffsetSec
   }, [])
 
-  const flashStatus = useCallback((text: string, durationMs = 3500) => {
-    if (statusTimerRef.current !== null) {
-      window.clearTimeout(statusTimerRef.current)
-      statusTimerRef.current = null
-    }
-    setStatusText(text)
-    if (durationMs > 0) {
-      statusTimerRef.current = window.setTimeout(() => {
-        statusTimerRef.current = null
-        setStatusText('')
-      }, durationMs)
-    }
-  }, [])
-
-  const syncSeamNow = useCallback(
-    async (nextStart: number, nextEnd: number, nextFadeMs: number, nextCurve: CrossfadeCurve) => {
-      if (!isTauriRuntime()) return
-      const reqId = ++seamRequestIdRef.current
-      try {
-        const preview = await updateLoopParams(nextStart, nextEnd, nextFadeMs, nextCurve)
-        if (reqId === seamRequestIdRef.current) {
-          setSeamPreview(preview)
-        }
-      } catch (error) {
-        if (reqId === seamRequestIdRef.current) {
-          setStatusText(`${t.errorSeamRecalcPrefix}: ${parseBackendError(error).message}`)
-        }
-      }
-    },
-    [t],
-  )
-
-  const scheduleSeamSync = (
-    nextStart: number,
-    nextEnd: number,
-    nextFadeMs: number,
-    nextCurve: CrossfadeCurve,
-  ) => {
-    if (seamUpdateTimerRef.current !== null) {
-      window.clearTimeout(seamUpdateTimerRef.current)
-    }
-    seamUpdateTimerRef.current = window.setTimeout(() => {
-      seamUpdateTimerRef.current = null
-      void syncSeamNow(nextStart, nextEnd, nextFadeMs, nextCurve)
-    }, 45)
-  }
-
   const applyCandidate = useCallback(
     async (candidate: LoopCandidate) => {
-      setSelectedCandidateId(candidate.id)
-      setStart(candidate.start)
-      setEnd(candidate.end)
-      setCrossfadeMs(candidate.crossfadeMs)
-      setCurve(candidate.curve)
+      invalidateSeamSync()
+      dispatch({ type: 'CANDIDATE_APPLIED', candidate })
       await syncSeamNow(candidate.start, candidate.end, candidate.crossfadeMs, candidate.curve)
       const auditionPoint = defaultAuditionPoint(candidate.start, candidate.end)
+      playbackSeekSeqRef.current += 1
       playheadRef.current = auditionPoint
       loopOffsetRef.current = Math.max(0, auditionPoint - candidate.start)
       return auditionPoint
     },
-    [syncSeamNow],
+    [dispatch, invalidateSeamSync, syncSeamNow],
   )
 
   useEffect(() => {
     return () => {
-      if (seamUpdateTimerRef.current !== null) window.clearTimeout(seamUpdateTimerRef.current)
-      if (statusTimerRef.current !== null) window.clearTimeout(statusTimerRef.current)
+      clearStatusTimer()
     }
-  }, [])
+  }, [clearStatusTimer])
 
   useEffect(() => {
     // Volume sync runs on mount and slider ticks; ignore backend errors when audio is unavailable.
@@ -233,8 +235,11 @@ function App() {
     let unlisten: (() => void) | undefined
     void onAnalysisProgress((payload) => {
       if (!active) return
-      setProgress(payload.progress)
-      setProgressStage(payload.stage)
+      dispatch({
+        type: 'ANALYSIS_PROGRESS',
+        progress: payload.progress,
+        stage: payload.stage,
+      })
     }).then((fn) => {
       if (!active) fn()
       else unlisten = fn
@@ -243,7 +248,7 @@ function App() {
       active = false
       unlisten?.()
     }
-  }, [])
+  }, [dispatch])
 
   // Poll playhead into refs so playback does not re-render App on every tick.
   useEffect(() => {
@@ -253,17 +258,21 @@ function App() {
 
     const poll = async () => {
       if (stopped) return
+      const seqBefore = playbackSeekSeqRef.current
       try {
         const state = await getPlaybackState()
         if (stopped) return
-        playheadRef.current = state.positionSec
-        loopOffsetRef.current = state.loopOffsetSec
         setAudioAvailable(state.audioAvailable)
         setAudioError(state.audioError ?? null)
-        if (!state.playing) {
-          setIsPlaying(false)
-          setPlaybackMode(state.mode)
-          return
+        // Skip applying stale positions when a user seek or state change occurred mid-poll.
+        if (seqBefore === playbackSeekSeqRef.current) {
+          playheadRef.current = state.positionSec
+          loopOffsetRef.current = state.loopOffsetSec
+          if (!state.playing) {
+            setIsPlaying(false)
+            setPlaybackMode(state.mode)
+            return
+          }
         }
       } catch {
         // Transient IPC poll failures self-heal on the next tick.
@@ -283,36 +292,36 @@ function App() {
   const openPath = useCallback(
     async (path: string) => {
       if (!isSupportedAudioPath(path)) {
-        setLoadError(t.errorUnsupportedFormat)
+        dispatch({ type: 'LOAD_ERROR_SET', error: t.errorUnsupportedFormat })
         return
       }
       // Best-effort cleanup of prior analysis and playback before opening a new file.
       if (analyzing) {
-        analysisRunIdRef.current += 1
-        setAnalyzing(false)
+        nextAnalysisRunId()
+        dispatch({ type: 'ANALYSIS_STOPPED' })
         await cancelAnalysis().catch(() => undefined)
       }
       await pausePlayback().catch(() => undefined)
+      pendingTrimSeekRef.current = null
+      playbackSeekSeqRef.current += 1
       setIsPlaying(false)
       setPlaybackMode('idle')
-      setIsLoadingFile(true)
-      setLoadError(null)
-      setStatusText(isVideoPath(path) ? t.statusExtractingVideo : t.statusDecodingAudio)
+      dispatch({ type: 'FILE_LOAD_STARTED' })
+      setStatus(isVideoPath(path) ? t.statusExtractingVideo : t.statusDecodingAudio)
       try {
         const summary = await loadAudio(path)
+        playbackSeekSeqRef.current += 1
         playheadRef.current = 0
-        setPendingAudio(summary)
-        setStatusText(interpolate(t.statusOpenedHint, { fileName: summary.fileName }))
+        dispatch({ type: 'FILE_LOAD_SUCCEEDED', summary })
+        setStatus(interpolate(t.statusOpenedHint, { fileName: summary.fileName }))
       } catch (error) {
         const parsed = parseBackendError(error)
         const message = parsed.message || t.errorDecodeFailed
-        setLoadError(message)
-        setStatusText(`${t.errorLoadPrefix}: ${message}`)
-      } finally {
-        setIsLoadingFile(false)
+        dispatch({ type: 'FILE_LOAD_FAILED', error: message })
+        setStatus(`${t.errorLoadPrefix}: ${message}`)
       }
     },
-    [analyzing, t],
+    [analyzing, dispatch, nextAnalysisRunId, setStatus, t],
   )
 
   const handleOpenFile = useCallback(async () => {
@@ -326,20 +335,18 @@ function App() {
       })
       if (path) await openPath(path)
     } catch (error) {
-      setLoadError(`${t.errorOpenDialogPrefix}: ${parseBackendError(error).message}`)
+      dispatch({
+        type: 'LOAD_ERROR_SET',
+        error: `${t.errorOpenDialogPrefix}: ${parseBackendError(error).message}`,
+      })
     }
-  }, [isLoadingFile, openPath, t])
+  }, [dispatch, isLoadingFile, openPath, t])
 
   const handleClearProject = async () => {
-    analysisRunIdRef.current += 1
-    seamRequestIdRef.current += 1
-    if (seamUpdateTimerRef.current !== null) {
-      window.clearTimeout(seamUpdateTimerRef.current)
-      seamUpdateTimerRef.current = null
-    }
-    setAnalyzing(false)
-    setProgress(0)
-    setProgressStage('')
+    nextAnalysisRunId()
+    invalidateSeamSync()
+    pendingTrimSeekRef.current = null
+    playbackSeekSeqRef.current += 1
     setIsPlaying(false)
     setPlaybackMode('idle')
     let clearError: string | null = null
@@ -350,17 +357,8 @@ function App() {
     }
     playheadRef.current = 0
     loopOffsetRef.current = 0
-    setAudio(null)
-    setPendingAudio(null)
-    setSeamPreview(null)
-    setStart(0)
-    setEnd(0)
-    setCrossfadeMs(40)
-    setCurve('constantGain')
-    setAnalysis(null)
-    setSelectedCandidateId(null)
-    setLoadError(null)
-    setStatusText(clearError || t.statusReady)
+    dispatch({ type: 'PROJECT_CLEARED' })
+    setStatus(clearError || t.statusReady)
   }
 
   const handleConfirmAction = async () => {
@@ -374,33 +372,36 @@ function App() {
     }
   }
 
+  const fileDropHandlerRef = useRef<(paths: string[]) => void>(() => undefined)
+  fileDropHandlerRef.current = (paths: string[]) => {
+    setIsDragging(false)
+    if (isLoadingFile) return
+    const first = paths[0]
+    if (!first) return
+    if (!isSupportedAudioPath(first)) {
+      const message = t.errorUnsupportedFormat
+      if (!audio) dispatch({ type: 'LOAD_ERROR_SET', error: message })
+      setStatus(message)
+      return
+    }
+    if (audio || pendingAudio) {
+      setConfirmAction({
+        type: 'replace',
+        path: first,
+        fileName: fileNameFromPath(first),
+      })
+    } else {
+      void openPath(first)
+    }
+  }
+
   useEffect(() => {
     let active = true
     let unlisten: (() => void) | undefined
     void onFileDrop({
       onEnter: () => setIsDragging(true),
       onLeave: () => setIsDragging(false),
-      onDrop: (paths) => {
-        setIsDragging(false)
-        if (isLoadingFile) return
-        const first = paths[0]
-        if (!first) return
-        if (!isSupportedAudioPath(first)) {
-          const message = t.errorUnsupportedFormat
-          if (!audio) setLoadError(message)
-          setStatusText(message)
-          return
-        }
-        if (audio || pendingAudio) {
-          setConfirmAction({
-            type: 'replace',
-            path: first,
-            fileName: fileNameFromPath(first),
-          })
-        } else {
-          void openPath(first)
-        }
-      },
+      onDrop: (paths) => fileDropHandlerRef.current(paths),
     }).then((fn) => {
       if (!active) fn()
       else unlisten = fn
@@ -409,39 +410,37 @@ function App() {
       active = false
       unlisten?.()
     }
-  }, [audio, isLoadingFile, openPath, pendingAudio, t])
+  }, [])
 
   const handleCancelTrim = async () => {
     // Best-effort teardown when dismissing the trim modal.
+    pendingTrimSeekRef.current = null
+    playbackSeekSeqRef.current += 1
     await pausePlayback().catch(() => undefined)
     await cancelTrim().catch(() => undefined)
     setIsPlaying(false)
     setPlaybackMode('idle')
-    setPendingAudio(null)
-    setStatusText(audio ? t.statusTrimCancelled : t.statusReady)
+    dispatch({ type: 'TRIM_CANCELLED' })
+    setStatus(audio ? t.statusTrimCancelled : t.statusReady)
   }
 
   const handleConfirmTrim = async (trimStart: number, trimEnd: number) => {
     // Best-effort pause of trim preview before applying the trim.
+    pendingTrimSeekRef.current = null
+    playbackSeekSeqRef.current += 1
     await pausePlayback().catch(() => undefined)
     setIsPlaying(false)
     setPlaybackMode('idle')
     try {
       const trimmed = await applyTrim(trimStart, trimEnd)
-      setPendingAudio(null)
-      setAudio(trimmed)
-      setStart(0)
-      setEnd(trimmed.duration)
-      setCrossfadeMs(40)
-      setCurve('constantGain')
-      setAnalysis(null)
-      setSelectedCandidateId(null)
+      invalidateSeamSync()
+      dispatch({ type: 'TRIM_APPLIED', audio: trimmed })
       playheadRef.current = 0
       loopOffsetRef.current = 0
-      setStatusText('')
-      await syncSeamNow(0, trimmed.duration, 40, 'constantGain')
+      setStatus('')
+      await syncSeamNow(0, trimmed.duration, DEFAULT_CROSSFADE_MS, 'equalPower')
     } catch (error) {
-      setStatusText(`${t.errorTrimPrefix}: ${parseBackendError(error).message}`)
+      setStatus(`${t.errorTrimPrefix}: ${parseBackendError(error).message}`)
     }
   }
 
@@ -452,92 +451,74 @@ function App() {
         try {
           const state = await playLoop(auditionPoint)
           applyPlaybackState(state)
-          setStatusText('')
+          setStatus('')
         } catch (error) {
-          setStatusText(`${t.errorPlaybackPrefix}: ${parseBackendError(error).message}`)
+          setStatus(`${t.errorPlaybackPrefix}: ${parseBackendError(error).message}`)
         }
       } else {
-        setStatusText('')
+        setStatus('')
       }
     },
-    [applyCandidate, applyPlaybackState, isPlaying, t],
+    [applyCandidate, applyPlaybackState, isPlaying, setStatus, t],
   )
 
   const handleAnalyze = async (modeOverride?: AnalysisMode) => {
     if (!audio || analyzing) return
     const effectiveMode = modeOverride ?? analysisMode
-    const runId = ++analysisRunIdRef.current
-    setAnalyzing(true)
-    setProgress(0.02)
-    setProgressStage(t.statusPreparingAnalysis)
-    setStatusText(t.statusAnalyzingAudio)
+    const runId = nextAnalysisRunId()
+    dispatch({ type: 'ANALYSIS_STARTED', mode: effectiveMode })
+    setStatus(t.statusAnalyzingAudio)
     try {
       const result = await analyzeLoops({ mode: effectiveMode })
-      if (runId !== analysisRunIdRef.current) return
-      setAnalysis(result)
+      if (!isCurrentAnalysisRun(runId)) return
+      dispatch({ type: 'ANALYSIS_SUCCEEDED', result })
       if (result.candidates.length > 0) {
         await applyCandidate(result.candidates[0])
-        setStatusText('')
+        setStatus('')
       } else {
         flashStatus(t.statusNoSeamsFound, 4000)
       }
     } catch (error) {
-      if (runId === analysisRunIdRef.current) {
+      if (isCurrentAnalysisRun(runId)) {
         const parsed = parseBackendError(error)
         if (parsed.kind === 'cancelled') {
-          setStatusText(t.statusAnalysisCancelled)
+          setStatus(t.statusAnalysisCancelled)
         } else {
-          setStatusText(`${t.errorAnalysisPrefix}: ${parsed.message}`)
+          setStatus(`${t.errorAnalysisPrefix}: ${parsed.message}`)
         }
       }
     } finally {
-      if (runId === analysisRunIdRef.current) {
-        setAnalyzing(false)
-        setProgress(0)
-        setProgressStage('')
+      if (isCurrentAnalysisRun(runId)) {
+        dispatch({ type: 'ANALYSIS_STOPPED' })
       }
     }
   }
 
   const handleChangeAnalysisMode = (nextMode: AnalysisMode) => {
     if (nextMode === analysisMode) return
-    setAnalysisMode(nextMode)
+    dispatch({ type: 'ANALYSIS_MODE_CHANGED', mode: nextMode })
     if (audio && analysis !== null && !analyzing) {
       void handleAnalyze(nextMode)
     }
   }
 
   const handleCancelAnalysis = async () => {
-    analysisRunIdRef.current += 1
-    setAnalyzing(false)
-    setProgress(0)
-    setProgressStage('')
+    nextAnalysisRunId()
+    dispatch({ type: 'ANALYSIS_STOPPED' })
     try {
       await cancelAnalysis()
-      setStatusText(t.statusAnalysisCancelled)
+      setStatus(t.statusAnalysisCancelled)
     } catch (error) {
-      setStatusText(`${t.errorAnalysisPrefix}: ${parseBackendError(error).message}`)
+      setStatus(`${t.errorAnalysisPrefix}: ${parseBackendError(error).message}`)
     }
   }
 
-  const handleChangeBounds = (nextStart: number, nextEnd: number) => {
-    if (!audio) return
-    const s = clamp(nextStart, 0, Math.max(0, audio.duration - 0.1))
-    const e = clamp(nextEnd, s + 0.1, audio.duration)
-    const nextFade = clamp(crossfadeMs, 5, computeMaxCrossfadeMs(s, e))
-    setStart(s)
-    setEnd(e)
-    if (nextFade !== crossfadeMs) setCrossfadeMs(nextFade)
-    setSelectedCandidateId(null)
-    scheduleSeamSync(s, e, nextFade, curve)
-  }
-
   const handleChangeStart = (nextStart: number) => {
-    handleChangeBounds(Math.min(nextStart, end - 0.1), end)
+    updateBounds(Math.min(nextStart, end - MIN_LOOP_GAP_SEC), end)
   }
 
   const handleChangeEnd = (nextEnd: number) => {
-    handleChangeBounds(start, Math.max(nextEnd, start + 0.1))
+    updateBounds(start, Math.max(nextEnd, start + MIN_LOOP_GAP_SEC))
   }
 
   const handleSnapBoundary = async (which: 'start' | 'end') => {
@@ -553,16 +534,14 @@ function App() {
   }
 
   const handleChangeCrossfade = (ms: number) => {
-    const clamped = clamp(ms, 5, maxCrossfadeMs)
-    setCrossfadeMs(clamped)
-    setSelectedCandidateId(null)
+    const clamped = clamp(ms, MIN_CROSSFADE_MS, maxCrossfadeMs)
+    dispatch({ type: 'CROSSFADE_CHANGED', crossfadeMs: clamped })
     scheduleSeamSync(start, end, clamped, curve)
   }
 
   const handleChangeCurve = (nextCurve: CrossfadeCurve) => {
     if (nextCurve === curve) return
-    setCurve(nextCurve)
-    setSelectedCandidateId(null)
+    dispatch({ type: 'CURVE_CHANGED', curve: nextCurve })
     void syncSeamNow(start, end, effectiveCrossfadeMs, nextCurve)
   }
 
@@ -579,50 +558,89 @@ function App() {
         applyPlaybackState(await playLoop(from))
       }
     } catch (error) {
-      setStatusText(`${t.errorPlaybackPrefix}: ${parseBackendError(error).message}`)
+      setStatus(`${t.errorPlaybackPrefix}: ${parseBackendError(error).message}`)
     }
-  }, [applyPlaybackState, audio, end, isPlaying, playbackMode, start, t])
+  }, [applyPlaybackState, audio, end, isPlaying, playbackMode, setStatus, start, t])
 
   const handleAuditionSeam = useCallback(async () => {
     if (!audio) return
     try {
-      applyPlaybackState(await auditionSeam(2.5))
-      setStatusText('')
+      applyPlaybackState(await auditionSeam(DEFAULT_AUDITION_LEAD_SEC))
+      setStatus('')
     } catch (error) {
       flashStatus(`${t.errorAuditionPrefix}: ${parseBackendError(error).message}`, 4500)
     }
-  }, [applyPlaybackState, audio, flashStatus, t])
+  }, [applyPlaybackState, audio, flashStatus, setStatus, t])
 
   const handleSeek = async (timeSec: number) => {
     if (!audio) return
     const clamped = clamp(timeSec, start, end)
+    const seq = ++playbackSeekSeqRef.current
     playheadRef.current = clamped
     loopOffsetRef.current = clamp(clamped - start, 0, Math.max(0, loopDuration))
     if (isPlaying && playbackMode === 'loop') {
       try {
         const state = await seekPlayback(clamped)
-        playheadRef.current = state.positionSec
-        loopOffsetRef.current = state.loopOffsetSec
+        if (seq === playbackSeekSeqRef.current) {
+          playheadRef.current = state.positionSec
+          loopOffsetRef.current = state.loopOffsetSec
+        }
       } catch (error) {
-        setStatusText(`${t.errorPlaybackPrefix}: ${parseBackendError(error).message}`)
+        setStatus(`${t.errorPlaybackPrefix}: ${parseBackendError(error).message}`)
       }
     }
   }
 
+  const flushPendingTrimSeek = useCallback(async () => {
+    if (trimSeekInFlightRef.current) return
+    trimSeekInFlightRef.current = true
+    try {
+      while (pendingTrimSeekRef.current !== null) {
+        const target = pendingTrimSeekRef.current
+        pendingTrimSeekRef.current = null
+        const seq = playbackSeekSeqRef.current
+        const state = await seekPlayback(target)
+        if (pendingTrimSeekRef.current === null && seq === playbackSeekSeqRef.current) {
+          playheadRef.current = state.positionSec
+          loopOffsetRef.current = state.loopOffsetSec
+        }
+      }
+    } catch (error) {
+      setStatus(`${tRef.current.errorPlaybackPrefix}: ${parseBackendError(error).message}`)
+    } finally {
+      trimSeekInFlightRef.current = false
+    }
+  }, [setStatus])
+
+  const handleTrimSeekPreview = useCallback(
+    (positionSec: number) => {
+      playbackSeekSeqRef.current += 1
+      playheadRef.current = positionSec
+      if (isPlaying && playbackMode === 'trim') {
+        pendingTrimSeekRef.current = positionSec
+        void flushPendingTrimSeek()
+      }
+    },
+    [flushPendingTrimSeek, isPlaying, playbackMode],
+  )
+
   const handleTrimPlayPreview = async (trimStart: number, trimEnd: number, fromSec?: number) => {
     try {
+      pendingTrimSeekRef.current = null
       applyPlaybackState(await playTrimPreview(trimStart, trimEnd, fromSec ?? trimStart))
     } catch (error) {
-      setStatusText(`${t.errorAuditionPrefix}: ${parseBackendError(error).message}`)
+      setStatus(`${t.errorAuditionPrefix}: ${parseBackendError(error).message}`)
     }
   }
 
   const handleTrimPausePreview = async () => {
     try {
+      pendingTrimSeekRef.current = null
       applyPlaybackState(await pausePlayback())
     } catch (error) {
+      playbackSeekSeqRef.current += 1
       setIsPlaying(false)
-      setStatusText(`${t.errorPlaybackPrefix}: ${parseBackendError(error).message}`)
+      setStatus(`${t.errorPlaybackPrefix}: ${parseBackendError(error).message}`)
     }
   }
 
@@ -634,11 +652,11 @@ function App() {
         wavFilter: t.dialogFilterWav,
       })
       if (!outputPath) {
-        setStatusText(t.statusExportCancelled)
+        setStatus(t.statusExportCancelled)
         return
       }
       setExporting(true)
-      setStatusText(t.statusExportWriting)
+      setStatus(t.statusExportWriting)
       const result = await exportLoop(outputPath, exportFormat, exportMode)
       if (result.files.length > 1) {
         const names = result.files.map(fileNameFromPath).join(' + ')
@@ -658,71 +676,62 @@ function App() {
         flashStatus(interpolate(t.statusExportSaved, { fileName: savedName }), 4500)
       }
     } catch (error) {
-      setStatusText(`${t.errorExportPrefix}: ${parseBackendError(error).message}`)
+      setStatus(`${t.errorExportPrefix}: ${parseBackendError(error).message}`)
     } finally {
       setExporting(false)
     }
-  }, [audio, exportFormat, exportMode, exporting, flashStatus, t])
+  }, [audio, exportFormat, exportMode, exporting, flashStatus, setStatus, t])
 
-  useEffect(() => {
+  const keyDownHandlerRef = useRef<(event: KeyboardEvent) => void>(() => undefined)
+  keyDownHandlerRef.current = (event: KeyboardEvent) => {
     if (pendingAudio || confirmAction) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null
+    const target = event.target as HTMLElement | null
 
-      if ((event.ctrlKey || event.metaKey) && event.code === 'KeyO') {
-        event.preventDefault()
-        void handleOpenFile()
-        return
-      }
-      if ((event.ctrlKey || event.metaKey) && event.code === 'KeyS') {
-        if (!audio) return
-        event.preventDefault()
-        void handleExport()
-        return
-      }
-      if (isTextEditableTarget(target) || !audio) return
+    if ((event.ctrlKey || event.metaKey) && event.code === 'KeyO') {
+      event.preventDefault()
+      void handleOpenFile()
+      return
+    }
+    if ((event.ctrlKey || event.metaKey) && event.code === 'KeyS') {
+      if (!audio) return
+      event.preventDefault()
+      void handleExport()
+      return
+    }
+    if (isTextEditableTarget(target) || !audio) return
 
-      if (event.code === 'Space' && !event.ctrlKey && !event.metaKey && !event.altKey) {
-        event.preventDefault()
-        event.stopPropagation()
-        if (!event.repeat) {
-          void handleTogglePlay()
-        }
-        return
+    if (event.code === 'Space' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      event.preventDefault()
+      event.stopPropagation()
+      if (!event.repeat) {
+        void handleTogglePlay()
       }
-
-      if (target?.tagName === 'SELECT') return
-
-      if (event.code === 'KeyS' && !event.ctrlKey && !event.metaKey && !event.repeat) {
-        event.preventDefault()
-        void handleAuditionSeam()
-      } else if (event.code === 'KeyM' && !event.ctrlKey && !event.metaKey && !event.repeat) {
-        event.preventDefault()
-        handleToggleMute()
-      } else if (/^Digit[1-8]$/.test(event.code) && !event.ctrlKey && !event.metaKey) {
-        const candidate = candidates[Number(event.code.slice(5)) - 1]
-        if (candidate) {
-          event.preventDefault()
-          void handleSelectCandidate(candidate)
-        }
-      }
+      return
     }
 
+    if (target?.tagName === 'SELECT') return
+
+    if (event.code === 'KeyS' && !event.ctrlKey && !event.metaKey && !event.repeat) {
+      event.preventDefault()
+      void handleAuditionSeam()
+    } else if (event.code === 'KeyM' && !event.ctrlKey && !event.metaKey && !event.repeat) {
+      event.preventDefault()
+      handleToggleMute()
+    } else if (/^Digit[1-8]$/.test(event.code) && !event.ctrlKey && !event.metaKey) {
+      const candidate = candidates[Number(event.code.slice(5)) - 1]
+      if (candidate) {
+        event.preventDefault()
+        void handleSelectCandidate(candidate)
+      }
+    }
+  }
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => keyDownHandlerRef.current(event)
     // Capture phase intercepts Space before a focused button consumes it.
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [
-    audio,
-    candidates,
-    confirmAction,
-    handleAuditionSeam,
-    handleExport,
-    handleOpenFile,
-    handleSelectCandidate,
-    handleToggleMute,
-    handleTogglePlay,
-    pendingAudio,
-  ])
+  }, [])
 
   return (
     <div className={`app-shell ${isDragging ? 'is-dragging' : ''}`}>
@@ -760,15 +769,14 @@ function App() {
                 regime={analysis?.regime ?? null}
                 showBeats={showBeats}
                 disabled={analyzing}
-                onChangeBounds={handleChangeBounds}
+                onChangeBounds={updateBounds}
                 onSeek={(timeSec) => void handleSeek(timeSec)}
                 onToggleBeats={() => setShowBeats((prev) => !prev)}
               />
 
               <SeamInspector
                 preview={seamPreview}
-                seamMetrics={selectedCandidate?.seamMetrics ?? null}
-                regime={analysis?.regime ?? null}
+                seamMetrics={activeSeamMetrics}
                 start={start}
                 end={end}
                 duration={duration}
@@ -840,10 +848,12 @@ function App() {
           playheadRef={playheadRef}
           volume={volume}
           muted={muted}
+          shortcutsDisabled={Boolean(confirmAction)}
           onChangeVolume={handleChangeVolume}
           onToggleMute={handleToggleMute}
           onPlayPreview={(s, e, from) => void handleTrimPlayPreview(s, e, from)}
           onPausePreview={() => void handleTrimPausePreview()}
+          onSeekPreview={handleTrimSeekPreview}
           onCancel={() => void handleCancelTrim()}
           onConfirm={(s, e) => void handleConfirmTrim(s, e)}
         />
