@@ -136,19 +136,20 @@ flowchart LR
 ## Структура проекта
 
 ```text
+crates/seamforge-core/
+└── src/                # Общий pure-Rust MIR DSP-движок, запись WAV/RIFF smpl и типизированные ошибки
+
 src-tauri/src/
-├── audio_io.rs         # Декодирование Symphonia + Opus + WMF, обрезка, пики, экспорт WAV и теги RIFF smpl/LOOPSTART
-├── platform_decode.rs  # Системный фолбэк macOS CoreAudio afconvert и RAII-удаление временных файлов
-├── dsp/                # Модульный MIR-движок: признаки, ритм/метр, поиск кандидатов, доводка стыка
-├── playback.rs         # Выделенный поток WASAPI / CoreAudio / ALSA (cpal), gapless loop, анти-клик
-├── error.rs            # Типизированные ошибки приложения
-├── lib.rs              # Tauri v2 IPC-команды, отмена анализа, корректное завершение процесса
+├── decode/             # Декодирование Symphonia + Opus, Windows Media Foundation, macOS afconvert и ffmpeg
+├── playback/           # Выделенный поток WASAPI / CoreAudio / ALSA (cpal), lock-free состояние, gapless loop
+├── platform_decode.rs  # Таймауты дочерних процессов и RAII-удаление временных файлов
+├── audio_io.rs         # Реэкспорт аудио-модуля и проверка сквозного декодирования WAV
+├── lib.rs              # Tauri v2 IPC-команды, жизненный цикл сессии, отмена анализа, корректное завершение
 └── main.rs             # Точка входа настольного приложения
 
 src-wasm/
-├── Cargo.toml          # Сборка WebAssembly (wasm-bindgen + rustfft wasm_simd + rayon-shim)
-├── rayon-shim/         # Однопоточная заглушка Rayon для выполнения в Web Worker (wasm32)
-└── src/                # Привязки WASM-движка и запись WAV в память (переиспользует src-tauri/src/dsp)
+├── Cargo.toml          # Сборка WebAssembly (wasm-bindgen + seamforge-core с rustfft wasm_simd)
+└── src/                # Привязки WASM для Web Worker и экспорт WAV в память поверх seamforge-core
 
 src/
 ├── api/                # Типизированный мост к Tauri IPC и системным диалогам

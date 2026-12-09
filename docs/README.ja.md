@@ -136,19 +136,20 @@ flowchart LR
 ## プロジェクト構成
 
 ```text
+crates/seamforge-core/
+└── src/                # 共通 Pure-Rust MIR DSP エンジン、WAV/RIFF smpl エンコーダ & 型付きエラー
+
 src-tauri/src/
-├── audio_io.rs         # Symphonia + Opus + WMF デコード、トリム、ピーク生成、WAV 書き出し & RIFF smpl/LOOPSTART タグ
-├── platform_decode.rs  # macOS CoreAudio afconvert フォールバック & 一時ファイル RAII ガード
-├── dsp/                # モジュール化 MIR エンジン：特徴抽出、リズム/拍子、候補探索、継ぎ目精調整
-├── playback.rs         # 専用 WASAPI / CoreAudio / ALSA スレッド（cpal）、ギャップレス再生、アンチクリック
-├── error.rs            # 型付きアプリケーションエラー
-├── lib.rs              # Tauri v2 IPC コマンド、解析キャンセル、安全な終了処理
+├── decode/             # Symphonia + Opus、Windows Media Foundation、macOS afconvert & ffmpeg デコード
+├── playback/           # 専用 WASAPI / CoreAudio / ALSA スレッド（cpal）、ロックフリー状態同期、ギャップレス再生
+├── platform_decode.rs  # サブプロセスタイムアウト制御 & 一時ファイル RAII ガード
+├── audio_io.rs         # デスクトップ音声 I/O 再エクスポート & デコード往復検証
+├── lib.rs              # Tauri v2 IPC コマンド、セッション管理、解析キャンセル、安全な終了処理
 └── main.rs             # デスクトップエントリポイント
 
 src-wasm/
-├── Cargo.toml          # WebAssembly ターゲット（wasm-bindgen + rustfft wasm_simd + rayon-shim）
-├── rayon-shim/         # wasm32 Web Worker 実行用の単一スレッド Rayon 互換シム
-└── src/                # WASM エンジンバインディング & メモリ内 WAV エンコーダ（src-tauri/src/dsp を共有）
+├── Cargo.toml          # WebAssembly ターゲット（wasm-bindgen + seamforge-core / rustfft wasm_simd）
+└── src/                # Web Worker 用 WASM バインディング & seamforge-core ベースのメモリ内 WAV 書き出し
 
 src/
 ├── api/                # 型付き Tauri IPC ブリッジとネイティブファイルダイアログ

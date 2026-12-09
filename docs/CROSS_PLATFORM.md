@@ -147,9 +147,9 @@ Artifacts are written to `release/`:
 ## CI & Release Workflows
 
 - **Continuous Integration (`.github/workflows/ci.yml`):** Runs in parallel on `windows-latest`, `macos-latest`, and `ubuntu-22.04`:
-  - `npm run check` (`tsc --noEmit`, `vitest run`, `cargo test --manifest-path src-tauri/Cargo.toml`, `vite build`)
-  - `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings`
-  - `cargo clippy --manifest-path e2e/Cargo.toml --all-targets --features live-seamforge -- -D warnings`
-  - `cargo test --manifest-path e2e/Cargo.toml --release --features live-seamforge` (full live E2E genre, vocal, meter, and WAV export suite)
-  - On Linux: `cargo check --manifest-path src-wasm/Cargo.toml --target wasm32-unknown-unknown` with `RUSTFLAGS="-D warnings -C target-feature=+simd128"`
+  - `npm run check` (`tsc --noEmit`, `vitest run`, `cargo test --workspace`, `vite build`)
+  - `cargo clippy --workspace --all-targets -- -D warnings`
+  - `cargo clippy -p seamforge_e2e --all-targets --features live-seamforge -- -D warnings`
+  - `cargo test -p seamforge_e2e --release --features live-seamforge` (full live E2E genre, vocal, meter, and WAV export suite)
+  - On Linux: `cargo check -p seamforge-wasm --target wasm32-unknown-unknown` with `RUSTFLAGS="-D warnings -C target-feature=+simd128"`
 - **Multi-OS Releases (`.github/workflows/release.yml`):** Triggered automatically on `v*` tag pushes or manually via `workflow_dispatch`. Builds Windows portable artifacts (`scripts/package-portable.ps1`) and macOS/Linux bundles (`scripts/package-unix.sh`), verifies every required platform asset (`SeamForge.exe`, `.zip`, `.dmg`, `.app.tar.gz`, `.AppImage`, `.deb`, `.tar.gz`), and publishes them to GitHub Releases on tag pushes.

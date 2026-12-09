@@ -2,8 +2,6 @@ mod meter;
 
 use std::sync::atomic::AtomicBool;
 
-use rayon::prelude::*;
-
 use self::meter::detect_meter_dbn;
 use crate::dsp::features::{
     ExtractedFeatures, FrameFeatures, NUM_BANDS, NUM_CONTRAST, NUM_MFCC, PreconditionedAudio,
@@ -13,6 +11,7 @@ use crate::dsp::{
     quantile_in_place,
 };
 use crate::error::AppError;
+use crate::par::prelude::*;
 
 const MI_BINS: usize = 40;
 

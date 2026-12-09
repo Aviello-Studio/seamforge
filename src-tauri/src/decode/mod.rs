@@ -96,8 +96,7 @@ mod tests {
     #[test]
     fn decode_audio_file_reports_all_attempted_decoders_on_invalid_file() {
         let guard = TempDecodedWav::new(next_temp_wav_path("invalid_payload"));
-        std::fs::write(guard.path(), b"not a valid audio stream")
-            .expect("write invalid test file");
+        std::fs::write(guard.path(), b"not a valid audio stream").expect("write invalid test file");
         let err = decode_audio_file(guard.path()).expect_err("invalid file must fail decoding");
 
         assert!(

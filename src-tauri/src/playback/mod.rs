@@ -821,7 +821,9 @@ mod tests {
         let bg = thread::spawn(move || {
             run_controller_loop_with_factory::<MockEndpoint, _>(rx, atomics_bg, move || {
                 init_gate_bg.wait();
-                Err(AppError::AudioDevice("No audio output device found".to_string()))
+                Err(AppError::AudioDevice(
+                    "No audio output device found".to_string(),
+                ))
             });
         });
 

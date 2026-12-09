@@ -1,7 +1,21 @@
 $ErrorActionPreference = 'Stop'
 
 $projectRoot = Split-Path -Parent $PSScriptRoot
-$binary = Join-Path $projectRoot 'src-tauri\target\release\seamforge.exe'
+$candidateReleaseDirs = @()
+if ($env:CARGO_TARGET_DIR) {
+  $candidateReleaseDirs += (Join-Path $env:CARGO_TARGET_DIR 'release')
+}
+$candidateReleaseDirs += (Join-Path $projectRoot 'target\release')
+$candidateReleaseDirs += (Join-Path $projectRoot 'src-tauri\target\release')
+
+$defaultBinary = Join-Path $projectRoot 'target\release\seamforge.exe'
+$binary = $candidateReleaseDirs |
+  ForEach-Object { Join-Path $_ 'seamforge.exe' } |
+  Where-Object { Test-Path -LiteralPath $_ } |
+  Select-Object -First 1
+if (-not $binary) {
+  $binary = $defaultBinary
+}
 $releaseRoot = Join-Path $projectRoot 'release'
 $portableDir = Join-Path $releaseRoot 'SeamForge-portable'
 $archivePath = Join-Path $releaseRoot 'SeamForge-portable.zip'

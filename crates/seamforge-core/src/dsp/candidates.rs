@@ -1,5 +1,3 @@
-use rayon::prelude::*;
-
 use crate::dsp::features::{
     ExtractedFeatures, FrameFeatures, NUM_BANDS, NUM_CONTRAST, NUM_MFCC, chroma_cosine,
 };
@@ -8,6 +6,7 @@ use crate::dsp::{
     AnalysisMode, AnalysisRegime, LONG_TRACK_SEC, SILENCE_FLOOR_DB, VOCAL_TRACK_MASK_THRESH,
     quantile_in_place,
 };
+use crate::par::prelude::*;
 
 const SPARSE_BEAT_STEP_THRESHOLD: usize = 650;
 

@@ -136,19 +136,20 @@ Fertige Builds für **Windows**, **macOS** und **Linux** stehen unter **[GitHub 
 ## Projektstruktur
 
 ```text
+crates/seamforge-core/
+└── src/                # Gemeinsame Pure-Rust-MIR-DSP-Engine, WAV/RIFF-smpl-Encoder & typisierte Fehler
+
 src-tauri/src/
-├── audio_io.rs         # Symphonia + Opus + WMF-Decode, Zuschnitt, Peaks, WAV-Export & RIFF smpl/LOOPSTART-Tags
-├── platform_decode.rs  # macOS CoreAudio afconvert-Fallback & RAII-Schutz für temporäre Dateien
-├── dsp/                # Modulare MIR-Engine: Features, Rhythmus/Takt, Kandidatensuche, Übergangs-Abgleich
-├── playback.rs         # Dedizierter WASAPI / CoreAudio / ALSA-Thread (cpal), Gapless-Loop, Anti-Klick
-├── error.rs            # Typisierte Anwendungsfehler
-├── lib.rs              # Tauri-v2-IPC-Befehle, Analyse-Abbruch, sauberes Beenden
+├── decode/             # Symphonia + Opus, Windows Media Foundation, macOS afconvert & ffmpeg-Decode
+├── playback/           # Dedizierter WASAPI / CoreAudio / ALSA-Thread (cpal), Lock-Free-Status, Gapless-Loop
+├── platform_decode.rs  # Subprozess-Timeouts & RAII-Schutz für temporäre Dateien
+├── audio_io.rs         # Desktop-Audio-I/O-Re-Exporte & Decode-Roundtrip-Tests
+├── lib.rs              # Tauri-v2-IPC-Befehle, Session-Lebenszyklus, Analyse-Abbruch, sauberes Beenden
 └── main.rs             # Desktop-Einstiegspunkt
 
 src-wasm/
-├── Cargo.toml          # WebAssembly-Target (wasm-bindgen + rustfft wasm_simd + rayon-shim)
-├── rayon-shim/         # Single-Thread-Ersatz für Rayon zur Ausführung im wasm32-Web-Worker
-└── src/                # WASM-Engine-Bindings & In-Memory-WAV-Encoder (nutzt src-tauri/src/dsp)
+├── Cargo.toml          # WebAssembly-Target (wasm-bindgen + seamforge-core mit rustfft wasm_simd)
+└── src/                # Web-Worker-WASM-Bindings & In-Memory-Loop-Export über seamforge-core
 
 src/
 ├── api/                # Typisierte Tauri-IPC-Brücke und native Dateidialoge

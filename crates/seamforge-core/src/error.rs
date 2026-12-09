@@ -60,11 +60,7 @@ mod tests {
     #[test]
     fn app_error_serializes_tagged_kind_and_message() {
         let cases = [
-            (
-                AppError::Cancelled,
-                "cancelled",
-                "Analysis cancelled",
-            ),
+            (AppError::Cancelled, "cancelled", "Analysis cancelled"),
             (
                 AppError::NoAudioLoaded,
                 "noAudioLoaded",
@@ -86,10 +82,7 @@ mod tests {
                 "Failed to decode audio: corrupt frame",
             ),
             (
-                AppError::Io(std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    "missing",
-                )),
+                AppError::Io(std::io::Error::new(std::io::ErrorKind::NotFound, "missing")),
                 "io",
                 "Failed to open file: missing",
             ),

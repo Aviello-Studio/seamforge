@@ -128,8 +128,14 @@ fn synth_edm_128(sr: u32, rng: &mut DeterministicRng) -> (Vec<Vec<f32>>, Fixture
     let lut = SineLut::table();
 
     let chords = [174.61, 207.65, 261.63, 349.23];
-    let mut saws_l: Vec<PhaseOsc> = chords.iter().map(|&f| PhaseOsc::new(f * 1.004, sr)).collect();
-    let mut saws_r: Vec<PhaseOsc> = chords.iter().map(|&f| PhaseOsc::new(f * 0.996, sr)).collect();
+    let mut saws_l: Vec<PhaseOsc> = chords
+        .iter()
+        .map(|&f| PhaseOsc::new(f * 1.004, sr))
+        .collect();
+    let mut saws_r: Vec<PhaseOsc> = chords
+        .iter()
+        .map(|&f| PhaseOsc::new(f * 0.996, sr))
+        .collect();
     let mut sub_osc = PhaseOsc::new(58.27, sr);
     let mut buildup_hp_l = Biquad::highpass(260.0, 0.707, sr);
     let mut buildup_hp_r = Biquad::highpass(260.0, 0.707, sr);
@@ -809,8 +815,14 @@ fn synth_orchestral(sr: u32, _rng: &mut DeterministicRng) -> (Vec<Vec<f32>>, Fix
     let lut = SineLut::table();
 
     let freqs = [87.31, 130.81, 174.61, 220.0];
-    let mut str_l: Vec<PhaseOsc> = freqs.iter().map(|&f| PhaseOsc::new(f * 1.003, sr)).collect();
-    let mut str_r: Vec<PhaseOsc> = freqs.iter().map(|&f| PhaseOsc::new(f * 0.997, sr)).collect();
+    let mut str_l: Vec<PhaseOsc> = freqs
+        .iter()
+        .map(|&f| PhaseOsc::new(f * 1.003, sr))
+        .collect();
+    let mut str_r: Vec<PhaseOsc> = freqs
+        .iter()
+        .map(|&f| PhaseOsc::new(f * 0.997, sr))
+        .collect();
     let mut vib = PhaseOsc::new(5.2, sr);
     let mut brass_lp = Biquad::lowpass(1200.0, 0.707, sr);
     let mut rev = SchroederReverb::new(sr, 1.8);
@@ -932,9 +944,13 @@ fn synth_acoustic_classical(
     let mut rev = SchroederReverb::new(sr, 0.7);
 
     let arp_freqs = if is_classical_piano {
-        [261.63, 329.63, 392.00, 523.25, 440.00, 392.00, 329.63, 293.66]
+        [
+            261.63, 329.63, 392.00, 523.25, 440.00, 392.00, 329.63, 293.66,
+        ]
     } else {
-        [196.00, 246.94, 293.66, 392.00, 329.63, 293.66, 246.94, 220.00]
+        [
+            196.00, 246.94, 293.66, 392.00, 329.63, 293.66, 246.94, 220.00,
+        ]
     };
 
     let eighth = beat_sec * 0.5;
@@ -1002,7 +1018,9 @@ fn synth_rubato_piano(sr: u32, _rng: &mut DeterministicRng) -> (Vec<Vec<f32>>, F
     let mut l = vec![0.0f32; frames];
     let mut r = vec![0.0f32; frames];
     let lut = SineLut::table();
-    let motif = [261.63, 293.66, 329.63, 392.00, 440.00, 392.00, 349.23, 329.63];
+    let motif = [
+        261.63, 293.66, 329.63, 392.00, 440.00, 392.00, 349.23, 329.63,
+    ];
 
     let render_note = |l: &mut [f32], r: &mut [f32], start: usize, f0: f64, sr: u32| {
         let len = ((1.40 * sr as f64) as usize).min(l.len().saturating_sub(start));

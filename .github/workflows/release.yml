@@ -79,8 +79,8 @@ jobs:
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
-            src-tauri/target/
-          key: ${{ runner.os }}-${{ runner.arch }}-release-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
+            target/
+          key: ${{ runner.os }}-${{ runner.arch }}-release-cargo-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-release-cargo-
 

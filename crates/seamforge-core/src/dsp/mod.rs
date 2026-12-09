@@ -6,12 +6,12 @@ mod seam;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use rayon::prelude::*;
 use rustfft::FftPlanner;
 use serde::{Deserialize, Serialize};
 
 use crate::audio_io::AudioData;
 use crate::error::AppError;
+use crate::par::prelude::*;
 
 pub use seam::{
     compute_seam_preview, render_loop_and_preview, render_seamless_loop, snap_to_zero_crossing,
@@ -1201,7 +1201,7 @@ mod tests {
         let audio = make_audio(vec![left, right], sr);
         let cfg = AnalysisConfig::default();
         let cancel = AtomicBool::new(false);
-        let threads = rayon::current_num_threads();
+        let threads = crate::par::current_num_threads();
 
         let mut times_ms = Vec::with_capacity(3);
         let mut last_res = None;

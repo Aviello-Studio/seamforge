@@ -1,9 +1,9 @@
 pub mod audio_io;
 pub(crate) mod decode;
-pub mod dsp;
-pub mod error;
 pub mod platform_decode;
 pub mod playback;
+pub use seamforge_core::dsp;
+pub use seamforge_core::error;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,7 +20,7 @@ use crate::audio_io::{
 use crate::decode::decode_audio_file_cancellable;
 use crate::dsp::{
     AnalysisConfig, AnalysisResult, CrossfadeCurve, RenderedLoop, SeamPreviewData,
-    compute_seam_preview, find_musical_loops_with_config, render_seamless_loop,
+    find_musical_loops_with_config, render_loop_and_preview,
     snap_to_zero_crossing as dsp_snap_to_zero_crossing,
 };
 use crate::error::AppError;
@@ -331,7 +331,10 @@ async fn load_audio(path: String, state: State<'_, AppState>) -> Result<AudioSum
 
     let (decoded, summary) = tauri::async_runtime::spawn_blocking(move || {
         let _guard = worker_guard;
-        let decoded = Arc::new(decode_audio_file_cancellable(Path::new(&path), Some(&cancel))?);
+        let decoded = Arc::new(decode_audio_file_cancellable(
+            Path::new(&path),
+            Some(&cancel),
+        )?);
         let summary = decoded.summary(DEFAULT_WAVEFORM_BUCKETS);
         Ok::<_, AppError>((decoded, summary))
     })
@@ -440,15 +443,7 @@ async fn update_loop_params(
         state.lock_session()?.next_render_snapshot()?;
 
     let (rendered, preview) = tauri::async_runtime::spawn_blocking(move || {
-        let rendered = Arc::new(render_seamless_loop(
-            &audio.channels,
-            audio.sample_rate,
-            start_sec,
-            end_sec,
-            crossfade_ms,
-            curve,
-        )?);
-        let preview = compute_seam_preview(
+        let (rendered, preview) = render_loop_and_preview(
             &audio.channels,
             audio.sample_rate,
             start_sec,
@@ -456,7 +451,7 @@ async fn update_loop_params(
             crossfade_ms,
             curve,
         )?;
-        Ok::<_, AppError>((rendered, preview))
+        Ok::<_, AppError>((Arc::new(rendered), preview))
     })
     .await
     .map_err(|err| AppError::Internal(format!("Render worker thread interrupted: {err}")))??;
@@ -499,10 +494,7 @@ fn play_loop(
 }
 
 #[tauri::command]
-fn audition_seam(
-    lead_seconds: f64,
-    state: State<'_, AppState>,
-) -> Result<PlaybackState, AppError> {
+fn audition_seam(lead_seconds: f64, state: State<'_, AppState>) -> Result<PlaybackState, AppError> {
     let rendered = state.lock_session()?.rendered_loop()?;
 
     Ok(state.playback.audition_seam(rendered, lead_seconds))
@@ -534,10 +526,7 @@ fn pause_playback(state: State<'_, AppState>) -> Result<PlaybackState, AppError>
 }
 
 #[tauri::command]
-fn seek_playback(
-    position_sec: f64,
-    state: State<'_, AppState>,
-) -> Result<PlaybackState, AppError> {
+fn seek_playback(position_sec: f64, state: State<'_, AppState>) -> Result<PlaybackState, AppError> {
     Ok(state.playback.seek(position_sec))
 }
 

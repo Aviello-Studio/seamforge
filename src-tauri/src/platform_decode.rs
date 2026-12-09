@@ -182,8 +182,9 @@ mod tests {
         let mut cmd = build_stalled_command();
 
         let started = Instant::now();
-        let err = run_command_with_timeout(&mut cmd, "test-decoder", Duration::from_millis(120), None)
-            .expect_err("stalled command should time out");
+        let err =
+            run_command_with_timeout(&mut cmd, "test-decoder", Duration::from_millis(120), None)
+                .expect_err("stalled command should time out");
         let elapsed = started.elapsed();
 
         assert!(
@@ -258,8 +259,9 @@ mod tests {
             c
         };
 
-        let output = run_command_with_timeout(&mut cmd, "noisy-stderr", Duration::from_secs(10), None)
-            .expect("noisy stderr command should exit cleanly without pipe deadlock");
+        let output =
+            run_command_with_timeout(&mut cmd, "noisy-stderr", Duration::from_secs(10), None)
+                .expect("noisy stderr command should exit cleanly without pipe deadlock");
         assert!(output.status.success());
         assert_eq!(output.stderr.len(), MAX_STDERR_BYTES as usize);
     }

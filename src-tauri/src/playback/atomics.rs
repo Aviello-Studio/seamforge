@@ -221,47 +221,45 @@ impl PlaybackAtomics {
 
     pub(super) fn snapshot_with_seq(&self) -> (PlaybackState, u64) {
         let mut spins = 0u32;
-        let (raw_playing, mode, position_sec, loop_offset_sec, loop_duration_sec, applied_seq) =
-            loop {
-                let seq1 = self.seq.load(Ordering::Acquire);
-                if seq1 & 1 != 0 {
-                    spins = spins.wrapping_add(1);
-                    if spins & 63 == 0 {
-                        thread::yield_now();
-                    } else {
-                        std::hint::spin_loop();
-                    }
-                    continue;
-                }
-
-                let playing = self.playing.load(Ordering::Relaxed);
-                let mode = PlaybackMode::from_u8(self.mode.load(Ordering::Relaxed));
-                let position_sec = f64::from_bits(self.position_bits.load(Ordering::Relaxed));
-                let loop_offset_sec = f64::from_bits(self.loop_offset_bits.load(Ordering::Relaxed));
-                let loop_duration_sec =
-                    f64::from_bits(self.loop_duration_bits.load(Ordering::Relaxed));
-                let applied_seq = self.applied_cmd_seq.load(Ordering::Relaxed);
-
-                fence(Ordering::Acquire);
-                let seq2 = self.seq.load(Ordering::Relaxed);
-                if seq1 == seq2 {
-                    break (
-                        playing,
-                        mode,
-                        position_sec,
-                        loop_offset_sec,
-                        loop_duration_sec,
-                        applied_seq,
-                    );
-                }
-
+        let (raw_playing, mode, position_sec, loop_offset_sec, loop_duration_sec, applied_seq) = loop {
+            let seq1 = self.seq.load(Ordering::Acquire);
+            if seq1 & 1 != 0 {
                 spins = spins.wrapping_add(1);
                 if spins & 63 == 0 {
                     thread::yield_now();
                 } else {
                     std::hint::spin_loop();
                 }
-            };
+                continue;
+            }
+
+            let playing = self.playing.load(Ordering::Relaxed);
+            let mode = PlaybackMode::from_u8(self.mode.load(Ordering::Relaxed));
+            let position_sec = f64::from_bits(self.position_bits.load(Ordering::Relaxed));
+            let loop_offset_sec = f64::from_bits(self.loop_offset_bits.load(Ordering::Relaxed));
+            let loop_duration_sec = f64::from_bits(self.loop_duration_bits.load(Ordering::Relaxed));
+            let applied_seq = self.applied_cmd_seq.load(Ordering::Relaxed);
+
+            fence(Ordering::Acquire);
+            let seq2 = self.seq.load(Ordering::Relaxed);
+            if seq1 == seq2 {
+                break (
+                    playing,
+                    mode,
+                    position_sec,
+                    loop_offset_sec,
+                    loop_duration_sec,
+                    applied_seq,
+                );
+            }
+
+            spins = spins.wrapping_add(1);
+            if spins & 63 == 0 {
+                thread::yield_now();
+            } else {
+                std::hint::spin_loop();
+            }
+        };
 
         let raw_available = self.audio_available.load(Ordering::Acquire);
         let initializing = self.initializing.load(Ordering::Acquire);

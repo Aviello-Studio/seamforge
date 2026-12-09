@@ -20,7 +20,16 @@ pub fn generate_rendered_loop_fixture(
     sample_rate: u32,
     encoding: WavEncoding,
     seed: u64,
-) -> Result<(TempWav, Vec<Vec<f32>>, Option<usize>, Option<f64>, Option<u32>), FixtureError> {
+) -> Result<
+    (
+        TempWav,
+        Vec<Vec<f32>>,
+        Option<usize>,
+        Option<f64>,
+        Option<u32>,
+    ),
+    FixtureError,
+> {
     if sample_rate == 0 {
         return Err(FixtureError("sample_rate must be > 0".to_string()));
     }
@@ -127,11 +136,7 @@ pub fn generate_rendered_loop_fixture(
                 let s_noise = fric_hp.process(rng.next_bipolar()) as f32 * 0.14;
                 rep[k] = sub_buf[k] + pad.next_sample(lut) * 0.15 + vow_i + s_noise;
             }
-            let rep_rms = (rep
-                .iter()
-                .map(|x| (*x as f64) * (*x as f64))
-                .sum::<f64>()
-                / win as f64)
+            let rep_rms = (rep.iter().map(|x| (*x as f64) * (*x as f64)).sum::<f64>() / win as f64)
                 .sqrt()
                 .max(1e-6);
             let scale = (orig_rms / rep_rms) as f32;
@@ -176,7 +181,12 @@ pub fn generate_rendered_loop_fixture(
     }
 
     let prefix = format!("defect_{:?}", defect);
-    let wav =
-        TempWav::write_with_seed(&prefix, &[l.clone(), r.clone()], sample_rate, encoding, seed)?;
+    let wav = TempWav::write_with_seed(
+        &prefix,
+        &[l.clone(), r.clone()],
+        sample_rate,
+        encoding,
+        seed,
+    )?;
     Ok((wav, vec![l, r], fade_hint, Some(bpm), Some(4)))
 }

@@ -136,19 +136,20 @@ Ready-to-run builds for **Windows**, **macOS**, and **Linux** are published on *
 ## Project Structure
 
 ```text
+crates/seamforge-core/
+└── src/                # Shared pure-Rust MIR DSP engine, WAV/RIFF smpl encoder & typed errors
+
 src-tauri/src/
-├── audio_io.rs         # Symphonia + Opus + WMF decode, trim, peaks, WAV export & RIFF smpl/LOOPSTART tags
-├── platform_decode.rs  # macOS CoreAudio afconvert fallback & RAII temp-file guard
-├── dsp/                # Modular MIR engine: features, rhythm/meter, candidate search, seam refinement
-├── playback.rs         # Dedicated WASAPI / CoreAudio / ALSA thread (cpal), gapless loop, anti-click
-├── error.rs            # Typed application errors
-├── lib.rs              # Tauri v2 IPC commands, analysis cancellation, graceful shutdown
+├── decode/             # Symphonia + Opus, Windows Media Foundation, macOS afconvert & ffmpeg decode
+├── playback/           # Dedicated WASAPI / CoreAudio / ALSA thread (cpal), lock-free state, gapless loop
+├── platform_decode.rs  # Subprocess timeout runner & RAII temp-file guard
+├── audio_io.rs         # Desktop audio I/O re-exports & decode roundtrip verification
+├── lib.rs              # Tauri v2 IPC commands, session lifecycle, cancellation, graceful shutdown
 └── main.rs             # Desktop entry point
 
 src-wasm/
-├── Cargo.toml          # WebAssembly target (wasm-bindgen + rustfft wasm_simd + rayon-shim)
-├── rayon-shim/         # Single-threaded drop-in Rayon API shim for wasm32 Web Worker execution
-└── src/                # WASM engine bindings & in-memory WAV encoder (reuses src-tauri/src/dsp)
+├── Cargo.toml          # WebAssembly target (wasm-bindgen + seamforge-core with rustfft wasm_simd)
+└── src/                # Web Worker WASM bindings & in-memory loop export over seamforge-core
 
 src/
 ├── api/                # Typed Tauri IPC bridge and native file dialogs

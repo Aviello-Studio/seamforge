@@ -88,7 +88,12 @@ fn check_variant(
     if errs.is_empty() {
         Ok(rep)
     } else {
-        Err(format!("[{}] FAILED:\n  {}\n{}", rep.meta.id, errs.join("\n  "), diag))
+        Err(format!(
+            "[{}] FAILED:\n  {}\n{}",
+            rep.meta.id,
+            errs.join("\n  "),
+            diag
+        ))
     }
 }
 
@@ -150,9 +155,30 @@ fn live_electronic_genres_edm_dnb_phonk_techno() {
                 }
             },
         ),
-        check_standard(FixtureSpec::Dnb174BreakSub, 44_100, WavEncoding::Pcm24, 102, &default_opts, true),
-        check_standard(FixtureSpec::Phonk75HalfTime, 44_100, WavEncoding::Pcm16, 103, &phonk_opts, true),
-        check_standard(FixtureSpec::Techno132Driving, 44_100, WavEncoding::Pcm24, 104, &default_opts, true),
+        check_standard(
+            FixtureSpec::Dnb174BreakSub,
+            44_100,
+            WavEncoding::Pcm24,
+            102,
+            &default_opts,
+            true,
+        ),
+        check_standard(
+            FixtureSpec::Phonk75HalfTime,
+            44_100,
+            WavEncoding::Pcm16,
+            103,
+            &phonk_opts,
+            true,
+        ),
+        check_standard(
+            FixtureSpec::Techno132Driving,
+            44_100,
+            WavEncoding::Pcm24,
+            104,
+            &default_opts,
+            true,
+        ),
     ];
 
     assert_batch(results);
@@ -165,14 +191,26 @@ fn live_vocal_pop_and_rap_genres() {
         ..run_options_with_mode(AnalysisMode::Vocal)
     };
     let cases = [
-        (FixtureSpec::PopVocalCenter115 { different_verses: false }, 201),
-        (FixtureSpec::PopVocalCenter115 { different_verses: true }, 202),
+        (
+            FixtureSpec::PopVocalCenter115 {
+                different_verses: false,
+            },
+            201,
+        ),
+        (
+            FixtureSpec::PopVocalCenter115 {
+                different_verses: true,
+            },
+            202,
+        ),
         (FixtureSpec::PopVocalWideDouble115, 203),
         (FixtureSpec::Rap92BeatAdlibs, 204),
     ];
     let results = cases
         .into_iter()
-        .map(|(spec, seed)| check_standard(spec, 44_100, WavEncoding::Pcm24, seed, &vocal_opts, true))
+        .map(|(spec, seed)| {
+            check_standard(spec, 44_100, WavEncoding::Pcm24, seed, &vocal_opts, true)
+        })
         .collect();
 
     assert_batch(results);
@@ -187,7 +225,9 @@ fn live_rock_and_metal_genres() {
     ];
     let results = cases
         .into_iter()
-        .map(|(spec, seed)| check_standard(spec, 44_100, WavEncoding::Pcm24, seed, &default_opts, false))
+        .map(|(spec, seed)| {
+            check_standard(spec, 44_100, WavEncoding::Pcm24, seed, &default_opts, false)
+        })
         .collect();
     assert_batch(results);
 }
@@ -246,8 +286,22 @@ fn live_orchestral_ambient_acoustic_classical_genres() {
                 e
             },
         ),
-        check_standard(FixtureSpec::AcousticFingerpicked96, 44_100, WavEncoding::Pcm24, 403, &default_opts, true),
-        check_standard(FixtureSpec::ClassicalSoloPiano96, 44_100, WavEncoding::Pcm24, 404, &default_opts, true),
+        check_standard(
+            FixtureSpec::AcousticFingerpicked96,
+            44_100,
+            WavEncoding::Pcm24,
+            403,
+            &default_opts,
+            true,
+        ),
+        check_standard(
+            FixtureSpec::ClassicalSoloPiano96,
+            44_100,
+            WavEncoding::Pcm24,
+            404,
+            &default_opts,
+            true,
+        ),
     ];
 
     assert_batch(results);
@@ -262,7 +316,9 @@ fn live_rubato_and_beatless_regimes() {
     ];
     let results = cases
         .into_iter()
-        .map(|(spec, seed)| check_standard(spec, 44_100, WavEncoding::Pcm24, seed, &default_opts, false))
+        .map(|(spec, seed)| {
+            check_standard(spec, 44_100, WavEncoding::Pcm24, seed, &default_opts, false)
+        })
         .collect();
     assert_batch(results);
 }
@@ -305,10 +361,7 @@ fn live_odd_and_compound_meters() {
 #[test]
 fn live_short_track_boundaries_2_4s_and_4_5s() {
     let default_opts = RunOptions::default();
-    let cases = [
-        (FixtureSpec::Short2_4s, 701),
-        (FixtureSpec::Short4_5s, 702),
-    ];
+    let cases = [(FixtureSpec::Short2_4s, 701), (FixtureSpec::Short4_5s, 702)];
     let results = cases
         .into_iter()
         .map(|(spec, seed)| {
@@ -321,7 +374,10 @@ fn live_short_track_boundaries_2_4s_and_4_5s() {
                 false,
                 |rep| {
                     if rep.rendered.duration < 0.5 {
-                        vec![format!("rendered duration too short: {:.3}s", rep.rendered.duration)]
+                        vec![format!(
+                            "rendered duration too short: {:.3}s",
+                            rep.rendered.duration
+                        )]
                     } else {
                         Vec::new()
                     }
@@ -345,9 +401,15 @@ fn live_long_5min_track_and_candidate_diversity() {
             let mut e = Vec::new();
             let cands = &rep.analysis.candidates;
             if cands.len() < 3 {
-                e.push(format!("expected >= 3 candidates on 5-min track, got {}", cands.len()));
+                e.push(format!(
+                    "expected >= 3 candidates on 5-min track, got {}",
+                    cands.len()
+                ));
             }
-            let min_dur = cands.iter().map(|c| c.loop_duration).fold(f64::INFINITY, f64::min);
+            let min_dur = cands
+                .iter()
+                .map(|c| c.loop_duration)
+                .fold(f64::INFINITY, f64::min);
             let max_dur = cands.iter().map(|c| c.loop_duration).fold(0.0f64, f64::max);
             if max_dur - min_dur < 1.0 && cands.len() >= 2 {
                 e.push(format!(
@@ -442,7 +504,10 @@ fn live_s3_s5_analysis_modes_and_max_crossfade_1200ms() {
         |rep| {
             let mut e = Vec::new();
             if rep.analysis.regime != AnalysisRegime::BeatlessContinuous {
-                e.push(format!("expected BeatlessContinuous, got {:?}", rep.analysis.regime));
+                e.push(format!(
+                    "expected BeatlessContinuous, got {:?}",
+                    rep.analysis.regime
+                ));
             }
             if rep.selected_candidate.loop_duration < 3.9 {
                 e.push(format!(
@@ -535,15 +600,22 @@ fn live_s7_rubato_snap_to_zero_crossing_and_dc_snap() {
             let ds = (rep.effective_start - rep.selected_candidate.start).abs();
             let de = (rep.effective_end - rep.selected_candidate.end).abs();
             if ds > 0.016 || de > 0.016 {
-                vec![format!("snap moved beyond +/-15ms: ds={ds:.4}s de={de:.4}s")]
+                vec![format!(
+                    "snap moved beyond +/-15ms: ds={ds:.4}s de={de:.4}s"
+                )]
             } else {
                 Vec::new()
             }
         },
     );
 
-    let dc_fx = generate_fixture(FixtureSpec::DcOffsetTrack, 44_100, WavEncoding::Float32, 1302)
-        .expect("dc fixture");
+    let dc_fx = generate_fixture(
+        FixtureSpec::DcOffsetTrack,
+        44_100,
+        WavEncoding::Float32,
+        1302,
+    )
+    .expect("dc fixture");
     let dc_audio = decode_audio_file(dc_fx.wav.path()).expect("decode dc");
     let t_probe = 4.0005;
     let snapped = snap_to_zero_crossing(&dc_audio.channels, dc_audio.sample_rate, t_probe);
@@ -565,10 +637,34 @@ fn live_s7_rubato_snap_to_zero_crossing_and_dc_snap() {
 #[test]
 fn live_wav_format_roundtrips_pcm16_pcm24_float32_and_96khz() {
     let cases = [
-        (WavFormat::Pcm16, WavEncoding::Pcm16, 44_100, FixtureSpec::Techno132Driving, 1401),
-        (WavFormat::Pcm24, WavEncoding::Pcm24, 44_100, FixtureSpec::Techno132Driving, 1402),
-        (WavFormat::Float32, WavEncoding::Float32, 44_100, FixtureSpec::Techno132Driving, 1403),
-        (WavFormat::Pcm24, WavEncoding::Pcm24, 96_000, FixtureSpec::AmbientPads30s, 1404),
+        (
+            WavFormat::Pcm16,
+            WavEncoding::Pcm16,
+            44_100,
+            FixtureSpec::Techno132Driving,
+            1401,
+        ),
+        (
+            WavFormat::Pcm24,
+            WavEncoding::Pcm24,
+            44_100,
+            FixtureSpec::Techno132Driving,
+            1402,
+        ),
+        (
+            WavFormat::Float32,
+            WavEncoding::Float32,
+            44_100,
+            FixtureSpec::Techno132Driving,
+            1403,
+        ),
+        (
+            WavFormat::Pcm24,
+            WavEncoding::Pcm24,
+            96_000,
+            FixtureSpec::AmbientPads30s,
+            1404,
+        ),
     ];
     let results = cases
         .into_iter()
@@ -579,7 +675,10 @@ fn live_wav_format_roundtrips_pcm16_pcm24_float32_and_96khz() {
             };
             check_variant(spec, sr, enc, seed, &opts, false, |rep| {
                 if rep.rendered.sample_rate != sr {
-                    vec![format!("sample_rate mismatch: {} != {}", rep.rendered.sample_rate, sr)]
+                    vec![format!(
+                        "sample_rate mismatch: {} != {}",
+                        rep.rendered.sample_rate, sr
+                    )]
                 } else {
                     Vec::new()
                 }
@@ -641,15 +740,25 @@ fn live_cancellation_preview_consistency_and_edge_errors() {
 
     assert!(trim_audio(&audio, 3.0, 2.0).is_err());
 
-    let out_path = std::env::temp_dir().join(format!("sf_e2e_edge_check_{}.wav", std::process::id()));
-    export_wav(&out_path, &rendered.channels, rendered.sample_rate, WavFormat::Pcm16)
-        .expect("export");
+    let out_path =
+        std::env::temp_dir().join(format!("sf_e2e_edge_check_{}.wav", std::process::id()));
+    export_wav(
+        &out_path,
+        &rendered.channels,
+        rendered.sample_rate,
+        WavFormat::Pcm16,
+    )
+    .expect("export");
     let mut exp = AuditExpectation::new(AuditProfile::Rhythmic);
     exp.fade_samples_hint = Some(rendered.fade_samples);
     exp.expected_bpm = Some(120.0);
     let report = audit_wav_file(&out_path, &exp).expect("audit");
     let _ = std::fs::remove_file(&out_path);
-    assert!(report.passed, "Short4_5s edge audit failed: {:?}", report.failures);
+    assert!(
+        report.passed,
+        "Short4_5s edge audit failed: {:?}",
+        report.failures
+    );
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -750,13 +859,9 @@ fn live_export_loop_audio_all_modes_riff_tags_and_split_continuity() {
     let audio = decode_audio_file(fx.wav.path()).expect("decode EDM fixture");
 
     let cancel = AtomicBool::new(false);
-    let analysis = find_musical_loops_with_config(
-        &audio,
-        &AnalysisConfig::default(),
-        &cancel,
-        &|_, _| {},
-    )
-    .expect("analyze EDM fixture");
+    let analysis =
+        find_musical_loops_with_config(&audio, &AnalysisConfig::default(), &cancel, &|_, _| {})
+            .expect("analyze EDM fixture");
     let cand = &analysis.candidates[0];
     assert!(
         cand.start >= 7.3,
@@ -884,12 +989,24 @@ fn live_export_loop_audio_all_modes_riff_tags_and_split_continuity() {
     assert_eq!(res_split.files.len(), 2);
     assert_eq!(res_split.loop_start_sample, res_tagged.loop_start_sample);
     assert_eq!(res_split.loop_length_samples, loop_frames);
-    assert_eq!(std::path::Path::new(&res_split.files[0]), expected_intro_path);
-    assert_eq!(std::path::Path::new(&res_split.files[1]), expected_loop_path);
+    assert_eq!(
+        std::path::Path::new(&res_split.files[0]),
+        expected_intro_path
+    );
+    assert_eq!(
+        std::path::Path::new(&res_split.files[1]),
+        expected_loop_path
+    );
 
     let (smpl_intro, icmt_intro) = parse_riff_loop_chunks(&expected_intro_path);
-    assert!(smpl_intro.is_none(), "intro WAV must not embed smpl loop chunk");
-    assert!(icmt_intro.is_none(), "intro WAV must not embed LOOPSTART ICMT");
+    assert!(
+        smpl_intro.is_none(),
+        "intro WAV must not embed smpl loop chunk"
+    );
+    assert!(
+        icmt_intro.is_none(),
+        "intro WAV must not embed LOOPSTART ICMT"
+    );
 
     let (smpl_split_loop, icmt_split_loop) = parse_riff_loop_chunks(&expected_loop_path);
     assert_eq!(

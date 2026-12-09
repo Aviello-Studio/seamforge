@@ -309,7 +309,9 @@ impl SchroederReverb {
             comb_lp_r: [0.0; 4],
             comb_feedback,
             allpass_l: std::array::from_fn(|i| DelayLine::new(make_len(base_ap[i], 0))),
-            allpass_r: std::array::from_fn(|i| DelayLine::new(make_len(base_ap[i], ap_r_offsets[i]))),
+            allpass_r: std::array::from_fn(|i| {
+                DelayLine::new(make_len(base_ap[i], ap_r_offsets[i]))
+            }),
             damp: 0.25,
         }
     }
@@ -440,7 +442,11 @@ impl Vowel {
     fn formants(self) -> [(f64, f64, f64); 3] {
         match self {
             Vowel::A => [(730.0, 9.0, 1.0), (1090.0, 11.0, 0.65), (2440.0, 15.0, 0.3)],
-            Vowel::I => [(270.0, 8.0, 1.0), (2290.0, 12.0, 0.55), (3010.0, 16.0, 0.35)],
+            Vowel::I => [
+                (270.0, 8.0, 1.0),
+                (2290.0, 12.0, 0.55),
+                (3010.0, 16.0, 0.35),
+            ],
             Vowel::O => [(570.0, 8.5, 1.0), (840.0, 10.5, 0.7), (2410.0, 15.0, 0.25)],
             Vowel::E => [(530.0, 8.5, 1.0), (1840.0, 11.5, 0.6), (2480.0, 15.0, 0.3)],
         }
@@ -497,9 +503,12 @@ pub(super) fn add_formant_phrase_segment(
     let mut d_idx = 0usize;
 
     let plosive_len = ((0.018 * seg.sr as f64) as usize).min(actual_len / 6);
-    let fric_start = actual_len.saturating_sub(((0.065 * seg.sr as f64) as usize).min(actual_len / 4));
+    let fric_start =
+        actual_len.saturating_sub(((0.065 * seg.sr as f64) as usize).min(actual_len / 4));
     let mut fric_hp = Biquad::highpass(4800.0, 0.9, seg.sr);
-    let fade_edge = ((0.015 * seg.sr as f64) as usize).max(16).min(actual_len / 4);
+    let fade_edge = ((0.015 * seg.sr as f64) as usize)
+        .max(16)
+        .min(actual_len / 4);
 
     let filter_formants = |bank: &mut [Biquad; 3], src: f64| -> f32 {
         (bank[0].process(src) * formants[0].2

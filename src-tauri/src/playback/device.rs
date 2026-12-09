@@ -93,9 +93,7 @@ fn open_device_stream(
     }
 
     Err(last_err.unwrap_or_else(|| {
-        AppError::AudioDevice(
-            "Failed to select a supported audio output configuration".to_string(),
-        )
+        AppError::AudioDevice("Failed to select a supported audio output configuration".to_string())
     }))
 }
 
@@ -155,38 +153,18 @@ fn open_stream_with_config(
     let (garbage_tx, garbage_rx) = garbage_queue();
 
     let stream = match sample_format {
-        SampleFormat::F32 => {
-            build_typed_stream::<f32>(device, config, cb_rx, atomics, garbage_tx)?
-        }
-        SampleFormat::F64 => {
-            build_typed_stream::<f64>(device, config, cb_rx, atomics, garbage_tx)?
-        }
+        SampleFormat::F32 => build_typed_stream::<f32>(device, config, cb_rx, atomics, garbage_tx)?,
+        SampleFormat::F64 => build_typed_stream::<f64>(device, config, cb_rx, atomics, garbage_tx)?,
         SampleFormat::I8 => build_typed_stream::<i8>(device, config, cb_rx, atomics, garbage_tx)?,
         SampleFormat::U8 => build_typed_stream::<u8>(device, config, cb_rx, atomics, garbage_tx)?,
-        SampleFormat::I16 => {
-            build_typed_stream::<i16>(device, config, cb_rx, atomics, garbage_tx)?
-        }
-        SampleFormat::U16 => {
-            build_typed_stream::<u16>(device, config, cb_rx, atomics, garbage_tx)?
-        }
-        SampleFormat::I24 => {
-            build_typed_stream::<I24>(device, config, cb_rx, atomics, garbage_tx)?
-        }
-        SampleFormat::U24 => {
-            build_typed_stream::<U24>(device, config, cb_rx, atomics, garbage_tx)?
-        }
-        SampleFormat::I32 => {
-            build_typed_stream::<i32>(device, config, cb_rx, atomics, garbage_tx)?
-        }
-        SampleFormat::U32 => {
-            build_typed_stream::<u32>(device, config, cb_rx, atomics, garbage_tx)?
-        }
-        SampleFormat::I64 => {
-            build_typed_stream::<i64>(device, config, cb_rx, atomics, garbage_tx)?
-        }
-        SampleFormat::U64 => {
-            build_typed_stream::<u64>(device, config, cb_rx, atomics, garbage_tx)?
-        }
+        SampleFormat::I16 => build_typed_stream::<i16>(device, config, cb_rx, atomics, garbage_tx)?,
+        SampleFormat::U16 => build_typed_stream::<u16>(device, config, cb_rx, atomics, garbage_tx)?,
+        SampleFormat::I24 => build_typed_stream::<I24>(device, config, cb_rx, atomics, garbage_tx)?,
+        SampleFormat::U24 => build_typed_stream::<U24>(device, config, cb_rx, atomics, garbage_tx)?,
+        SampleFormat::I32 => build_typed_stream::<i32>(device, config, cb_rx, atomics, garbage_tx)?,
+        SampleFormat::U32 => build_typed_stream::<u32>(device, config, cb_rx, atomics, garbage_tx)?,
+        SampleFormat::I64 => build_typed_stream::<i64>(device, config, cb_rx, atomics, garbage_tx)?,
+        SampleFormat::U64 => build_typed_stream::<u64>(device, config, cb_rx, atomics, garbage_tx)?,
         other => {
             return Err(AppError::AudioDevice(format!(
                 "Unsupported output sample format: {other:?}"

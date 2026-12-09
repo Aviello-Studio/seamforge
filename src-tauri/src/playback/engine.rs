@@ -198,7 +198,8 @@ impl LoopTiming {
         }
         let fade_sec = self.fade_samples as f64 / self.sample_rate.max(1) as f64;
         let offset = loop_offset_sec.rem_euclid(self.duration);
-        (self.source_start_sec + fade_sec + offset).clamp(self.source_start_sec, self.source_end_sec)
+        (self.source_start_sec + fade_sec + offset)
+            .clamp(self.source_start_sec, self.source_end_sec)
     }
 
     pub(super) fn source_sec_to_offset(self, position_sec: f64) -> f64 {
@@ -364,8 +365,8 @@ impl AudioEngineState {
                     None => 0.0,
                 };
 
-                self.src_pos = (target_offset_sec * buffer.sample_rate as f64)
-                    .rem_euclid(loop_frames as f64);
+                self.src_pos =
+                    (target_offset_sec * buffer.sample_rate as f64).rem_euclid(loop_frames as f64);
                 let old = self.loop_buf.replace(buffer);
                 self.garbage.retire_opt_loop(old);
                 self.begin_playback(PlaybackMode::Loop);
@@ -391,8 +392,8 @@ impl AudioEngineState {
                 let cur_offset_sec = self.src_pos / old_sr.max(1) as f64;
 
                 if self.mode == PlaybackMode::Loop {
-                    self.src_pos = (cur_offset_sec * buffer.sample_rate as f64)
-                        .rem_euclid(loop_frames as f64);
+                    self.src_pos =
+                        (cur_offset_sec * buffer.sample_rate as f64).rem_euclid(loop_frames as f64);
                     if self.playing && !self.pausing {
                         self.trigger_continuity_fade();
                     }
@@ -412,8 +413,7 @@ impl AudioEngineState {
                     return;
                 }
                 let offset = compute_audition_offset(&buffer, lead_seconds);
-                self.src_pos =
-                    (offset * buffer.sample_rate as f64).rem_euclid(loop_frames as f64);
+                self.src_pos = (offset * buffer.sample_rate as f64).rem_euclid(loop_frames as f64);
                 let old = self.loop_buf.replace(buffer);
                 self.garbage.retire_opt_loop(old);
                 self.begin_playback(PlaybackMode::Loop);
@@ -649,8 +649,8 @@ impl AudioEngineState {
         match self.mode {
             PlaybackMode::Loop => {
                 if let Some(ref buf) = self.loop_buf {
-                    let offset = (self.src_pos / buf.sample_rate.max(1) as f64)
-                        .clamp(0.0, buf.duration);
+                    let offset =
+                        (self.src_pos / buf.sample_rate.max(1) as f64).clamp(0.0, buf.duration);
                     let pos = loop_offset_to_source_sec(buf, offset);
                     self.atomics.store_all(
                         is_playing,
@@ -863,7 +863,10 @@ pub(super) mod tests {
         let last_l = out[out.len() - 2];
         let last_r = out[out.len() - 1];
         assert!((last_l - 0.5).abs() < 1e-3, "expected ~0.5 L, got {last_l}");
-        assert!((last_r + 0.5).abs() < 1e-3, "expected ~-0.5 R, got {last_r}");
+        assert!(
+            (last_r + 0.5).abs() < 1e-3,
+            "expected ~-0.5 R, got {last_r}"
+        );
         assert!(atomics.snapshot().playing);
     }
 

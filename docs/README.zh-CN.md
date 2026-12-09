@@ -136,19 +136,20 @@ flowchart LR
 ## 项目结构
 
 ```text
+crates/seamforge-core/
+└── src/                # 共享纯 Rust MIR DSP 引擎、WAV/RIFF smpl 编码器与类型化错误定义
+
 src-tauri/src/
-├── audio_io.rs         # Symphonia + Opus + WMF 解码、裁剪、波形峰值、WAV 导出与 RIFF smpl/LOOPSTART 标签
-├── platform_decode.rs  # macOS CoreAudio afconvert 回退解码与临时文件 RAII 守护
-├── dsp/                # 模块化 MIR 引擎：特征提取、节奏/拍号、候选搜索、接缝精修
-├── playback.rs         # 独立 WASAPI / CoreAudio / ALSA 音频线程（cpal）、无缝循环、抗爆音过渡
-├── error.rs            # 类型化应用错误定义
-├── lib.rs              # Tauri v2 IPC 命令、分析取消与优雅退出
+├── decode/             # Symphonia + Opus、Windows Media Foundation、macOS afconvert 与 ffmpeg 解码
+├── playback/           # 独立 WASAPI / CoreAudio / ALSA 音频线程（cpal）、无锁状态同步、无缝循环
+├── platform_decode.rs  # 子进程超时控制与临时文件 RAII 守护
+├── audio_io.rs         # 桌面端音频 I/O 重导出与解码往返测试
+├── lib.rs              # Tauri v2 IPC 命令、会话生命周期、分析取消与优雅退出
 └── main.rs             # 桌面端程序入口
 
 src-wasm/
-├── Cargo.toml          # WebAssembly 构建目标（wasm-bindgen + rustfft wasm_simd + rayon-shim）
-├── rayon-shim/         # 面向 wasm32 Web Worker 的单线程 Rayon 兼容适配层
-└── src/                # WASM 引擎绑定与内存 WAV 编码器（复用 src-tauri/src/dsp）
+├── Cargo.toml          # WebAssembly 构建目标（wasm-bindgen + seamforge-core / rustfft wasm_simd）
+└── src/                # Web Worker WASM 绑定与基于 seamforge-core 的内存 WAV 导出
 
 src/
 ├── api/                # 类型化 Tauri IPC 桥接与系统原生文件对话框

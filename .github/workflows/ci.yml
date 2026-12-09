@@ -59,10 +59,8 @@ jobs:
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
-            src-tauri/target/
-            e2e/target/
-            src-wasm/target/
-          key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ hashFiles('src-tauri/Cargo.lock', 'e2e/Cargo.lock', 'src-wasm/Cargo.lock') }}
+            target/
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-cargo-
 
@@ -72,14 +70,14 @@ jobs:
       - name: Typecheck, test (TS + Rust), and build frontend
         run: npm run check
 
-      - name: Lint Tauri backend with Clippy
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+      - name: Lint workspace with Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Lint E2E suite with Clippy
-        run: cargo clippy --manifest-path e2e/Cargo.toml --all-targets --features live-seamforge -- -D warnings
+      - name: Lint E2E suite (live-seamforge) with Clippy
+        run: cargo clippy -p seamforge_e2e --all-targets --features live-seamforge -- -D warnings
 
       - name: Run E2E Rust test suite
-        run: cargo test --manifest-path e2e/Cargo.toml --release --features live-seamforge
+        run: cargo test -p seamforge_e2e --release --features live-seamforge
 
       - name: Check WASM target with warnings denied
         if: runner.os == 'Linux'
@@ -87,4 +85,4 @@ jobs:
           RUSTFLAGS: -D warnings -C target-feature=+simd128
         run: |
           rustup target add wasm32-unknown-unknown
-          cargo check --manifest-path src-wasm/Cargo.toml --target wasm32-unknown-unknown
+          cargo check -p seamforge-wasm --target wasm32-unknown-unknown

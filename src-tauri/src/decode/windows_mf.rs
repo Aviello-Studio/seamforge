@@ -341,13 +341,8 @@ mod tests {
             .map(|i| (2.0 * PI * 660.0 * i as f64 / sr as f64).cos() as f32 * 0.5)
             .collect();
         let guard = TempDecodedWav::new(next_temp_wav_path("mf_test"));
-        export_wav(
-            guard.path(),
-            &[left.clone(), right],
-            sr,
-            WavFormat::Float32,
-        )
-        .expect("export should succeed");
+        export_wav(guard.path(), &[left.clone(), right], sr, WavFormat::Float32)
+            .expect("export should succeed");
         let decoded = decode_with_media_foundation(guard.path(), None)
             .expect("Media Foundation decode failed");
 

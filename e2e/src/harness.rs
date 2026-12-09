@@ -240,7 +240,12 @@ pub fn run_generated_fixture_workflow(
     let (audio, trim_offset_sec) = decode_and_maybe_trim(fx, opts.trim_range)?;
     let cancel = AtomicBool::new(false);
     let analysis = find_musical_loops_with_config(&audio, &opts.config, &cancel, &|_, _| {})
-        .map_err(|e| format!("find_musical_loops_with_config failed for {}: {e}", fx.meta.id))?;
+        .map_err(|e| {
+            format!(
+                "find_musical_loops_with_config failed for {}: {e}",
+                fx.meta.id
+            )
+        })?;
 
     let cand = analysis
         .candidates
@@ -283,8 +288,7 @@ pub fn run_generated_fixture_workflow(
     .map_err(|e| format!("render_seamless_loop failed for {}: {e}", fx.meta.id))?;
 
     let exp = build_audit_expectation(spec, &fx.meta, rendered.fade_samples, opts);
-    let memory_audit =
-        audit_rendered_loop_wav(&rendered.channels, rendered.sample_rate, &exp);
+    let memory_audit = audit_rendered_loop_wav(&rendered.channels, rendered.sample_rate, &exp);
 
     let temp_export = TempExportWav::new(fx.meta.id);
     export_wav(

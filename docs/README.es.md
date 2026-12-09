@@ -136,19 +136,20 @@ Las compilaciones listas para ejecutar en **Windows**, **macOS** y **Linux** se 
 ## Estructura del proyecto
 
 ```text
+crates/seamforge-core/
+└── src/                # Motor MIR DSP compartido en Rust puro, codificador WAV/RIFF smpl y errores tipados
+
 src-tauri/src/
-├── audio_io.rs         # Decodificación Symphonia + Opus + WMF, recorte, picos, exportación WAV y etiquetas RIFF smpl/LOOPSTART
-├── platform_decode.rs  # Respaldo CoreAudio afconvert en macOS y guardia RAII de archivos temporales
-├── dsp/                # Motor MIR modular: características, ritmo/compás, búsqueda de candidatos y refinamiento de empalme
-├── playback.rs         # Hilo dedicado WASAPI / CoreAudio / ALSA (cpal), bucle continuo y anticlic
-├── error.rs            # Errores tipados de la aplicación
-├── lib.rs              # Comandos IPC de Tauri v2, cancelación de análisis y cierre limpio
+├── decode/             # Decodificación Symphonia + Opus, Windows Media Foundation, macOS afconvert y ffmpeg
+├── playback/           # Hilo dedicado WASAPI / CoreAudio / ALSA (cpal), estado sin bloqueos y bucle continuo
+├── platform_decode.rs  # Control de tiempo límite de subprocesos y guardia RAII de archivos temporales
+├── audio_io.rs         # Reexportaciones de E/S de audio de escritorio y pruebas de decodificación
+├── lib.rs              # Comandos IPC de Tauri v2, ciclo de sesión, cancelación de análisis y cierre limpio
 └── main.rs             # Punto de entrada de escritorio
 
 src-wasm/
-├── Cargo.toml          # Destino WebAssembly (wasm-bindgen + rustfft wasm_simd + rayon-shim)
-├── rayon-shim/         # Adaptador Rayon monohilo para ejecución en Web Worker wasm32
-└── src/                # Enlaces del motor WASM y codificador WAV en memoria (reutiliza src-tauri/src/dsp)
+├── Cargo.toml          # Destino WebAssembly (wasm-bindgen + seamforge-core con rustfft wasm_simd)
+└── src/                # Enlaces WASM para Web Worker y exportación WAV en memoria sobre seamforge-core
 
 src/
 ├── api/                # Puente IPC tipado con Tauri y diálogos nativos de archivos

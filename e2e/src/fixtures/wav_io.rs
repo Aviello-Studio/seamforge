@@ -59,7 +59,13 @@ impl TempWav {
         sample_rate: u32,
         encoding: WavEncoding,
     ) -> Result<Self, FixtureError> {
-        Self::write_with_seed(prefix, channels, sample_rate, encoding, 0x9E37_79B9_7F4A_7C15)
+        Self::write_with_seed(
+            prefix,
+            channels,
+            sample_rate,
+            encoding,
+            0x9E37_79B9_7F4A_7C15,
+        )
     }
 
     pub fn write_with_seed(
@@ -291,7 +297,8 @@ fn write_hound_samples(
                     };
                     let q = (clamped * 2_147_483_647.0)
                         .round()
-                        .clamp(-2_147_483_648.0, 2_147_483_647.0) as i32;
+                        .clamp(-2_147_483_648.0, 2_147_483_647.0)
+                        as i32;
                     writer.write_sample(q)?;
                 }
             }

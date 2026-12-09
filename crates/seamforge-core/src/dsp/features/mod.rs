@@ -3,7 +3,6 @@ mod svad;
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use rayon::prelude::*;
 use rustfft::{Fft, FftPlanner, num_complex::Complex};
 
 use self::svad::{
@@ -12,6 +11,7 @@ use self::svad::{
 use super::{AnalysisStage, SILENCE_FLOOR_DB, check_cancelled, parabolic_offset};
 use crate::dsp::biquad::Biquad;
 use crate::error::AppError;
+use crate::par::prelude::*;
 
 pub(crate) const NUM_BANDS: usize = 24;
 pub(crate) const NUM_MELS: usize = 40;

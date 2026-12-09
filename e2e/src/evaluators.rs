@@ -607,9 +607,8 @@ fn classify_sub_bass_fft(signal: &[f64], sr: u32, max_full_rms: f64) -> bool {
     } else {
         2.5
     };
-    let has_under_92 = (rms_low >= 1e-3)
-        && (rms_low / max_full_rms >= 0.04)
-        && (p_low >= 0.01 * p_104_125);
+    let has_under_92 =
+        (rms_low >= 1e-3) && (rms_low / max_full_rms >= 0.04) && (p_low >= 0.01 * p_104_125);
     let has_100hz_sub = (rms_100 >= 1e-3)
         && (rms_100 / max_full_rms >= 0.05)
         && (p_92_102 >= ratio_100 * p_104_125);
@@ -633,7 +632,9 @@ pub fn measure_sub_bass_continuity(
     let n = channels[0].len();
 
     let pad_len = (0.25 * sample_rate as f64).round() as usize;
-    let ctx_len = ((0.5 * sample_rate as f64).round() as usize).min(n / 2).max(64);
+    let ctx_len = ((0.5 * sample_rate as f64).round() as usize)
+        .min(n / 2)
+        .max(64);
     let target_fft = ((0.20 * sample_rate as f64).round() as usize).next_power_of_two();
     let m_fft = target_fft
         .clamp(4096, 131_072)
@@ -642,12 +643,19 @@ pub fn measure_sub_bass_continuity(
     let half_fft = m_fft / 2;
     let copy_left = half_fft.min(ctx_len);
     let max_omega = copy_left.saturating_sub(1).max(1);
-    let m_omega = ((0.006 * sample_rate as f64).round() as usize).clamp(16usize.min(max_omega), max_omega);
-    let m_eval = ((0.004 * sample_rate as f64).round() as usize).clamp(16usize.min(ctx_len), ctx_len);
+    let m_omega =
+        ((0.006 * sample_rate as f64).round() as usize).clamp(16usize.min(max_omega), max_omega);
+    let m_eval =
+        ((0.004 * sample_rate as f64).round() as usize).clamp(16usize.min(ctx_len), ctx_len);
 
     let mono = mono_mix(channels);
-    let max_full_rms = channels.iter().map(|ch| rms_slice_f32(ch)).fold(0.0f64, f64::max);
-    let spec_ctx = ((0.50 * sample_rate as f64).round() as usize).min(n / 2).max(64);
+    let max_full_rms = channels
+        .iter()
+        .map(|ch| rms_slice_f32(ch))
+        .fold(0.0f64, f64::max);
+    let spec_ctx = ((0.50 * sample_rate as f64).round() as usize)
+        .min(n / 2)
+        .max(64);
     let tail_has_sub = classify_sub_bass_fft(&mono[n - spec_ctx..n], sample_rate, max_full_rms);
     let head_has_sub = classify_sub_bass_fft(&mono[0..spec_ctx], sample_rate, max_full_rms);
 
@@ -688,7 +696,11 @@ pub fn measure_sub_bass_continuity(
         }
 
         let denom = (den_actual * den_pred).sqrt();
-        let rho = if denom > 1e-12 { (num / denom).clamp(-1.0, 1.0) } else { 1.0 };
+        let rho = if denom > 1e-12 {
+            (num / denom).clamp(-1.0, 1.0)
+        } else {
+            1.0
+        };
         min_coherence = min_coherence.min(rho);
     }
 
@@ -704,8 +716,10 @@ pub fn measure_sub_bass_continuity(
     let ctx_tail_start = pre_zone_start.saturating_sub((0.30 * sample_rate as f64) as usize);
     let head_ctx_len = (ref_len + (0.30 * sample_rate as f64) as usize).min(n);
 
-    let filtered_tail = zero_phase_bandpass_20_120_opt(&mono[ctx_tail_start..n], sample_rate, pad_len, false);
-    let filtered_head = zero_phase_bandpass_20_120_opt(&mono[0..head_ctx_len], sample_rate, pad_len, false);
+    let filtered_tail =
+        zero_phase_bandpass_20_120_opt(&mono[ctx_tail_start..n], sample_rate, pad_len, false);
+    let filtered_head =
+        zero_phase_bandpass_20_120_opt(&mono[0..head_ctx_len], sample_rate, pad_len, false);
 
     let tail_len = filtered_tail.len();
     let zone_start_in_filt = tail_len - zone;
@@ -724,7 +738,8 @@ pub fn measure_sub_bass_continuity(
         .or_else(|| min_window_rms(&filtered_tail, zone_start_in_filt, tail_len, win_fade, step))
         .unwrap_or(ref_sub_rms);
 
-    let cancellation_dip_db = (20.0 * (ref_sub_rms.max(1e-6) / min_fade_sub_rms.max(1e-6)).log10()).max(0.0);
+    let cancellation_dip_db =
+        (20.0 * (ref_sub_rms.max(1e-6) / min_fade_sub_rms.max(1e-6)).log10()).max(0.0);
     let sub_bass_present = (ref_sub_rms >= 1e-3)
         && (ref_sub_rms / max_full_rms.max(1e-9) >= 0.05)
         && tail_has_sub
@@ -747,7 +762,12 @@ pub fn measure_sub_bass_slice_correlation(
     if tail.is_empty() || tail.len() != head.len() || sample_rate == 0 {
         return 0.0;
     }
-    let len = tail.iter().chain(head.iter()).map(Vec::len).min().unwrap_or(0);
+    let len = tail
+        .iter()
+        .chain(head.iter())
+        .map(Vec::len)
+        .min()
+        .unwrap_or(0);
     if len < 32
         || tail.iter().any(|c| c[..len].iter().any(|s| !s.is_finite()))
         || head.iter().any(|c| c[..len].iter().any(|s| !s.is_finite()))
@@ -774,7 +794,11 @@ pub fn measure_sub_bass_slice_correlation(
             dh += b * b;
         }
         let denom = (dt * dh).sqrt();
-        let corr = if denom > 1e-12 { (num / denom).clamp(-1.0, 1.0) } else { 1.0 };
+        let corr = if denom > 1e-12 {
+            (num / denom).clamp(-1.0, 1.0)
+        } else {
+            1.0
+        };
         min_corr = min_corr.min(corr);
     }
     min_corr
@@ -861,7 +885,14 @@ fn welch_power_spectrum(samples: &[f64], n_fft: usize) -> Vec<f64> {
     acc
 }
 
-fn log_band_profile(power: &[f64], sr: u32, n_fft: usize, f_min: f64, f_max: f64, num_bands: usize) -> Vec<f64> {
+fn log_band_profile(
+    power: &[f64],
+    sr: u32,
+    n_fft: usize,
+    f_min: f64,
+    f_max: f64,
+    num_bands: usize,
+) -> Vec<f64> {
     let df = sr as f64 / n_fft as f64;
     let half = power.len();
     let mut profile = Vec::with_capacity(num_bands);
@@ -936,12 +967,7 @@ fn compare_spectral_slices_with_min(
     (voc_shape, full_shape)
 }
 
-fn compare_spectral_slices(
-    a: &[f64],
-    b: &[f64],
-    sample_rate: u32,
-    n_fft: usize,
-) -> (f64, f64) {
+fn compare_spectral_slices(a: &[f64], b: &[f64], sample_rate: u32, n_fft: usize) -> (f64, f64) {
     compare_spectral_slices_with_min(a, b, sample_rate, n_fft, 20.0)
 }
 
@@ -1148,7 +1174,9 @@ fn infer_beats_per_bar(mono: &[f64], sample_rate: u32, bpm: f64, min_margin: usi
         }
         let bar_sec = m as f64 * beat_sec;
         let t_min = ((bar_sec * 0.97) / hop_sec).floor().max(2.0) as usize;
-        let t_max = ((bar_sec * 1.03) / hop_sec).ceil().min((m_frames - 1) as f64) as usize;
+        let t_max = ((bar_sec * 1.03) / hop_sec)
+            .ceil()
+            .min((m_frames - 1) as f64) as usize;
         if t_min > t_max {
             continue;
         }
@@ -1355,7 +1383,11 @@ impl<'a> RhythmicRefContext<'a> {
         let n = query.channels[0].len();
         let mono = mono_mix(query.channels);
         let w_100 = ((WINDOW_100MS_SEC * sr as f64).round() as usize).clamp(2, n / 2);
-        let base_fft = if sr > HIGH_SR_THRESHOLD_HZ { 4096 } else { 2048 };
+        let base_fft = if sr > HIGH_SR_THRESHOLD_HZ {
+            4096
+        } else {
+            2048
+        };
         let n_fft = base_fft.min(n.next_power_of_two());
         let ctx = (n_fft + n_fft / 2).min(n / 2).max(n_fft.min(n));
         let min_margin = w_100.max(ctx);
@@ -1423,8 +1455,9 @@ impl<'a> RhythmicRefContext<'a> {
 
     fn populate_vocal_stats(&mut self) {
         let seam_voc_rms =
-            band_rms_500_3400(self.tail_unblended(), self.sample_rate, self.n_fft)
-                .max(band_rms_500_3400(&self.mono[0..self.ctx], self.sample_rate, self.n_fft));
+            band_rms_500_3400(self.tail_unblended(), self.sample_rate, self.n_fft).max(
+                band_rms_500_3400(&self.mono[0..self.ctx], self.sample_rate, self.n_fft),
+            );
 
         let mut min_ref_voc_rms = f64::MAX;
         let mut max_ref_voc_rms = 0.0f64;
@@ -1516,8 +1549,13 @@ impl<'a> RhythmicRefContext<'a> {
                 pre_u
             };
             let post_u = rms_slice(&head_lp[0..self.w_100]);
-            let m_xf =
-                min_window_rms(&tail_lp, tail_lp.len() - scan_span, tail_lp.len(), w_dip, step);
+            let m_xf = min_window_rms(
+                &tail_lp,
+                tail_lp.len() - scan_span,
+                tail_lp.len(),
+                w_dip,
+                step,
+            );
             (pre_u, pre_e, post_u, m_xf)
         } else {
             let pre_u = rms_slice(&self.mono[self.n - self.fade - self.w_100..self.n - self.fade]);
@@ -1575,9 +1613,7 @@ impl<'a> RhythmicRefContext<'a> {
         let hp_post_rms = rms_slice(&head_hp[0..self.w_100]);
         let hp_ref_floor = hp_pre_rms.min(hp_post_rms);
 
-        if hp_ref_floor < MIN_DIP_REF_RMS
-            || hp_ref_floor < MIN_HP_TO_FULL_FLOOR_RATIO * ref_floor
-        {
+        if hp_ref_floor < MIN_DIP_REF_RMS || hp_ref_floor < MIN_HP_TO_FULL_FLOOR_RATIO * ref_floor {
             return 0.0;
         }
         let Some(min_xf_hp) = min_window_rms(
@@ -1883,7 +1919,9 @@ impl<'a> RhythmicRefContext<'a> {
 
         let (int_tvs, int_tfs) = self.active_internal_transition_distances();
         if int_tfs.len() != self.refs.len()
-            || !int_tfs.iter().all(|&tf| tf >= HIGH_CONTRAST_MIN_SPECTRAL_DB)
+            || !int_tfs
+                .iter()
+                .all(|&tf| tf >= HIGH_CONTRAST_MIN_SPECTRAL_DB)
         {
             return None;
         }
@@ -1968,8 +2006,10 @@ impl<'a> RhythmicRefContext<'a> {
             if r_pre_end < self.n_fft_local || r < self.half_w || r + self.n_fft_local > self.n {
                 continue;
             }
-            let pr_pre =
-                welch_power_spectrum(&self.mono[r_pre_end - self.n_fft_local..r_pre_end], self.n_fft_local);
+            let pr_pre = welch_power_spectrum(
+                &self.mono[r_pre_end - self.n_fft_local..r_pre_end],
+                self.n_fft_local,
+            );
             let pr_post =
                 welch_power_spectrum(&self.mono[r..r + self.n_fft_local], self.n_fft_local);
             let pr_w = welch_power_spectrum(
@@ -2018,7 +2058,10 @@ fn rhythmic_downbeat_reference_metrics(query: RhythmicRefQuery<'_>) -> (f64, f64
     (best_rms, eff_voc, eff_full)
 }
 
-pub fn measure_spectral_distance(channels: &[Vec<f32>], sample_rate: u32) -> SpectralDistanceMetrics {
+pub fn measure_spectral_distance(
+    channels: &[Vec<f32>],
+    sample_rate: u32,
+) -> SpectralDistanceMetrics {
     if !is_valid_planar(channels, 64, sample_rate) {
         return SpectralDistanceMetrics {
             vocal_shape_db: 0.0,
@@ -2039,12 +2082,14 @@ pub fn measure_spectral_distance(channels: &[Vec<f32>], sample_rate: u32) -> Spe
 
     let vocal_pre = log_band_profile(&pre_power, sample_rate, n_fft, 300.0, 3400.0, 16);
     let vocal_post = log_band_profile(&post_power, sample_rate, n_fft, 300.0, 3400.0, 16);
-    let (vocal_shape_db, vocal_raw_db, vocal_cosine_dist) = compare_log_profiles(&vocal_pre, &vocal_post);
+    let (vocal_shape_db, vocal_raw_db, vocal_cosine_dist) =
+        compare_log_profiles(&vocal_pre, &vocal_post);
 
     let f_top = 16_000.0f64.min(0.45 * sample_rate as f64);
     let full_pre = log_band_profile(&pre_power, sample_rate, n_fft, 20.0, f_top, 24);
     let full_post = log_band_profile(&post_power, sample_rate, n_fft, 20.0, f_top, 24);
-    let (full_shape_db, full_raw_db, full_cosine_dist) = compare_log_profiles(&full_pre, &full_post);
+    let (full_shape_db, full_raw_db, full_cosine_dist) =
+        compare_log_profiles(&full_pre, &full_post);
 
     SpectralDistanceMetrics {
         vocal_shape_db,
@@ -2090,7 +2135,9 @@ pub fn measure_click_and_dc(channels: &[Vec<f32>], sample_rate: u32) -> ClickAnd
         let d_pre = sn1 - sn2;
         let d_wrap = s0 - sn1;
         let d_post = s1 - s0;
-        accel_jump = accel_jump.max((d_wrap - d_pre).abs()).max((d_post - d_wrap).abs());
+        accel_jump = accel_jump
+            .max((d_wrap - d_pre).abs())
+            .max((d_post - d_wrap).abs());
 
         for k in (n - w_25ms + 1)..n {
             internal_max_step = internal_max_step.max((ch[k] as f64 - ch[k - 1] as f64).abs());
@@ -2136,10 +2183,18 @@ pub fn measure_periodicity_alignment(
     expected_beats_per_bar: Option<u32>,
 ) -> PeriodicityMetrics {
     let n = channels.first().map_or(0, Vec::len);
-    let duration_sec = if sample_rate > 0 { n as f64 / sample_rate as f64 } else { 0.0 };
+    let duration_sec = if sample_rate > 0 {
+        n as f64 / sample_rate as f64
+    } else {
+        0.0
+    };
     if !is_valid_planar(channels, 64, sample_rate) {
         return PeriodicityMetrics {
-            duration_sec: if duration_sec.is_finite() { duration_sec } else { 0.0 },
+            duration_sec: if duration_sec.is_finite() {
+                duration_sec
+            } else {
+                0.0
+            },
             beat_phase_err_ms: None,
             bar_phase_err_beats: None,
             circular_onset_acf: 0.0,
@@ -2180,7 +2235,9 @@ pub fn measure_periodicity_alignment(
     let mut tau_ranges: Vec<(usize, usize)> = Vec::new();
     let push_tau_range = |ranges: &mut Vec<(usize, usize)>, period_sec: f64, max_tau: usize| {
         let t_min = ((period_sec * 0.97) / hop_sec).floor().max(2.0) as usize;
-        let t_max = ((period_sec * 1.03) / hop_sec).ceil().min((m_frames - 1) as f64) as usize;
+        let t_max = ((period_sec * 1.03) / hop_sec)
+            .ceil()
+            .min((m_frames - 1) as f64) as usize;
         if t_min <= t_max && t_max <= max_tau {
             ranges.push((t_min, t_max));
         }
@@ -2197,8 +2254,7 @@ pub fn measure_periodicity_alignment(
                 push_tau_range(&mut tau_ranges, bar_sec, max_non_trivial);
                 push_tau_range(&mut tau_ranges, 2.0 * bar_sec, max_non_trivial);
                 let total_bars = duration_sec / bar_sec;
-                if total_bars >= 5.5
-                    && (total_bars - total_bars.round()).abs() * bpb as f64 <= 0.25
+                if total_bars >= 5.5 && (total_bars - total_bars.round()).abs() * bpb as f64 <= 0.25
                 {
                     push_tau_range(&mut tau_ranges, 4.0 * bar_sec, max_non_trivial);
                 }
@@ -2266,7 +2322,11 @@ pub fn audit_rendered_loop_wav(
     expectation: &AuditExpectation,
 ) -> SeamAuditReport {
     let n = channels.first().map_or(0, Vec::len);
-    let duration_sec = if sample_rate > 0 { n as f64 / sample_rate as f64 } else { 0.0 };
+    let duration_sec = if sample_rate > 0 {
+        n as f64 / sample_rate as f64
+    } else {
+        0.0
+    };
     let mut failures = Vec::new();
 
     let empty_or_zero_sr = channels.is_empty() || n == 0 || sample_rate == 0;
@@ -2290,7 +2350,11 @@ pub fn audit_rendered_loop_wav(
     }
 
     if empty_or_zero_sr || diff_lengths || non_finite {
-        let safe_dur = if duration_sec.is_finite() { duration_sec } else { 0.0 };
+        let safe_dur = if duration_sec.is_finite() {
+            duration_sec
+        } else {
+            0.0
+        };
         return SeamAuditReport {
             passed: false,
             failures,
@@ -2336,7 +2400,8 @@ pub fn audit_rendered_loop_wav(
         };
     }
 
-    let sub_bass = measure_sub_bass_continuity(channels, sample_rate, expectation.fade_samples_hint);
+    let sub_bass =
+        measure_sub_bass_continuity(channels, sample_rate, expectation.fade_samples_hint);
     let rms_jump = measure_rms_jump_db(channels, sample_rate);
     let spectral = measure_spectral_distance(channels, sample_rate);
     let click_dc = measure_click_and_dc(channels, sample_rate);
@@ -2363,32 +2428,34 @@ pub fn audit_rendered_loop_wav(
         }
     }
 
-    let valid_bpm = expectation.expected_bpm.filter(|b| b.is_finite() && *b > 0.0);
+    let valid_bpm = expectation
+        .expected_bpm
+        .filter(|b| b.is_finite() && *b > 0.0);
     let direct_metrics = DirectSeamMetrics {
         rms_100_db: rms_jump.jump_100ms_db,
         vocal_shape_db: spectral.vocal_shape_db,
         full_shape_db: spectral.full_shape_db,
     };
-    let (eff_rms_100, eff_voc_shape, eff_full_shape) =
-        if expectation.profile == AuditProfile::Rhythmic
-            && let Some(bpm) = valid_bpm
-        {
-            rhythmic_downbeat_reference_metrics(RhythmicRefQuery {
-                channels,
-                sample_rate,
-                bpm,
-                beats_per_bar: expectation.expected_beats_per_bar,
-                fade_samples_hint: expectation.fade_samples_hint,
-                max_rms_jump_100ms_db: t.max_rms_jump_100ms_db,
-                direct: direct_metrics,
-            })
-        } else {
-            (
-                direct_metrics.rms_100_db,
-                direct_metrics.vocal_shape_db,
-                direct_metrics.full_shape_db,
-            )
-        };
+    let (eff_rms_100, eff_voc_shape, eff_full_shape) = if expectation.profile
+        == AuditProfile::Rhythmic
+        && let Some(bpm) = valid_bpm
+    {
+        rhythmic_downbeat_reference_metrics(RhythmicRefQuery {
+            channels,
+            sample_rate,
+            bpm,
+            beats_per_bar: expectation.expected_beats_per_bar,
+            fade_samples_hint: expectation.fade_samples_hint,
+            max_rms_jump_100ms_db: t.max_rms_jump_100ms_db,
+            direct: direct_metrics,
+        })
+    } else {
+        (
+            direct_metrics.rms_100_db,
+            direct_metrics.vocal_shape_db,
+            direct_metrics.full_shape_db,
+        )
+    };
 
     if let Some(max_25) = t.max_rms_jump_25ms_db
         && rms_jump.jump_25ms_db > max_25
@@ -2451,7 +2518,8 @@ pub fn audit_rendered_loop_wav(
             err_ms, max_ms
         ));
     }
-    if let (Some(err_beats), Some(max_beats)) = (periodicity.bar_phase_err_beats, t.max_bar_phase_err_beats)
+    if let (Some(err_beats), Some(max_beats)) =
+        (periodicity.bar_phase_err_beats, t.max_bar_phase_err_beats)
         && err_beats > max_beats
     {
         failures.push(format!(
@@ -2483,7 +2551,10 @@ pub fn audit_rendered_loop_wav(
     }
 }
 
-pub fn audit_wav_file(path: &Path, expectation: &AuditExpectation) -> Result<SeamAuditReport, String> {
+pub fn audit_wav_file(
+    path: &Path,
+    expectation: &AuditExpectation,
+) -> Result<SeamAuditReport, String> {
     let decoded = read_wav(path).map_err(|e| e.to_string())?;
     Ok(audit_rendered_loop_wav(
         &decoded.channels,

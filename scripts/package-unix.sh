@@ -4,7 +4,22 @@ set -euo pipefail
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 project_root="$(cd -- "${script_dir}/.." && pwd)"
 release_root="${project_root}/release"
-bundle_root="${project_root}/src-tauri/target/release/bundle"
+
+resolve_release_dir() {
+  if [[ -n "${CARGO_TARGET_DIR:-}" ]]; then
+    printf '%s\n' "${CARGO_TARGET_DIR}/release"
+    return
+  fi
+  if [[ -d "${project_root}/target/release" ]]; then
+    printf '%s\n' "${project_root}/target/release"
+    return
+  fi
+  if [[ -d "${project_root}/src-tauri/target/release" ]]; then
+    printf '%s\n' "${project_root}/src-tauri/target/release"
+    return
+  fi
+  printf '%s\n' "${project_root}/target/release"
+}
 
 skip_build=0
 for arg in "$@"; do
@@ -58,6 +73,8 @@ case "$os_name" in
       npx tauri build --bundles app,dmg
     fi
 
+    release_dir="$(resolve_release_dir)"
+    bundle_root="${release_dir}/bundle"
     dmg_src="$(find "${bundle_root}/dmg" -maxdepth 1 -type f -name '*.dmg' 2>/dev/null | head -n 1 || true)"
     app_src="${bundle_root}/macos/SeamForge.app"
 
@@ -89,9 +106,11 @@ case "$os_name" in
       APPIMAGE_EXTRACT_AND_RUN="${APPIMAGE_EXTRACT_AND_RUN:-1}" npx tauri build --bundles appimage,deb
     fi
 
+    release_dir="$(resolve_release_dir)"
+    bundle_root="${release_dir}/bundle"
     appimage_src="$(find "${bundle_root}/appimage" -maxdepth 1 -type f -name '*.AppImage' 2>/dev/null | head -n 1 || true)"
     deb_src="$(find "${bundle_root}/deb" -maxdepth 1 -type f -name '*.deb' 2>/dev/null | head -n 1 || true)"
-    bin_src="${project_root}/src-tauri/target/release/seamforge"
+    bin_src="${release_dir}/seamforge"
 
     missing=0
 

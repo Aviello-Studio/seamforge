@@ -20,7 +20,7 @@
     "dist:portable": "npm run tauri:build && powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-portable.ps1",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
+    "test:rust": "cargo test --workspace",
     "check": "npm run typecheck && npm run test && npm run test:rust && npm run build"
   },
   "dependencies": {

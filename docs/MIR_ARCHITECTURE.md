@@ -7,7 +7,7 @@ SeamForge is an MIT-licensed desktop studio for precision musical audio looping 
 To keep MIT licensing straightforward and run natively without shipping neural runtimes or copyleft libraries, the audio/MIR core is written from scratch in pure Rust under three engineering constraints:
 
 1. **Zero Copied Code:** No source code is copied 1-to-1 or adapted syntactically from external open-source repositories. External MIR projects and academic literature are studied strictly for algorithmic principles, mathematical formulations, and genre-specific failure diagnostics.
-2. **Zero Copyleft or Non-Commercial Dependencies:** The DSP engine (`src-tauri/src/dsp/`) uses only standard Rust (`std`) plus `rustfft` (`6.4`, dual MIT/Apache-2.0) and `rayon` (`1.12`, dual MIT/Apache-2.0). No GPL (`aubio`), AGPL (`Essentia`), or CC-BY-NC-SA (`madmom` neural weights) libraries or model weights are linked, bundled, or required.
+2. **Zero Copyleft or Non-Commercial Dependencies:** The DSP engine (`crates/seamforge-core/src/dsp/`) uses only standard Rust (`std`) plus `rustfft` (`6.4`, dual MIT/Apache-2.0) and optional `rayon` (`1.12`, dual MIT/Apache-2.0, gated behind the default `parallel` feature for desktop multi-threading and disabled on single-threaded `wasm32`). No GPL (`aubio`), AGPL (`Essentia`), or CC-BY-NC-SA (`madmom` neural weights) libraries or model weights are linked, bundled, or required.
 3. **Own Core Architecture:** Tempo estimation, beat tracking, multi-meter bar-phase inference, feature extraction, candidate discovery, phase alignment, and adaptive seam rendering are implemented natively as SeamForge's own pure-Rust pipeline.
 
 ---
@@ -57,12 +57,13 @@ During modularization of the initial monolithic `src-tauri/src/dsp.rs`, each ear
 ## 4. Six-Stage Pure-Rust Architecture & Module Layout
 
 ```
-src-tauri/src/dsp/
+crates/seamforge-core/src/dsp/
 ├── mod.rs          # Public contracts, backward-compatible API, 6-stage orchestrator
-├── features.rs     # Stage 1: Preconditioning, Multi-res STFT, HPSS, CENS, MFCC+Δ, Contrast, SVAD
-├── rhythm.rs       # Stage 2: 6 ODFs, Octave-aware Tempo, Parallel DP Beats, Regime Gate, Bar-Phase DBN
+├── biquad.rs       # Shared zero-allocation second-order IIR biquad filters
+├── features/       # Stage 1: Preconditioning, Multi-res STFT, HPSS, CENS, MFCC+Δ, Contrast, SVAD
+├── rhythm/         # Stage 2: 6 ODFs, Octave-aware Tempo, Parallel DP Beats, Regime Gate, Bar-Phase DBN
 ├── candidates.rs   # Stage 3–4: Dual-Regime Candidate Discovery, Vocal Guardrail, Symmetric Context Ranking
-└── seam.rs         # Stage 5–6: Sub-Band WSOLA Lag Lock, Dual-Band Adaptive Rendering, Zero-Crossing, SeamMetrics
+└── seam/           # Stage 5–6: Sub-Band WSOLA Lag Lock, Dual-Band Adaptive Rendering, Zero-Crossing, SeamMetrics
 ```
 
 ### Stage Summary
@@ -104,9 +105,9 @@ All Rust unit tests, TypeScript typechecking, Vitest suites, and production Vite
 ```powershell
 npm run check
 ```
-which executes `tsc --noEmit`, `vitest run`, `cargo test --manifest-path src-tauri/Cargo.toml`, and `vite build`.
+which executes `tsc --noEmit`, `vitest run`, `cargo test --workspace`, and `vite build`.
 
 Full multi-genre DSP, vocal guardrail, odd-meter, and WAV export E2E verification runs via:
 ```powershell
-cargo test --manifest-path e2e/Cargo.toml --release --features live-seamforge
+cargo test -p seamforge_e2e --release --features live-seamforge
 ```
