@@ -7,7 +7,7 @@
 **Präzisions-Desktop-Studio für nahtlose musikalische Audio-Loops** · *von **Aviello Studio***
 
 [![CI](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml/badge.svg)](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v0.8.3-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
+[![Release](https://img.shields.io/badge/Release-v0.8.4-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-5da3e0.svg)](../LICENSE)
 ![Platform: Windows · macOS · Linux](https://img.shields.io/badge/Platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-272b33.svg)
 ![Stack: Tauri v2 + Rust](https://img.shields.io/badge/Stack-Tauri%20v2%20%2B%20Rust-191c21.svg)
@@ -15,7 +15,7 @@
 
 [English](../README.md) · [Русский](README.ru.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [Español](README.es.md) · **Deutsch**
 
-Offline-Rust-DSP · Game-Engine WAV-Loop-Tags & Intro+Loop-Export · Windows, macOS & Linux · 8.34 MB Windows-EXE
+Offline-Rust-DSP · Game-Engine WAV-Loop-Tags & Intro+Loop-Export · Windows, macOS & Linux · 8.37 MB Windows-EXE
 
 <br/>
 
@@ -29,7 +29,7 @@ Offline-Rust-DSP · Game-Engine WAV-Loop-Tags & Intro+Loop-Export · Windows, ma
 
 **SeamForge v0.8** findet automatisch musikalisch stimmige Loop-Grenzen in Audio- und Videodateien über rhythmische, vokale, orchestrale und Ambient-Aufnahmen hinweg, richtet die Stereophase am Übergang präzise aus, zeigt die Schnittstelle live im Oszilloskop und exportiert saubere WAV-Dateien mit Game-Engine-Loop-Marken (`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`) oder getrennten `Intro + Loop`-Spuren in exakter Original-Abtastrate — 100 % offline unter **Windows, macOS und Linux** mit 6 integrierten UI-Sprachen.
 
-Aufgebaut auf **Tauri v2 + Rust** (nutzt das systemeigene WebView2/WebKit statt Chromium mitzuliefern) wiegt der portable Windows-Build nur **8.34 MB** (`3.49 MB` als ZIP) und verarbeitet Audio über eine multithreaded Rust-STFT-Pipeline mit `hop = 512` (`11.6 ms` bei 44.1 kHz).
+Aufgebaut auf **Tauri v2 + Rust** (nutzt das systemeigene WebView2/WebKit statt Chromium mitzuliefern) wiegt der portable Windows-Build nur **8.37 MB** (`3.50 MB` als ZIP) und verarbeitet Audio über eine multithreaded Rust-STFT-Pipeline mit `hop = 512` (`11.6 ms` bei 44.1 kHz).
 
 <div align="center">
 
@@ -43,7 +43,7 @@ Aufgebaut auf **Tauri v2 + Rust** (nutzt das systemeigene WebView2/WebKit statt 
 
 | Funktion | **SeamForge v0.8** | REAPER | PyMusicLooper | Audacity |
 | :--- | :--- | :--- | :--- | :--- |
-| **Stack & Größe** | Tauri v2 + Rust (`8.34 MB` Einzel-EXE, `3.49 MB` ZIP; OS WebView2; macOS & Linux; MIT) | Native C++-DAW (`~70 MB` installiert; kommerzielle Lizenz: `$60` ermäßigt / `$225` kommerziell) | Python-CLI / opt. TUI (erfordert Python + NumPy/SciPy/librosa; MIT) | C++ / wxWidgets (`~120 MB` Desktop-Installation; GPL) |
+| **Stack & Größe** | Tauri v2 + Rust (`8.37 MB` Einzel-EXE, `3.50 MB` ZIP; OS WebView2; macOS & Linux; MIT) | Native C++-DAW (`~70 MB` installiert; kommerzielle Lizenz: `$60` ermäßigt / `$225` kommerziell) | Python-CLI / opt. TUI (erfordert Python + NumPy/SciPy/librosa; MIT) | C++ / wxWidgets (`~120 MB` Desktop-Installation; GPL) |
 | **DSP-Analyse-Engine** | Multithreaded Rust (`rustfft` + `rayon`), `11.6 ms` Hop (`hop=512`), Auto / Rhythmus / Vokal / Ambient-Engine | Vollständige Mehrspur-DAW-Engine (FX, ReaScript, JSFX; manuelle Loop-Bearbeitung) | Python-Musikanalyse für Loops & Onsets (`librosa` / SciPy) | Allgemeiner Audioeditor (manuelle Loop-Suche) |
 | **Auto-Loop-Erkennung** | Bis zu 8 kompakte Kandidaten (Gesamtwert + Vokalschutz + Taktarten `2/4`–`12/8`, Rubato & beatlos) | Manuelles Schneiden mit DAW-Timeline, Markern, Regionen & Raster-Einrastung | Starke automatische musikalische Loop-Erkennung | Manuelle Auswahl (kein Beat-/Chroma-Rekurrenz-Ranking) |
 | **Naht-Oszilloskop** | Live-Nahtgraph mit Zonenbeschriftung, Crossfade-Kurven & einklappbarem Feintuning (±1/±10 ms, bis `1200 ms`) | Mehrspur-Timeline mit bearbeitbaren Item-Crossfade-Kurven (kein Live-Naht-Overlay) | Terminal-/CLI-Workflow (kein visuelles Oszilloskop) | Wellenform-Timeline (kein Live-Phasen-Overlay) |
@@ -113,7 +113,7 @@ flowchart LR
 
 Fertige Builds für **Windows**, **macOS** und **Linux** stehen unter **[GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases)** bereit:
 
-- **Windows 10/11 (x64 Portable):** `SeamForge-portable.zip` (`3.49 MB`) oder die einzelne Datei `SeamForge.exe` (`8.34 MB`) herunterladen — kein Installer erforderlich, nutzt die in Windows enthaltene WebView2-Laufzeit.
+- **Windows 10/11 (x64 Portable):** `SeamForge-portable.zip` (`3.50 MB`) oder die einzelne Datei `SeamForge.exe` (`8.37 MB`) herunterladen — kein Installer erforderlich, nutzt die in Windows enthaltene WebView2-Laufzeit.
 - **macOS & Linux:** `.dmg` / `.app.tar.gz` (macOS) bzw. `.AppImage` / `.deb` / `.tar.gz` (Linux) — Hinweise zur Plattformeinrichtung und zum Selbstbauen stehen in [CROSS_PLATFORM.md](CROSS_PLATFORM.md).
 
 ---
@@ -152,13 +152,18 @@ src-wasm/
 └── src/                # Web-Worker-WASM-Bindings & In-Memory-Loop-Export über seamforge-core
 
 src/
-├── api/                # Typisierte Tauri-IPC-Brücke und native Dateidialoge
-├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, TrimModal, TitleBar
-└── lib/                # 6-Sprachen-i18n, Analyse- und Formatierungs-Hilfsfunktionen + Unit-Tests
+├── api/                # Typisierte Tauri-IPC-Brücke, strukturierte Fehlerauswertung & Dateidialoge
+├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, TrimModal, TitleBar (+ DOM-Tests)
+├── lib/
+│   ├── i18n/           # Modulare 6-Sprachen-Kataloge (en, ru, zh, ja, es, de) + Paritätstests
+│   └── ...             # Session-/Theme-Hooks, Analyse-, Canvas-/DOM-Hilfsfunktionen & Unit-Tests
+└── styles/             # Modulare CSS-Schichten (tokens, primitives, workspace, modals)
 
 e2e/
-├── src/                # Synthetische Multi-Genre-Fixtures, objektive Naht-Metriken & Test-Harness
-└── tests/              # Selbsttests sowie End-to-End-Prüfung von DSP-Engine und WAV-Exportmodi
+├── src/
+│   ├── fixtures/       # Synthetische Multi-Genre-Audiogeneratoren (Elektronik, Gesang, ungerade Takte, Ambient)
+│   └── ...             # Objektive Naht-Metriken & End-to-End-Test-Harness
+└── tests/              # Selbsttests sowie Live-E2E-Prüfung von DSP-Engine und allen WAV-Exportmodi
 
 scripts/
 ├── package-portable.ps1 # Windows-Paketierung für portable EXE & ZIP
@@ -178,8 +183,11 @@ npm install
 # Im Entwicklungsmodus starten
 npm run tauri:dev
 
-# Vollständige Prüfung: TypeScript, Vitest, Cargo-Tests und Frontend-Build
+# Vollständige Prüfung: TypeScript, interaktive Vitest-DOM- & Unit-Tests, Cargo-Workspace-Tests und Frontend-Build
 npm run check
+
+# Live-End-to-End-Prüfung für Multi-Genre-DSP und WAV-Exportmodi
+cargo test -p seamforge_e2e --release --features live-seamforge
 
 # Eigenständige portable EXE und ZIP-Archiv erstellen (release/SeamForge-portable.zip)
 npm run dist:portable

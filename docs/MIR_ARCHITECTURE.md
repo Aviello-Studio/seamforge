@@ -67,11 +67,11 @@ crates/seamforge-core/src/dsp/
 ```
 
 ### Stage Summary
-1. **Stage 1 (`dsp/features.rs`):**
+1. **Stage 1 (`dsp/features/`):**
    - Sanitizes input, performs RMS-preserving ITU-style surround/stereo fold-down (`mono`, `side`), two-stage DC removal (mean subtraction + 15 Hz 1st-order HPF), and computes cascaded vocal-bandpass biquad pairs (`10 MACs/sample` each: `260–3400 Hz` `mono_vocal_bp` and `300–3400 Hz` `side_vocal_bp`) with Parseval side-band power, running a conditional Side FFT only on voiced stereo frames with strong side-band HNR (`hnr_side >= 0.46` and `p_side_voc_norm > 0.20 * p_voc_norm`).
    - Runs packed real-to-complex FFTs (`rustfft`, parallelized via `rayon`) at dual centered sample-rate-invariant resolutions (`2048`/`4096` at `<=48 kHz`, `4096`/`8192` at `88.2–96 kHz`, `8192`/`16384` at `176.4–192 kHz`) to extract unweighted 4-band energy (`20–120 Hz`, `120–400 Hz`, `300–3400 Hz`, `>3400 Hz`), `40`-band Mel log-energies, `16` MFCCs + 5-frame `ΔMFCC`, `6`-band Spectral Contrast, and a `216`-bin `36`-bpo log-frequency grid.
    - Applies 2D-median HPSS (`H` and `P`), estimates global tuning deviation (`A4 = 440 Hz ± 50 cents`), computes harmonic-reinforced 12-bin CENS chroma from `H`, and evaluates a **3-invariant F0-decoupled vocal-tract formant modulation SVAD** ($\min(D_{\text{freq}}, D_{\text{idx}}, D_{\text{band}})$ after `±85 ms` Hann vibrato smoothing, vocal-band-only pluck-decay masking, windowed monophonic HNR gating, and conditional Parseval stereo-side harmonic recombination, with `c_f0_mod` strictly as a `0.85 + 0.15 * c_f0_mod` amplifier) alongside vocal-context-gated `consonant_mask`.
-2. **Stage 2 (`dsp/rhythm.rs`):**
+2. **Stage 2 (`dsp/rhythm/`):**
    - Integrates physical-time `25 ms` onset attack windows across 6 adaptively normalized ODFs in parallel (`ODF_mel`, `ODF_complex`, `ODF_low`, `ODF_infogain`, `<400 Hz` `ODF_drum`, and `>3.4 kHz` `ODF_hat`), eliminating hi-hat leakage into drum/body channels and preserving hop-invariant flux across `8–192 kHz`.
    - Estimates tempo over `[40, 220]` BPM using a `C^1`-smooth log-Gaussian plateau prior, fast-range (`>=110 BPM`) seeding, and continuous `smoothstep` pulse-coverage scoring (`drum_cov`, `parity_min`, `hat_only_frac`, `mid_drum_cov`, `tri_pen`) with zero hard BPM cliffs.
    - Runs 4 parallel adaptive DP beat trackers, measures pairwise circular phase-error mutual information (`min(1.5, 0.1 * dur)` adaptive trim with 2:1 sub-harmonic lock handling), applies continuous `±120 ms` median-subtracted physical impulse/crest gating (`g_phys`) + hop-aware `rubato_cv_thresh`, and routes into `AnalysisRegime::{Metered, ElasticRubato, BeatlessContinuous}` respecting `AnalysisMode` hints.
@@ -80,7 +80,7 @@ crates/seamforge-core/src/dsp/
    - *Metered / ElasticRubato:* Bar-phase-locked pairs with pre-onset valley backtracking and vocal/consonant boundary guardrail (allowing exact vocal hooks via symmetric `±0.85 s` MFCC + `ΔMFCC` + pitch match).
    - *BeatlessContinuous:* Strided time-delay-embedded multi-feature SSM with diagonal path enhancement and novelty-minima stationary region selection.
    - Symmetric pre+post context scoring and stratified duration-bucket pooling.
-4. **Stage 5–6 (`dsp/seam.rs`):**
+4. **Stage 5–6 (`dsp/seam/`):**
    - `±30 ms` low-band (`20–120 Hz`) + broadband NCC WSOLA lag lock, pre-boundary quiet-pocket refinement, and rendered-seam analytic phase-coherence verification.
    - Zero-phase `150 Hz` LR4 dual-band adaptive crossfade rendering (`10–40 ms` percussive to `150–1200 ms` ambient/orchestral) and DC-removed stereo-aware `snap_to_zero_crossing`.
    - Objective `SeamMetrics` telemetry on every candidate (with OLS beat-grid jitter fit and non-finite sample sanitization).

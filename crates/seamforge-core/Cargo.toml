@@ -1,6 +1,6 @@
 [package]
 name = "seamforge-core"
-version = "0.8.3"
+version = "0.8.4"
 description = "Platform-independent MIR DSP engine and WAV loop encoder for SeamForge"
 authors = ["Aviello Studio"]
 license = "MIT"

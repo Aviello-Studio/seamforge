@@ -7,7 +7,7 @@
 **专为无缝音乐循环打造的高精度桌面音频工作室** · *由 **Aviello Studio** 打造*
 
 [![CI](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml/badge.svg)](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v0.8.3-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
+[![Release](https://img.shields.io/badge/Release-v0.8.4-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-5da3e0.svg)](../LICENSE)
 ![Platform: Windows · macOS · Linux](https://img.shields.io/badge/Platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-272b33.svg)
 ![Stack: Tauri v2 + Rust](https://img.shields.io/badge/Stack-Tauri%20v2%20%2B%20Rust-191c21.svg)
@@ -15,7 +15,7 @@
 
 [English](../README.md) · [Русский](README.ru.md) · **简体中文** · [日本語](README.ja.md) · [Español](README.es.md) · [Deutsch](README.de.md)
 
-离线多线程 Rust DSP · 游戏引擎 WAV 循环标签与前奏+循环导出 · Windows / macOS / Linux · 8.34 MB 便携版 EXE
+离线多线程 Rust DSP · 游戏引擎 WAV 循环标签与前奏+循环导出 · Windows / macOS / Linux · 8.37 MB 便携版 EXE
 
 <br/>
 
@@ -29,7 +29,7 @@
 
 **SeamForge v0.8** 可在音频与视频文件的节奏、人声、管弦乐及氛围素材中自动定位音乐结构契合的循环边界，在切点处对齐立体声相位，提供实时接缝示波器视图，并以原始采样率导出带有游戏引擎循环标记（`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`）的 WAV 文件或拆分的 `前奏 + 循环` 音轨——在 **Windows、macOS 与 Linux** 上完全离线运行，内置 6 种界面语言。
 
-基于 **Tauri v2 + Rust** 构建（直接调用系统内置 WebView2/WebKit，无需打包 Chromium），Windows 便携版仅 **8.34 MB**（ZIP 压缩包 `3.49 MB`），并以 `hop = 512`（44.1 kHz 下为 `11.6 ms`）运行多线程 Rust STFT 分析管线。
+基于 **Tauri v2 + Rust** 构建（直接调用系统内置 WebView2/WebKit，无需打包 Chromium），Windows 便携版仅 **8.37 MB**（ZIP 压缩包 `3.50 MB`），并以 `hop = 512`（44.1 kHz 下为 `11.6 ms`）运行多线程 Rust STFT 分析管线。
 
 <div align="center">
 
@@ -43,7 +43,7 @@
 
 | 特性 | **SeamForge v0.8** | REAPER | PyMusicLooper | Audacity |
 | :--- | :--- | :--- | :--- | :--- |
-| **技术栈与体积** | Tauri v2 + Rust（`8.34 MB` 单文件 EXE，`3.49 MB` ZIP；系统 WebView2；macOS / Linux；MIT） | 原生 C++ DAW（约 `70 MB` 安装体积；商业授权：优惠版 `$60` / 商业版 `$225`） | Python CLI / 可选 TUI（需 Python + NumPy/SciPy/librosa；MIT） | C++ / wxWidgets（`~120 MB` 桌面安装包；GPL） |
+| **技术栈与体积** | Tauri v2 + Rust（`8.37 MB` 单文件 EXE，`3.50 MB` ZIP；系统 WebView2；macOS / Linux；MIT） | 原生 C++ DAW（约 `70 MB` 安装体积；商业授权：优惠版 `$60` / 商业版 `$225`） | Python CLI / 可选 TUI（需 Python + NumPy/SciPy/librosa；MIT） | C++ / wxWidgets（`~120 MB` 桌面安装包；GPL） |
 | **DSP 分析引擎** | 多线程 Rust（`rustfft` + `rayon`），`11.6 ms` 步长（`hop=512`），自动 / 节奏 / 人声 / 氛围多流派引擎 | 完整多轨 DAW 音频引擎（实时效果器、ReaScript、JSFX；手动循环剪辑） | Python 音乐循环与起音分析（`librosa` / SciPy） | 通用音频编辑（需手动寻找循环点） |
 | **自动音乐循环查找** | 最多 8 个紧凑排序候选（单一综合质量分 + 人声防切断 + 多拍号 `2/4`–`12/8` 与自由/无节拍支持） | 依托 DAW 时间轴、标记、区域与网格吸附进行手动循环剪辑 | 强大的自动音乐循环查找能力 | 手动选区（无节拍/色度自相似矩阵排名） |
 | **可视化接缝示波器** | 带区域标注的实时接缝波形图与交叉淡化曲线 + 可折叠精细调节（±1/±10 ms，最长 `1200 ms`） | 多轨波形时间轴与可编辑交叉淡化曲线（无首尾接缝实时相位叠加） | 终端命令行工作流（无示波器接缝编辑器） | 波形时间轴（无实时接缝相位叠加） |
@@ -113,7 +113,7 @@ flowchart LR
 
 适用于 **Windows**、**macOS** 与 **Linux** 的预编译版本发布在 **[GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases)**：
 
-- **Windows 10/11（x64 便携版）：** 下载 `SeamForge-portable.zip`（`3.49 MB`）或独立单文件 `SeamForge.exe`（`8.34 MB`）——免安装，直接使用 Windows 内置的 WebView2 运行时。
+- **Windows 10/11（x64 便携版）：** 下载 `SeamForge-portable.zip`（`3.50 MB`）或独立单文件 `SeamForge.exe`（`8.37 MB`）——免安装，直接使用 Windows 内置的 WebView2 运行时。
 - **macOS 与 Linux：** 下载 `.dmg` / `.app.tar.gz`（macOS）或 `.AppImage` / `.deb` / `.tar.gz`（Linux）——平台运行说明与本地构建指南见 [CROSS_PLATFORM.md](CROSS_PLATFORM.md)。
 
 ---
@@ -152,13 +152,18 @@ src-wasm/
 └── src/                # Web Worker WASM 绑定与基于 seamforge-core 的内存 WAV 导出
 
 src/
-├── api/                # 类型化 Tauri IPC 桥接与系统原生文件对话框
-├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, TrimModal, TitleBar
-└── lib/                # 6 语言 i18n、分析辅助函数、格式化工具与单元测试
+├── api/                # 类型化 Tauri IPC 桥接、结构化错误解析与系统原生文件对话框
+├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, TrimModal, TitleBar（含 DOM 测试）
+├── lib/
+│   ├── i18n/           # 模块化 6 语言词典（en, ru, zh, ja, es, de）+ 键值一致性测试
+│   └── ...             # 会话/主题 Hook、分析辅助函数、Canvas/DOM 工具与单元测试
+└── styles/             # 模块化 CSS 分层（tokens, primitives, workspace, modals）
 
 e2e/
-├── src/                # 多流派合成测试音源、客观接缝评估指标与测试驱动框架
-└── tests/              # 基础设施自检及实时引擎与全 WAV 导出模式端到端验证
+├── src/
+│   ├── fixtures/       # 多流派合成测试音源生成器（电子、人声、奇数拍号、氛围）
+│   └── ...             # 客观接缝评估指标与端到端测试驱动框架
+└── tests/              # 基础设施自检及实时引擎与全部 WAV 导出模式端到端验证
 
 scripts/
 ├── package-portable.ps1 # Windows 便携版 EXE 与 ZIP 打包脚本
@@ -178,8 +183,11 @@ npm install
 # 启动开发模式
 npm run tauri:dev
 
-# 运行完整验证：TypeScript、Vitest、Cargo 测试与前端构建
+# 运行完整验证：TypeScript、Vitest 交互式 DOM 与单元测试、Cargo 工作区测试与前端构建
 npm run check
+
+# 运行多流派 DSP 与全模式 WAV 导出实时端到端验证
+cargo test -p seamforge_e2e --release --features live-seamforge
 
 # 构建单文件便携 EXE 与 ZIP 压缩包（release/SeamForge-portable.zip）
 npm run dist:portable

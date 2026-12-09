@@ -41,7 +41,7 @@
 
   <!-- Callout pill -->
   <rect x="342" y="63" width="92" height="24" rx="6" fill="#2a2117" stroke="#e59a3c" stroke-opacity="0.6" stroke-width="1"/>
-  <text x="388" y="79" text-anchor="middle" class="mono" font-size="11" font-weight="700" fill="#e59a3c">8.34 MB EXE</text>
+  <text x="388" y="79" text-anchor="middle" class="mono" font-size="11" font-weight="700" fill="#e59a3c">8.37 MB EXE</text>
 
   <!-- Left Row 1: Audacity ~120 MB (120/120 * 396 = 396px) -->
   <text x="38" y="118" class="sans" font-size="11.5" fill="#c9d1d9">Audacity (Desktop Install)</text>
@@ -55,18 +55,18 @@
   <rect x="38" y="160" width="396" height="12" rx="4" fill="#121417" stroke="#232730" stroke-width="1"/>
   <rect x="38" y="160" width="231" height="12" rx="4" fill="url(#slateBar)"/>
 
-  <!-- Left Row 3: SeamForge v0.8 Standalone EXE 8.34 MB (8.34/120 * 396 = 27.5px) -->
+  <!-- Left Row 3: SeamForge v0.8 Standalone EXE 8.37 MB (8.37/120 * 396 = 27.6px) -->
   <text x="38" y="190" class="sans" font-size="11.5" font-weight="600" fill="#eceff4">SeamForge v0.8 (Standalone EXE)</text>
-  <text x="434" y="190" text-anchor="end" class="mono" font-size="11.5" font-weight="700" fill="#e59a3c">8.34 MB</text>
+  <text x="434" y="190" text-anchor="end" class="mono" font-size="11.5" font-weight="700" fill="#e59a3c">8.37 MB</text>
   <rect x="38" y="196" width="396" height="12" rx="4" fill="#121417" stroke="#232730" stroke-width="1"/>
-  <rect x="38" y="196" width="27.5" height="12" rx="3" fill="url(#amberBar)"/>
+  <rect x="38" y="196" width="27.6" height="12" rx="3" fill="url(#amberBar)"/>
   <text x="74" y="205.5" class="mono" font-size="10" fill="#8b949e">single portable EXE · OS WebView2</text>
 
-  <!-- Left Row 4: SeamForge v0.8 Portable ZIP 3.49 MB (3.49/120 * 396 = 11.5px) -->
+  <!-- Left Row 4: SeamForge v0.8 Portable ZIP 3.50 MB (3.50/120 * 396 = 11.6px) -->
   <text x="38" y="226" class="sans" font-size="11.5" font-weight="600" fill="#eceff4">SeamForge v0.8 (Portable ZIP)</text>
-  <text x="434" y="226" text-anchor="end" class="mono" font-size="11.5" font-weight="700" fill="#5da3e0">3.49 MB</text>
+  <text x="434" y="226" text-anchor="end" class="mono" font-size="11.5" font-weight="700" fill="#5da3e0">3.50 MB</text>
   <rect x="38" y="232" width="396" height="12" rx="4" fill="#121417" stroke="#232730" stroke-width="1"/>
-  <rect x="38" y="232" width="11.5" height="12" rx="3" fill="url(#blueBar)"/>
+  <rect x="38" y="232" width="11.6" height="12" rx="3" fill="url(#blueBar)"/>
   <text x="58" y="241.5" class="mono" font-size="10" fill="#8b949e">SeamForge-portable.zip release archive</text>
 
   <text x="38" y="261" class="sans" font-size="9.5" fill="#6e7681">Proportional scale (0–120 MB) · SeamForge relies on built-in Windows WebView2</text>

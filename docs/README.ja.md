@@ -7,7 +7,7 @@
 **シームレスな音楽オーディオループを作るための高精度デスクトップスタジオ** · *by **Aviello Studio***
 
 [![CI](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml/badge.svg)](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v0.8.3-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
+[![Release](https://img.shields.io/badge/Release-v0.8.4-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-5da3e0.svg)](../LICENSE)
 ![Platform: Windows · macOS · Linux](https://img.shields.io/badge/Platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-272b33.svg)
 ![Stack: Tauri v2 + Rust](https://img.shields.io/badge/Stack-Tauri%20v2%20%2B%20Rust-191c21.svg)
@@ -15,7 +15,7 @@
 
 [English](../README.md) · [Русский](README.ru.md) · [简体中文](README.zh-CN.md) · **日本語** · [Español](README.es.md) · [Deutsch](README.de.md)
 
-オフライン Rust DSP · ゲーム向け WAV ループタグ & イントロ+ループ書き出し · Windows / macOS / Linux · 8.34 MB ポータブル EXE
+オフライン Rust DSP · ゲーム向け WAV ループタグ & イントロ+ループ書き出し · Windows / macOS / Linux · 8.37 MB ポータブル EXE
 
 <br/>
 
@@ -29,7 +29,7 @@
 
 **SeamForge v0.8** は、音声・動画ファイル内のリズム・ボーカル・オーケストラ・アンビエント音源から音楽的に自然なループ境界を自動検出し、継ぎ目のステレオ位相を精密に整合、リアルタイムのオシロスコープで視覚化しながら、ゲームエンジン向けループマーカー（`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`）や `イントロ + ループ` 分割 WAV を元のサンプルレートのまま書き出せるデスクトップスタジオです。**Windows・macOS・Linux** で完全オフライン動作し、6 言語 UI を標準搭載しています。
 
-**Tauri v2 + Rust** で構築されており（Chromium を同梱せず OS 標準の WebView2/WebKit を利用）、Windows ポータブル版は **8.34 MB**（ZIP 版は `3.49 MB`）と軽量で、`hop = 512`（44.1 kHz で `11.6 ms`）のマルチスレッド Rust STFT パイプラインで解析を行います。
+**Tauri v2 + Rust** で構築されており（Chromium を同梱せず OS 標準の WebView2/WebKit を利用）、Windows ポータブル版は **8.37 MB**（ZIP 版は `3.50 MB`）と軽量で、`hop = 512`（44.1 kHz で `11.6 ms`）のマルチスレッド Rust STFT パイプラインで解析を行います。
 
 <div align="center">
 
@@ -43,7 +43,7 @@
 
 | 項目 | **SeamForge v0.8** | REAPER | PyMusicLooper | Audacity |
 | :--- | :--- | :--- | :--- | :--- |
-| **構成・サイズ** | Tauri v2 + Rust（`8.34 MB` 単体 EXE、`3.49 MB` ZIP、OS WebView2 利用、macOS / Linux 対応、MIT） | ネイティブ C++ DAW（`約 70 MB` インストール、商用ライセンス `$60` 割引 / `$225` 商用） | Python CLI / 任意 TUI（Python + NumPy/SciPy/librosa が必要、MIT） | C++ / wxWidgets（`約 120 MB` インストール、GPL） |
+| **構成・サイズ** | Tauri v2 + Rust（`8.37 MB` 単体 EXE、`3.50 MB` ZIP、OS WebView2 利用、macOS / Linux 対応、MIT） | ネイティブ C++ DAW（`約 70 MB` インストール、商用ライセンス `$60` 割引 / `$225` 商用） | Python CLI / 任意 TUI（Python + NumPy/SciPy/librosa が必要、MIT） | C++ / wxWidgets（`約 120 MB` インストール、GPL） |
 | **DSP 解析エンジン** | マルチスレッド Rust（`rustfft` + `rayon`）、`11.6 ms` ステップ（`hop=512`）、自動 / リズム / ボーカル / アンビエント対応 | フル機能マルチトラック DAW エンジン（FX・ReaScript・JSFX、ループ編集は手動） | Python による音楽ループ・オンセット解析（`librosa` / SciPy） | 汎用オーディオ編集（ループ点は手動探索） |
 | **音楽ループ自動検出** | 最大 8 件のコンパクト候補（単一品質スコア + ボーカル切断防止 + 変拍子 `2/4`–`12/8`・自由テンポ/ビートレス対応） | DAW タイムライン・マーカー・リージョン・グリッド吸着による手動ループ編集 | 高精度な自動音楽ループ検出 | 手動選択（ビート／クロマ再帰行列のランキングなし） |
 | **シーム・オシロスコープ** | ゾーン表示付きライブシームグラフ・クロスフェード曲線・折りたたみ式微調整（±1/±10 ms、最大 `1200 ms`） | 編集可能なクロスフェード曲線付きマルチトラック波形（リアルタイム終端/始端重ね合わせなし） | ターミナル CLI 中心（オシロスコープ編集 UI なし） | 波形タイムライン（リアルタイム位相重ね合わせなし） |
@@ -113,7 +113,7 @@ flowchart LR
 
 **Windows**・**macOS**・**Linux** 向けのビルド済みパッケージは **[GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases)** で配布しています：
 
-- **Windows 10/11（x64 ポータブル版）:** `SeamForge-portable.zip`（`3.49 MB`）または単体実行ファイル `SeamForge.exe`（`8.34 MB`）をダウンロード — インストーラー不要で、OS 標準の WebView2 ランタイムを使用します。
+- **Windows 10/11（x64 ポータブル版）:** `SeamForge-portable.zip`（`3.50 MB`）または単体実行ファイル `SeamForge.exe`（`8.37 MB`）をダウンロード — インストーラー不要で、OS 標準の WebView2 ランタイムを使用します。
 - **macOS & Linux:** `.dmg` / `.app.tar.gz`（macOS）または `.AppImage` / `.deb` / `.tar.gz`（Linux）をダウンロード — 各 OS での実行メモやビルド手順は [CROSS_PLATFORM.md](CROSS_PLATFORM.md) を参照してください。
 
 ---
@@ -152,13 +152,18 @@ src-wasm/
 └── src/                # Web Worker 用 WASM バインディング & seamforge-core ベースのメモリ内 WAV 書き出し
 
 src/
-├── api/                # 型付き Tauri IPC ブリッジとネイティブファイルダイアログ
-├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, TrimModal, TitleBar
-└── lib/                # 6言語 i18n、解析ヘルパー、フォーマット処理 + ユニットテスト
+├── api/                # 型付き Tauri IPC ブリッジ、構造化エラー解析 & ネイティブファイルダイアログ
+├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, TrimModal, TitleBar（+ DOM テスト）
+├── lib/
+│   ├── i18n/           # 6言語の分割翻訳カタログ（en, ru, zh, ja, es, de）+ キー整合性テスト
+│   └── ...             # セッション/テーマフック、解析ヘルパー、Canvas/DOM ユーティリティ & ユニットテスト
+└── styles/             # モジュール分割 CSS レイヤー（tokens, primitives, workspace, modals）
 
 e2e/
-├── src/                # マルチジャンル合成音源フィクスチャ、客観的シーム評価指標 & テストハーネス
-└── tests/              # セルフテストおよび実エンジン・全 WAV 書き出しモードの E2E 検証
+├── src/
+│   ├── fixtures/       # マルチジャンル合成音源ジェネレータ（エレクトロニック、ボーカル、変拍子、アンビエント）
+│   └── ...             # 客観的シーム評価指標 & E2E テストハーネス
+└── tests/              # ハーネス自己検証および実エンジン・全 WAV 書き出しモードのライブ E2E 検証
 
 scripts/
 ├── package-portable.ps1 # Windows ポータブル EXE & ZIP パッケージ生成スクリプト
@@ -178,8 +183,11 @@ npm install
 # 開発モードで起動
 npm run tauri:dev
 
-# 総合チェック（TypeScript、Vitest、Cargo テスト、フロントエンドビルド）
+# 総合チェック（TypeScript、Vitest インタラクティブ DOM + ユニットテスト、Cargo ワークスペーステスト、フロントエンドビルド）
 npm run check
+
+# マルチジャンル DSP・全 WAV 書き出しモードのライブ E2E 検証
+cargo test -p seamforge_e2e --release --features live-seamforge
 
 # ポータブル単体 EXE と ZIP アーカイブをビルド（release/SeamForge-portable.zip）
 npm run dist:portable

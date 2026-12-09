@@ -7,7 +7,7 @@
 **Estudio de escritorio de precisión para bucles musicales sin cortes** · *por **Aviello Studio***
 
 [![CI](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml/badge.svg)](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v0.8.3-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
+[![Release](https://img.shields.io/badge/Release-v0.8.4-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-5da3e0.svg)](../LICENSE)
 ![Platform: Windows · macOS · Linux](https://img.shields.io/badge/Platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-272b33.svg)
 ![Stack: Tauri v2 + Rust](https://img.shields.io/badge/Stack-Tauri%20v2%20%2B%20Rust-191c21.svg)
@@ -15,7 +15,7 @@
 
 [English](../README.md) · [Русский](README.ru.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · **Español** · [Deutsch](README.de.md)
 
-DSP multihilo en Rust · Etiquetas WAV de bucle e Intro+Bucle · Windows, macOS y Linux · EXE portátil de 8.34 MB
+DSP multihilo en Rust · Etiquetas WAV de bucle e Intro+Bucle · Windows, macOS y Linux · EXE portátil de 8.37 MB
 
 <br/>
 
@@ -29,7 +29,7 @@ DSP multihilo en Rust · Etiquetas WAV de bucle e Intro+Bucle · Windows, macOS 
 
 **SeamForge v0.8** localiza automáticamente límites de bucle musicalmente coherentes en archivos de audio y vídeo sobre material rítmico, vocal, orquestal y ambiental, alinea la fase estéreo en el punto de corte, muestra el empalme en un osciloscopio en tiempo real y exporta archivos WAV limpios con marcadores de bucle para motores de videojuegos (`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`) o pistas separadas `Intro + Bucle` a la frecuencia de muestreo original exacta — 100 % sin conexión en **Windows, macOS y Linux**, con 6 idiomas de interfaz integrados.
 
-Construido con **Tauri v2 + Rust** (aprovechando el WebView2/WebKit del sistema operativo en lugar de empaquetar Chromium), el ejecutable portátil de Windows pesa **8.34 MB** (`3.49 MB` en ZIP) y ejecuta un flujo STFT multihilo en Rust con `hop = 512` (`11.6 ms` a 44.1 kHz).
+Construido con **Tauri v2 + Rust** (aprovechando el WebView2/WebKit del sistema operativo en lugar de empaquetar Chromium), el ejecutable portátil de Windows pesa **8.37 MB** (`3.50 MB` en ZIP) y ejecuta un flujo STFT multihilo en Rust con `hop = 512` (`11.6 ms` a 44.1 kHz).
 
 <div align="center">
 
@@ -43,7 +43,7 @@ Construido con **Tauri v2 + Rust** (aprovechando el WebView2/WebKit del sistema 
 
 | Característica | **SeamForge v0.8** | REAPER | PyMusicLooper | Audacity |
 | :--- | :--- | :--- | :--- | :--- |
-| **Stack y tamaño** | Tauri v2 + Rust (`8.34 MB` EXE único, `3.49 MB` ZIP; WebView2 del SO; macOS y Linux; MIT) | DAW nativo en C++ (`~70 MB` instalado; licencia comercial: `$60` reducida / `$225` comercial) | CLI en Python / TUI opcional (requiere Python + NumPy/SciPy/librosa; MIT) | C++ / wxWidgets (`~120 MB` instalado; GPL) |
+| **Stack y tamaño** | Tauri v2 + Rust (`8.37 MB` EXE único, `3.50 MB` ZIP; WebView2 del SO; macOS y Linux; MIT) | DAW nativo en C++ (`~70 MB` instalado; licencia comercial: `$60` reducida / `$225` comercial) | CLI en Python / TUI opcional (requiere Python + NumPy/SciPy/librosa; MIT) | C++ / wxWidgets (`~120 MB` instalado; GPL) |
 | **Motor DSP** | Rust multihilo (`rustfft` + `rayon`), paso de `11.6 ms` (`hop=512`), modos Auto / Ritmo / Vocal / Ambiente | Motor DAW multipista completo (FX, ReaScript, JSFX; edición manual de bucles) | Análisis musical de bucles y ataques en Python (`librosa` / SciPy) | Editor de audio general (búsqueda manual de bucles) |
 | **Búsqueda automática de bucles** | Hasta 8 candidatos compactos (puntuación global + protección vocal + compases `2/4`–`12/8`, tempo libre y sin ritmo) | Corte manual de ondas y bucles con línea de tiempo DAW, marcadores, regiones y ajuste a cuadrícula | Sólida detección automática de bucles musicales | Selección manual (sin ranking por matriz de recurrencia) |
 | **Osciloscopio de empalme** | Gráfico de empalme en vivo con zonas etiquetadas, curvas de crossfade y ajuste fino plegable (±1/±10 ms, hasta `1200 ms`) | Línea de tiempo multipista con curvas de crossfade editables (sin superposición de empalme en vivo) | Flujo en terminal / CLI (sin editor visual de osciloscopio) | Línea de tiempo de onda (sin superposición de fase en vivo) |
@@ -113,7 +113,7 @@ flowchart LR
 
 Las compilaciones listas para ejecutar en **Windows**, **macOS** y **Linux** se publican en **[GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases)**:
 
-- **Windows 10/11 (x64 portátil):** descarga `SeamForge-portable.zip` (`3.49 MB`) o el ejecutable independiente `SeamForge.exe` (`8.34 MB`) — no requiere instalador y utiliza el entorno WebView2 integrado en Windows.
+- **Windows 10/11 (x64 portátil):** descarga `SeamForge-portable.zip` (`3.50 MB`) o el ejecutable independiente `SeamForge.exe` (`8.37 MB`) — no requiere instalador y utiliza el entorno WebView2 integrado en Windows.
 - **macOS y Linux:** descarga `.dmg` / `.app.tar.gz` (macOS) o `.AppImage` / `.deb` / `.tar.gz` (Linux) — consulta [CROSS_PLATFORM.md](CROSS_PLATFORM.md) para ver notas de cada plataforma e instrucciones de compilación.
 
 ---
@@ -152,13 +152,18 @@ src-wasm/
 └── src/                # Enlaces WASM para Web Worker y exportación WAV en memoria sobre seamforge-core
 
 src/
-├── api/                # Puente IPC tipado con Tauri y diálogos nativos de archivos
-├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, TrimModal, TitleBar
-└── lib/                # i18n en 6 idiomas, utilidades de análisis y formato + pruebas unitarias
+├── api/                # Puente IPC tipado con Tauri, errores estructurados y diálogos nativos
+├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, TrimModal, TitleBar (+ pruebas DOM)
+├── lib/
+│   ├── i18n/           # Catálogos modulares en 6 idiomas (en, ru, zh, ja, es, de) + pruebas de paridad
+│   └── ...             # Hooks de sesión/tema, utilidades de análisis, Canvas/DOM y pruebas unitarias
+└── styles/             # Capas CSS modulares (tokens, primitives, workspace, modals)
 
 e2e/
-├── src/                # Pistas sintéticas multigénero, evaluadores objetivos de empalme y arnés de pruebas
-└── tests/              # Autopruebas y verificación E2E en vivo del motor y modos de exportación WAV
+├── src/
+│   ├── fixtures/       # Generadores de pistas sintéticas multigénero (electrónica, voz, compases impares, ambiente)
+│   └── ...             # Evaluadores objetivos de empalme y arnés de flujo E2E
+└── tests/              # Autopruebas y verificación E2E en vivo del motor y todos los modos de exportación WAV
 
 scripts/
 ├── package-portable.ps1 # Empaquetador de EXE portátil y ZIP para Windows
@@ -178,8 +183,11 @@ npm install
 # Ejecutar en modo desarrollo
 npm run tauri:dev
 
-# Verificación completa: TypeScript, Vitest, pruebas de Cargo y build del frontend
+# Verificación completa: TypeScript, suite interactiva DOM + unitaria de Vitest, pruebas Cargo workspace y build del frontend
 npm run check
+
+# Verificación E2E en vivo del motor DSP multigénero y exportación WAV
+cargo test -p seamforge_e2e --release --features live-seamforge
 
 # Compilar EXE portátil autónomo y archivo ZIP (release/SeamForge-portable.zip)
 npm run dist:portable

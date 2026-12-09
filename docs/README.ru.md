@@ -7,7 +7,7 @@
 **Настольная студия для создания бесшовных музыкальных аудиопетель** · *от **Aviello Studio***
 
 [![CI](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml/badge.svg)](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v0.8.3-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
+[![Release](https://img.shields.io/badge/Release-v0.8.4-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-5da3e0.svg)](../LICENSE)
 ![Platform: Windows · macOS · Linux](https://img.shields.io/badge/Platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-272b33.svg)
 ![Stack: Tauri v2 + Rust](https://img.shields.io/badge/Stack-Tauri%20v2%20%2B%20Rust-191c21.svg)
@@ -15,7 +15,7 @@
 
 [English](../README.md) · **Русский** · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [Español](README.es.md) · [Deutsch](README.de.md)
 
-Офлайн многопоточный DSP на Rust · WAV-метки петли (`smpl` / `LOOPSTART`) и экспорт Intro+Loop · Windows, macOS и Linux · Portable EXE 8.34 MB (системный WebView2)
+Офлайн многопоточный DSP на Rust · WAV-метки петли (`smpl` / `LOOPSTART`) и экспорт Intro+Loop · Windows, macOS и Linux · Portable EXE 8.37 MB (системный WebView2)
 
 <br/>
 
@@ -29,7 +29,7 @@
 
 **SeamForge v0.8** автоматически находит музыкально согласованные границы петли в ритмичных, вокальных, оркестровых и эмбиент-треках, выравнивает стереофазу в точке склейки, показывает стык на осциллографе в реальном времени и экспортирует чистый WAV с игровыми метками повтора (`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`) или раздельными файлами `Intro + Loop` в исходной частоте дискретизации — полностью офлайн на **Windows, macOS и Linux** с 6 встроенными языками интерфейса.
 
-Приложение собрано на **Tauri v2 + Rust** и использует системный WebView2/WebKit вместо встроенного Chromium: portable-сборка для Windows весит **8.34 MB** (`3.49 MB` в ZIP-архиве), а многопоточный Rust-конвейер работает с шагом STFT `hop = 512` (`11.6 мс` при 44.1 кГц).
+Приложение собрано на **Tauri v2 + Rust** и использует системный WebView2/WebKit вместо встроенного Chromium: portable-сборка для Windows весит **8.37 MB** (`3.50 MB` в ZIP-архиве), а многопоточный Rust-конвейер работает с шагом STFT `hop = 512` (`11.6 мс` при 44.1 кГц).
 
 <div align="center">
 
@@ -43,7 +43,7 @@
 
 | Возможность | **SeamForge v0.8** | REAPER | PyMusicLooper | Audacity |
 | :--- | :--- | :--- | :--- | :--- |
-| **Стек и размер** | Tauri v2 + Rust (`8.34 MB` EXE, `3.49 MB` ZIP; системный WebView2; macOS и Linux; MIT) | Нативная C++ DAW (`~70 MB` установка; коммерческая лицензия: `$60` льготная / `$225` коммерческая) | Python CLI / опц. TUI (нужен Python + NumPy/SciPy/librosa; MIT) | C++ / wxWidgets (`~120 MB` установка; GPL) |
+| **Стек и размер** | Tauri v2 + Rust (`8.37 MB` EXE, `3.50 MB` ZIP; системный WebView2; macOS и Linux; MIT) | Нативная C++ DAW (`~70 MB` установка; коммерческая лицензия: `$60` льготная / `$225` коммерческая) | Python CLI / опц. TUI (нужен Python + NumPy/SciPy/librosa; MIT) | C++ / wxWidgets (`~120 MB` установка; GPL) |
 | **DSP-движок** | Многопоточный Rust (`rustfft` + `rayon`), шаг `11.6 мс` (`hop=512`), режимы Авто / Ритм / Вокал / Эмбиент | Полноценный многодорожечный DAW-движок (FX, ReaScript, JSFX; ручная правка петель) | Анализ музыкальных петель на Python (`librosa` / SciPy) | Универсальный аудиоредактор (ручной поиск стыка) |
 | **Автопоиск музыкальных петель** | До 8 компактных кандидатов (общая оценка качества + защита вокала + размеры `2/4`–`12/8`, свободный темп и без ритма) | Ручная нарезка петель на таймлайне с маркерами, регионами и привязкой к сетке | Сильный автоматический поиск музыкальных петель | Ручной выбор (без ранжирования по матрице рекуррентности) |
 | **Осциллограф стыка** | Живой график стыка с подписями зон, кривыми кроссфейда и сворачиваемой точной подстройкой (±1/±10 мс, до `1200 мс`) | Многодорожечный таймлайн с кривыми кроссфейда клипов (без живого наложения фаз стыка) | Терминальный CLI-режим (нет визуального редактора стыка) | Временная шкала волны (нет наложения фаз стыка) |
@@ -113,7 +113,7 @@ flowchart LR
 
 Готовые сборки для **Windows**, **macOS** и **Linux** публикуются в **[GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases)**:
 
-- **Windows 10/11 (x64 Portable):** `SeamForge-portable.zip` (`3.49 MB`) или автономный `SeamForge.exe` (`8.34 MB`) — без установщика; использует встроенный в Windows компонент WebView2.
+- **Windows 10/11 (x64 Portable):** `SeamForge-portable.zip` (`3.50 MB`) или автономный `SeamForge.exe` (`8.37 MB`) — без установщика; использует встроенный в Windows компонент WebView2.
 - **macOS и Linux:** `.dmg` / `.app.tar.gz` (macOS) и `.AppImage` / `.deb` / `.tar.gz` (Linux) — подробности в [CROSS_PLATFORM.md](CROSS_PLATFORM.md).
 
 ---
@@ -152,13 +152,18 @@ src-wasm/
 └── src/                # Привязки WASM для Web Worker и экспорт WAV в память поверх seamforge-core
 
 src/
-├── api/                # Типизированный мост к Tauri IPC и системным диалогам
-├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, TrimModal, TitleBar
-└── lib/                # Локализация на 6 языков (i18n), утилиты анализа и форматирования + тесты
+├── api/                # Типизированный мост к Tauri IPC, разбор ошибок и системные диалоги
+├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, TrimModal, TitleBar (+ DOM-тесты)
+├── lib/
+│   ├── i18n/           # Модульные словари 6 локалей (en, ru, zh, ja, es, de) + проверка полноты ключей
+│   └── ...             # Хуки сессии и темы, утилиты анализа, Canvas/DOM и unit-тесты
+└── styles/             # Модульные CSS-слои (tokens, primitives, workspace, modals)
 
 e2e/
-├── src/                # Генератор синтетических мультижанровых треков, метрики стыка и E2E-стенд
-└── tests/              # Самопроверка стенда и сквозные тесты движка и режимов экспорта WAV
+├── src/
+│   ├── fixtures/       # Генераторы синтетических мультижанровых треков (ритм, вокал, нечётные метры, эмбиент)
+│   └── ...             # Объективные метрики стыка и сквозной E2E-стенд
+└── tests/              # Самопроверка стенда и живые E2E-тесты движка и всех режимов экспорта WAV
 
 scripts/
 ├── package-portable.ps1 # Упаковка portable EXE и ZIP для Windows
@@ -178,8 +183,11 @@ npm install
 # Запуск в режиме разработки
 npm run tauri:dev
 
-# Полная проверка: TypeScript, Vitest, Cargo tests и сборка фронтенда
+# Полная проверка: TypeScript, интерактивные DOM + unit-тесты Vitest, Cargo workspace tests и сборка фронтенда
 npm run check
+
+# Сквозная E2E-проверка мультижанрового DSP и всех режимов экспорта WAV
+cargo test -p seamforge_e2e --release --features live-seamforge
 
 # Сборка автономного EXE и ZIP-архива (release/SeamForge-portable.zip)
 npm run dist:portable
