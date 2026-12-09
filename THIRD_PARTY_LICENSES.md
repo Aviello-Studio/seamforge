@@ -15,6 +15,8 @@ SeamForge uses the following open-source libraries. Full license texts and upstr
 | `hound` | Apache-2.0 | https://github.com/ruuda/hound |
 | `serde` / `serde_json` | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
 | `thiserror` | MIT OR Apache-2.0 | https://github.com/dtolnay/thiserror |
+| `wasm-bindgen` | MIT OR Apache-2.0 | https://github.com/rustwasm/wasm-bindgen |
+| `js-sys` | MIT OR Apache-2.0 | https://github.com/rustwasm/wasm-bindgen |
 | `windows` | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 
 > **MPL-2.0 Notice (`symphonia`, `symphonia-opus`):** SeamForge uses `symphonia` and `symphonia-opus` unmodified as Cargo dependencies. Source code is available at https://github.com/pdeljanov/Symphonia and https://github.com/jiztastamablastamarang/symphonia-opus under the Mozilla Public License 2.0 (https://www.mozilla.org/en-US/MPL/2.0/).

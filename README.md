@@ -57,7 +57,7 @@ Built on **Tauri v2 + Rust** (relying on the OS WebView2/WebKit runtime instead 
 
 ```mermaid
 flowchart LR
-  A["Audio / Video File"] --> B["Symphonia + Opus + WMF Decode"]
+  A["Audio / Video File"] --> B["Symphonia + Opus + WMF / CoreAudio Decode"]
   B --> C["STFT (hop 512, 11.6 ms)"]
   C --> D["Chroma + MFCC + Vocal Activity"]
   D --> E["Regime & Meter (2/4–12/8, Rubato, Beatless)"]
@@ -71,20 +71,20 @@ flowchart LR
 
 ## Key Features
 
-- **Native Decoding Without Resampling (`symphonia` + `symphonia-opus` + Windows Media Foundation)**
-  - Decodes audio (including Opus in WebM/MKV/OGG) and extracts audio tracks directly from video containers at their exact native sample rate — with optional system `ffmpeg` fallback for uncommon codecs.
+- **Native Decoding Without Resampling (`symphonia` + `symphonia-opus` + Windows Media Foundation / CoreAudio `afconvert`)**
+  - Decodes audio (including Opus in WebM/MKV/OGG) and extracts audio tracks directly from video containers at their exact native sample rate, with optional system `ffmpeg` fallback for uncommon codecs.
 - **Multi-Genre & Vocal-Aware Rust Musical DSP (`rustfft` + `rayon`)**
   - 4 analysis modes (**Auto**, **Rhythm**, **Vocal**, **Ambient**) with automatic detection of metered, rubato, and beatless/ambient tracks.
   - High-resolution STFT (`hop = 512`, `11.6 ms` at 44.1 kHz) extracting 12-bin chroma, MFCC timbre, spectral flux, and FFT-accelerated full-resolution vocal pitch/HNR analysis for mid-word cut protection with live stage progress.
-  - Multi-meter detection (`2/4`, `3/4`, `4/4`, `5/4`, `6/8`, `7/8`, `9/8`, `11/8`, `12/8`), fractional BPM estimation, and Ellis DP beat tracking.
+  - Multi-meter detection across 10 time signatures (`2/4`, `3/4`, `4/4`, `5/4`, `6/8`, `7/8`, `8/4`, `9/8`, `11/8`, `12/8`), fractional BPM estimation, and Ellis DP beat tracking.
   - Joint boundary refinement with stereo phase alignment and sub-bass continuity checks.
-  - Up to 8 ranked loop candidates with clear **Melody**, **Rhythm**, **Sound**, and **Seam** scores.
+  - Up to 8 ranked loop candidates with a single loop quality score and a conditional **Cuts vocal** warning when a splice risks clipping lyrics.
 - **Interactive Waveform Editor & Live Seam Inspector**
   - High-DPI Canvas waveform with mouse-wheel zoom, horizontal panning, time ruler, and adaptive beat grid overlay.
-  - Real-time Seam Inspector oscilloscope overlaying loop end, loop start, and blended output with live **Match** and **Smoothness** indicators.
-  - Precision boundary nudging (`±1 ms`, `±10 ms`), click-free zero-crossing snap, **Linear** / **Smooth** crossfade curves up to `1200 ms`, and pre-analysis source trimming.
-- **Native Gapless WASAPI Playback (`cpal`)**
-  - Dedicated real-time audio thread with seamless looping and 4 ms anti-click smoothing.
+  - Real-time zone-labeled Seam Inspector oscilloscope overlaying loop end, loop start, and joined output with live crossfade curves and a single combined quality badge (**Seamless** / **Good** / **Rough**).
+  - Collapsible **Fine-tune** controls for boundary nudging (`±1 ms`, `±10 ms`), click-free zero-crossing snap, **Linear** / **Smooth** crossfade curves up to `1200 ms`, and pre-analysis source trimming.
+- **Native Gapless Audio Playback (`cpal`)**
+  - Dedicated real-time WASAPI / CoreAudio / ALSA audio thread with seamless looping and 4 ms anti-click smoothing.
   - Global `Space` play/pause, instant seam audition (`S` jumps 2.5 s before the splice), smooth monitoring volume, and Mute (`M`).
 - **Studio WAV Export (`hound`) with Game-Engine Loop Metadata**
   - **16-bit PCM** (deterministic TPDF dithering), **24-bit PCM**, and **32-bit IEEE float** at the exact original sample rate.
@@ -151,16 +151,24 @@ src-wasm/
 └── src/                # WASM engine bindings & in-memory WAV encoder (reuses src-tauri/src/dsp)
 
 src/
-├── api/          # Typed Tauri IPC bridge and native file dialogs
-├── components/   # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, TrimModal, TitleBar
-└── lib/          # 6-language i18n, analysis helpers, formatting utilities + unit tests
+├── api/                # Typed Tauri IPC bridge and native file dialogs
+├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, TrimModal, TitleBar
+└── lib/                # 6-language i18n, analysis helpers, formatting utilities + unit tests
+
+e2e/
+├── src/                # Synthetic multi-genre fixtures, objective seam evaluators & workflow harness
+└── tests/              # Self-tests and live end-to-end engine & WAV export verification
+
+scripts/
+├── package-portable.ps1 # Windows portable EXE & ZIP packager
+└── package-unix.sh      # macOS (.dmg / .app.tar.gz) & Linux (.AppImage / .deb / .tar.gz) packager
 ```
 
 ---
 
 ## Build from Source
 
-Prerequisites: **Windows 10/11**, **Node.js 20+**, **Rust 1.90+ (MSVC)**, and **WebView2** (preinstalled on Windows 10/11).
+Prerequisites: **Node.js 22+** and **Rust 1.90+** (on Windows 10/11: MSVC toolchain and built-in **WebView2**; for macOS and Linux setup see [docs/CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md)).
 
 ```powershell
 # Install frontend dependencies

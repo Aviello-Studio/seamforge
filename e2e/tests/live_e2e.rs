@@ -8,7 +8,9 @@ use seamforge_e2e::harness::{
     LiveWorkflowReport, RunOptions, bpm_matches, format_diagnostic_report,
     is_unpulsed_swell_fixture, regime_matches, run_fixture_workflow,
 };
-use seamforge_lib::audio_io::{WavFormat, decode_audio_file, export_wav, trim_audio};
+use seamforge_lib::audio_io::{
+    ExportMode, WavFormat, decode_audio_file, export_loop_audio, export_wav, trim_audio,
+};
 use seamforge_lib::dsp::{
     AnalysisConfig, AnalysisMode, AnalysisRegime, CrossfadeCurve, compute_seam_preview,
     find_musical_loops_with_config, render_seamless_loop, snap_to_zero_crossing,
@@ -533,7 +535,7 @@ fn live_s7_rubato_snap_to_zero_crossing_and_dc_snap() {
             let ds = (rep.effective_start - rep.selected_candidate.start).abs();
             let de = (rep.effective_end - rep.selected_candidate.end).abs();
             if ds > 0.016 || de > 0.016 {
-                vec![format!("snap moved beyond ±15ms: ds={ds:.4}s de={de:.4}s")]
+                vec![format!("snap moved beyond +/-15ms: ds={ds:.4}s de={de:.4}s")]
             } else {
                 Vec::new()
             }
@@ -547,7 +549,7 @@ fn live_s7_rubato_snap_to_zero_crossing_and_dc_snap() {
     let snapped = snap_to_zero_crossing(&dc_audio.channels, dc_audio.sample_rate, t_probe);
     assert!(
         (snapped - t_probe).abs() <= 0.0155,
-        "DC snap moved out of ±15ms window: {snapped} vs {t_probe}"
+        "DC snap moved out of +/-15ms window: {snapped} vs {t_probe}"
     );
     let idx = ((snapped * dc_audio.sample_rate as f64).round() as usize)
         .min(dc_audio.channels[0].len() - 1);
@@ -648,4 +650,305 @@ fn live_cancellation_preview_consistency_and_edge_errors() {
     let report = audit_wav_file(&out_path, &exp).expect("audit");
     let _ = std::fs::remove_file(&out_path);
     assert!(report.passed, "Short4_5s edge audit failed: {:?}", report.failures);
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct RiffSmplLoop {
+    sample_period_ns: u32,
+    midi_unity_note: u32,
+    num_loops: u32,
+    loop_type: u32,
+    loop_start: u32,
+    loop_end: u32,
+    play_count: u32,
+}
+
+fn parse_riff_loop_chunks(path: &std::path::Path) -> (Option<RiffSmplLoop>, Option<String>) {
+    let bytes = std::fs::read(path).expect("read exported WAV bytes");
+    assert!(bytes.len() >= 12, "WAV file smaller than RIFF header");
+    assert_eq!(&bytes[0..4], b"RIFF", "missing RIFF magic");
+    assert_eq!(&bytes[8..12], b"WAVE", "missing WAVE form type");
+
+    let riff_size = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+    assert_eq!(
+        riff_size + 8,
+        bytes.len(),
+        "RIFF master chunk size does not match file byte length"
+    );
+
+    let read_u32 = |buf: &[u8], off: usize| -> u32 {
+        u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
+    };
+
+    let mut pos = 12usize;
+    let mut smpl = None;
+    let mut icmt = None;
+
+    while pos + 8 <= bytes.len() {
+        let id = &bytes[pos..pos + 4];
+        let size = read_u32(&bytes, pos + 4) as usize;
+        let data_start = pos + 8;
+        let data_end = data_start + size;
+        assert!(
+            data_end <= bytes.len(),
+            "RIFF chunk {:?} extends past EOF ({data_end} > {})",
+            std::str::from_utf8(id),
+            bytes.len()
+        );
+        let body = &bytes[data_start..data_end];
+
+        if id == b"smpl" && size >= 60 {
+            smpl = Some(RiffSmplLoop {
+                sample_period_ns: read_u32(body, 8),
+                midi_unity_note: read_u32(body, 12),
+                num_loops: read_u32(body, 28),
+                loop_type: read_u32(body, 40),
+                loop_start: read_u32(body, 44),
+                loop_end: read_u32(body, 48),
+                play_count: read_u32(body, 56),
+            });
+        } else if id == b"LIST" && size >= 4 && &body[0..4] == b"INFO" {
+            let mut sub = 4usize;
+            while sub + 8 <= body.len() {
+                let sub_id = &body[sub..sub + 4];
+                let sub_size = read_u32(body, sub + 4) as usize;
+                let sub_start = sub + 8;
+                let sub_end = sub_start + sub_size;
+                assert!(sub_end <= body.len(), "LIST/INFO subchunk out of bounds");
+                if sub_id == b"ICMT" {
+                    let mut raw = body[sub_start..sub_end].to_vec();
+                    while raw.last() == Some(&0) {
+                        raw.pop();
+                    }
+                    icmt = Some(String::from_utf8(raw).expect("valid UTF-8 ICMT tag"));
+                }
+                sub = sub_end + (sub_size % 2);
+            }
+        }
+
+        pos = data_end + (size % 2);
+    }
+
+    (smpl, icmt)
+}
+
+struct TempPathsGuard(Vec<std::path::PathBuf>);
+
+impl Drop for TempPathsGuard {
+    fn drop(&mut self) {
+        for p in &self.0 {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+#[test]
+fn live_export_loop_audio_all_modes_riff_tags_and_split_continuity() {
+    let sr = 48_000u32;
+    let fx = generate_fixture(FixtureSpec::Edm128BuildupDrop, sr, WavEncoding::Pcm24, 1601)
+        .expect("generate EDM fixture");
+    let audio = decode_audio_file(fx.wav.path()).expect("decode EDM fixture");
+
+    let cancel = AtomicBool::new(false);
+    let analysis = find_musical_loops_with_config(
+        &audio,
+        &AnalysisConfig::default(),
+        &cancel,
+        &|_, _| {},
+    )
+    .expect("analyze EDM fixture");
+    let cand = &analysis.candidates[0];
+    assert!(
+        cand.start >= 7.3,
+        "expected drop loop start after buildup (>=7.3s), got {:.3}s",
+        cand.start
+    );
+
+    let rendered = render_seamless_loop(
+        &audio.channels,
+        audio.sample_rate,
+        cand.start,
+        cand.end,
+        cand.crossfade_ms,
+        cand.curve,
+    )
+    .expect("render seamless loop");
+    let loop_frames = rendered.channels[0].len() as u64;
+    assert!(loop_frames > 0);
+
+    let pid = std::process::id();
+    let dir = std::env::temp_dir();
+    let loop_only_path = dir.join(format!("sf_e2e_mode_loop_only_{pid}.wav"));
+    let tagged_path = dir.join(format!("sf_e2e_mode_tagged_{pid}.wav"));
+    let split_stem = format!("sf_e2e_mode_split_{pid}");
+    let split_req_path = dir.join(format!("{split_stem}-seamless.wav"));
+    let expected_intro_path = dir.join(format!("{split_stem}-intro.wav"));
+    let expected_loop_path = dir.join(format!("{split_stem}-loop.wav"));
+
+    let _cleanup = TempPathsGuard(vec![
+        loop_only_path.clone(),
+        tagged_path.clone(),
+        split_req_path.clone(),
+        expected_intro_path.clone(),
+        expected_loop_path.clone(),
+    ]);
+
+    // 1. ExportMode::LoopOnly
+    let res_only = export_loop_audio(
+        &loop_only_path,
+        Some(&audio),
+        Some(&rendered),
+        WavFormat::Pcm24,
+        ExportMode::LoopOnly,
+    )
+    .expect("ExportMode::LoopOnly failed");
+    assert_eq!(res_only.files.len(), 1);
+    assert_eq!(res_only.sample_rate, sr);
+    assert_eq!(res_only.loop_start_sample, 0);
+    assert_eq!(res_only.loop_length_samples, loop_frames);
+
+    let (smpl_only, icmt_only) = parse_riff_loop_chunks(&loop_only_path);
+    assert_eq!(
+        smpl_only,
+        Some(RiffSmplLoop {
+            sample_period_ns: 1_000_000_000 / sr,
+            midi_unity_note: 60,
+            num_loops: 1,
+            loop_type: 0,
+            loop_start: 0,
+            loop_end: (loop_frames - 1) as u32,
+            play_count: 0,
+        })
+    );
+    assert_eq!(
+        icmt_only.as_deref(),
+        Some(format!("LOOPSTART=0 LOOPLENGTH={loop_frames}").as_str())
+    );
+    let dec_only = decode_audio_file(&loop_only_path).expect("decode LoopOnly WAV");
+    assert_eq!(dec_only.frame_count() as u64, loop_frames);
+
+    // 2. ExportMode::TaggedWav
+    let res_tagged = export_loop_audio(
+        &tagged_path,
+        Some(&audio),
+        Some(&rendered),
+        WavFormat::Float32,
+        ExportMode::TaggedWav,
+    )
+    .expect("ExportMode::TaggedWav failed");
+    assert_eq!(res_tagged.files.len(), 1);
+    assert_eq!(res_tagged.sample_rate, sr);
+    assert!(
+        res_tagged.loop_start_sample > 0,
+        "expected non-zero intro frames before loop start"
+    );
+    assert_eq!(res_tagged.loop_length_samples, loop_frames);
+
+    let intro_frames = res_tagged.loop_start_sample as usize;
+    let total_frames = intro_frames + loop_frames as usize;
+    let (smpl_tagged, icmt_tagged) = parse_riff_loop_chunks(&tagged_path);
+    assert_eq!(
+        smpl_tagged,
+        Some(RiffSmplLoop {
+            sample_period_ns: 1_000_000_000 / sr,
+            midi_unity_note: 60,
+            num_loops: 1,
+            loop_type: 0,
+            loop_start: intro_frames as u32,
+            loop_end: (total_frames - 1) as u32,
+            play_count: 0,
+        })
+    );
+    assert_eq!(
+        icmt_tagged.as_deref(),
+        Some(
+            format!(
+                "LOOPSTART={} LOOPLENGTH={}",
+                res_tagged.loop_start_sample, res_tagged.loop_length_samples
+            )
+            .as_str()
+        )
+    );
+    let dec_tagged = decode_audio_file(&tagged_path).expect("decode TaggedWav");
+    assert_eq!(dec_tagged.frame_count(), total_frames);
+
+    // 3. ExportMode::SplitIntroLoop
+    let res_split = export_loop_audio(
+        &split_req_path,
+        Some(&audio),
+        Some(&rendered),
+        WavFormat::Float32,
+        ExportMode::SplitIntroLoop,
+    )
+    .expect("ExportMode::SplitIntroLoop failed");
+    assert_eq!(res_split.files.len(), 2);
+    assert_eq!(res_split.loop_start_sample, res_tagged.loop_start_sample);
+    assert_eq!(res_split.loop_length_samples, loop_frames);
+    assert_eq!(std::path::Path::new(&res_split.files[0]), expected_intro_path);
+    assert_eq!(std::path::Path::new(&res_split.files[1]), expected_loop_path);
+
+    let (smpl_intro, icmt_intro) = parse_riff_loop_chunks(&expected_intro_path);
+    assert!(smpl_intro.is_none(), "intro WAV must not embed smpl loop chunk");
+    assert!(icmt_intro.is_none(), "intro WAV must not embed LOOPSTART ICMT");
+
+    let (smpl_split_loop, icmt_split_loop) = parse_riff_loop_chunks(&expected_loop_path);
+    assert_eq!(
+        smpl_split_loop,
+        Some(RiffSmplLoop {
+            sample_period_ns: 1_000_000_000 / sr,
+            midi_unity_note: 60,
+            num_loops: 1,
+            loop_type: 0,
+            loop_start: 0,
+            loop_end: (loop_frames - 1) as u32,
+            play_count: 0,
+        })
+    );
+    assert_eq!(
+        icmt_split_loop.as_deref(),
+        Some(format!("LOOPSTART=0 LOOPLENGTH={loop_frames}").as_str())
+    );
+
+    let dec_intro = decode_audio_file(&expected_intro_path).expect("decode split intro WAV");
+    let dec_split_loop = decode_audio_file(&expected_loop_path).expect("decode split loop WAV");
+    assert_eq!(dec_intro.frame_count(), intro_frames);
+    assert_eq!(dec_split_loop.frame_count(), loop_frames as usize);
+
+    let margin = (0.025 * sr as f64).round() as usize;
+    for ch_idx in 0..audio.channels.len() {
+        // Split intro + split loop concatenation must match the single TaggedWav stream identically.
+        assert_eq!(
+            &dec_intro.channels[ch_idx][..],
+            &dec_tagged.channels[ch_idx][..intro_frames],
+            "split intro channel {ch_idx} diverged from TaggedWav intro region"
+        );
+        assert_eq!(
+            &dec_split_loop.channels[ch_idx][..],
+            &dec_tagged.channels[ch_idx][intro_frames..],
+            "split loop channel {ch_idx} diverged from TaggedWav loop region"
+        );
+
+        let intro_ch = &dec_intro.channels[ch_idx];
+        let loop_ch = &dec_split_loop.channels[ch_idx];
+        let mut local_max_step = 0.0f32;
+        for w in intro_ch[intro_frames - margin..].windows(2) {
+            local_max_step = local_max_step.max((w[1] - w[0]).abs());
+        }
+        for w in loop_ch[..margin].windows(2) {
+            local_max_step = local_max_step.max((w[1] - w[0]).abs());
+        }
+
+        let intro_to_loop_step = (loop_ch[0] - intro_ch[intro_frames - 1]).abs();
+        let max_allowed_step = (local_max_step * 3.5).max(0.08);
+        assert!(
+            intro_to_loop_step <= max_allowed_step,
+            "Intro->Loop discontinuity on ch {ch_idx}: step={intro_to_loop_step:.5} > {max_allowed_step:.5}"
+        );
+
+        let wrap_step = (loop_ch[0] - loop_ch[loop_ch.len() - 1]).abs();
+        assert!(
+            wrap_step <= 0.08,
+            "LoopEnd->LoopStart wrap discontinuity on ch {ch_idx}: step={wrap_step:.5}"
+        );
+    }
 }

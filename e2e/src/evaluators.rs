@@ -1109,11 +1109,11 @@ fn circular_multiband_flux_envelope(mono: &[f64], sample_rate: u32) -> (Vec<f64>
     }
 
     let mut combined = vec![0.0f64; m_frames];
-    for b in 0..4 {
-        let rms_b = (band_flux[b].iter().map(|&v| v * v).sum::<f64>() / m_frames as f64).sqrt();
+    for flux in &band_flux {
+        let rms_b = (flux.iter().map(|&v| v * v).sum::<f64>() / m_frames as f64).sqrt();
         if rms_b > 1e-4 {
-            for m in 0..m_frames {
-                combined[m] += band_flux[b][m] / rms_b;
+            for (dst, &v) in combined.iter_mut().zip(flux.iter()) {
+                *dst += v / rms_b;
             }
         }
     }
@@ -1182,27 +1182,92 @@ fn shifted_ref_end(
     (ref_end <= n).then_some(ref_end)
 }
 
-fn min_blend_spectral_dist(
-    p_target: &[f64],
-    p_pre: &[f64],
-    p_post: &[f64],
+const WINDOW_100MS_SEC: f64 = 0.100;
+const WINDOW_25MS_SEC: f64 = 0.025;
+const FILTER_PAD_SEC: f64 = 0.030;
+const MIN_HP_WINDOW_SEC: f64 = 0.005;
+const TAIL_SHIFT_TOL_SEC: f64 = 0.012;
+const HIGH_SR_THRESHOLD_HZ: u32 = 48_000;
+const SPECTRAL_TOP_MAX_HZ: f64 = 16_000.0;
+const NYQUIST_GUARD_RATIO: f64 = 0.45;
+const LOW_BAND_MIN_HZ: f64 = 20.0;
+const VOCAL_FULL_SPLIT_HZ: f64 = 300.0;
+const ACTIVE_VOCAL_MIN_HZ: f64 = 500.0;
+const VOCAL_BAND_MAX_HZ: f64 = 3400.0;
+const BREATH_LOWPASS_HZ: f64 = 450.0;
+const SHORT_FADE_HIGHPASS_HZ: f64 = 140.0;
+const LOW_BAND_PROFILE_BINS: usize = 10;
+const BAR_REF_MULTIPLIERS: [usize; 6] = [1, 2, 3, 4, 6, 8];
+const SINGLE_BAR_BEAT_TOL: f64 = 0.25;
+const MIN_REF_VOCAL_RMS: f64 = 0.01;
+const BREATH_DIRECT_VOCAL_RATIO: f64 = 0.25;
+const BREATH_FADED_SEAM_VOCAL_RATIO: f64 = 1.15;
+const BREATH_FADED_WRAP_VOCAL_RATIO: f64 = 0.30;
+const MIN_DIP_REF_RMS: f64 = 1e-3;
+const MIN_DIP_DENOM_RMS: f64 = 1e-5;
+const MIN_HP_TO_FULL_FLOOR_RATIO: f64 = 0.05;
+const POST_BREATH_VOCAL_MIN_RMS: f64 = 0.03;
+const POST_BREATH_ONSET_GROWTH_RATIO: f64 = 0.65;
+const FADE_SPLICE_ACTIVE_HI_RATIO: f64 = 0.30;
+const FADE_SPLICE_ACTIVE_MIN_RMS: f64 = 0.03;
+const HIGH_CONTRAST_MAX_BARS: f64 = 5.0;
+const HIGH_CONTRAST_MIN_SPECTRAL_DB: f64 = 3.0;
+const BLEND_ALPHAS: [f64; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
+
+#[derive(Clone, Copy)]
+struct BlendBandConfig {
     sample_rate: u32,
     n_fft: usize,
     full_f_min: f64,
     f_top: f64,
+}
+
+fn min_blend_spectral_dist(
+    p_target: &[f64],
+    p_pre: &[f64],
+    p_post: &[f64],
+    cfg: BlendBandConfig,
 ) -> (f64, f64) {
-    let w_voc = log_band_profile(p_target, sample_rate, n_fft, 300.0, 3400.0, 16);
-    let w_full = log_band_profile(p_target, sample_rate, n_fft, full_f_min, f_top, 24);
+    let w_voc = log_band_profile(
+        p_target,
+        cfg.sample_rate,
+        cfg.n_fft,
+        VOCAL_FULL_SPLIT_HZ,
+        VOCAL_BAND_MAX_HZ,
+        16,
+    );
+    let w_full = log_band_profile(
+        p_target,
+        cfg.sample_rate,
+        cfg.n_fft,
+        cfg.full_f_min,
+        cfg.f_top,
+        24,
+    );
     let mut best_v = f64::MAX;
     let mut best_f = f64::MAX;
-    for &alpha in &[0.0f64, 0.25, 0.5, 0.75, 1.0] {
+    for &alpha in &BLEND_ALPHAS {
         let p_mix: Vec<f64> = p_pre
             .iter()
             .zip(p_post.iter())
             .map(|(&a, &b)| alpha * a + (1.0 - alpha) * b)
             .collect();
-        let m_voc = log_band_profile(&p_mix, sample_rate, n_fft, 300.0, 3400.0, 16);
-        let m_full = log_band_profile(&p_mix, sample_rate, n_fft, full_f_min, f_top, 24);
+        let m_voc = log_band_profile(
+            &p_mix,
+            cfg.sample_rate,
+            cfg.n_fft,
+            VOCAL_FULL_SPLIT_HZ,
+            VOCAL_BAND_MAX_HZ,
+            16,
+        );
+        let m_full = log_band_profile(
+            &p_mix,
+            cfg.sample_rate,
+            cfg.n_fft,
+            cfg.full_f_min,
+            cfg.f_top,
+            24,
+        );
         let (dv, _, _) = compare_log_profiles(&w_voc, &m_voc);
         let (df, _, _) = compare_log_profiles(&w_full, &m_full);
         best_v = best_v.min(dv);
@@ -1211,355 +1276,583 @@ fn min_blend_spectral_dist(
     (best_v, best_f)
 }
 
-fn rhythmic_downbeat_reference_metrics(
-    channels: &[Vec<f32>],
+#[derive(Clone, Copy)]
+struct DirectSeamMetrics {
+    rms_100_db: f64,
+    vocal_shape_db: f64,
+    full_shape_db: f64,
+}
+
+struct RhythmicRefQuery<'a> {
+    channels: &'a [Vec<f32>],
     sample_rate: u32,
     bpm: f64,
     beats_per_bar: Option<u32>,
     fade_samples_hint: Option<usize>,
     max_rms_jump_100ms_db: f64,
-    direct_rms_100: f64,
-    direct_voc_shape: f64,
-    direct_full_shape: f64,
-) -> (f64, f64, f64) {
-    if !bpm.is_finite() || bpm <= 0.0 {
-        return (direct_rms_100, direct_voc_shape, direct_full_shape);
-    }
-    let n = channels[0].len();
-    let mono = mono_mix(channels);
-    let w_100 = ((0.100 * sample_rate as f64).round() as usize).clamp(2, n / 2);
-    let n_fft = if sample_rate > 48_000 { 4096 } else { 2048 }.min(n.next_power_of_two());
-    let ctx = (n_fft + n_fft / 2).min(n / 2).max(n_fft.min(n));
-    let min_margin = w_100.max(ctx);
+    direct: DirectSeamMetrics,
+}
 
+struct RhythmicRefContext<'a> {
+    channels: &'a [Vec<f32>],
+    mono: Vec<f64>,
+    sample_rate: u32,
+    n: usize,
+    w_100: usize,
+    n_fft: usize,
+    n_fft_local: usize,
+    ctx: usize,
+    half_w: usize,
+    fade: usize,
+    use_fade: bool,
+    pre_end: usize,
+    bar_frames: usize,
+    f_top: f64,
+    shift_12ms: isize,
+    refs: Vec<usize>,
+    wrap_window: Vec<f64>,
+    max_ref_voc_rms: f64,
+    min_ref_hi_rms: f64,
+    is_breath_gap_seam: bool,
+}
+
+fn build_periodic_refs(
+    n: usize,
+    sample_rate: u32,
+    bpm: f64,
+    bpb: usize,
+    min_margin: usize,
+) -> (usize, Vec<usize>) {
     let beat_frames = ((60.0 / bpm) * sample_rate as f64).round() as usize;
-    let bpb = match beats_per_bar {
-        Some(b) => b.max(1) as usize,
-        None => infer_beats_per_bar(&mono, sample_rate, bpm, min_margin),
-    };
     let bar_frames = bpb * beat_frames;
 
     let mut refs = Vec::new();
-    for mult in [1usize, 2, 3, 4, 6, 8] {
+    for mult in BAR_REF_MULTIPLIERS {
         let r = mult * bar_frames;
         if r >= min_margin && r + min_margin <= n {
             refs.push(r);
         }
     }
+
     let duration_sec = n as f64 / sample_rate as f64;
     let total_beats = duration_sec / (60.0 / bpm);
+    let half_bar = 2 * beat_frames;
     if refs.is_empty()
         && bpb == 4
-        && (total_beats - 4.0).abs() <= 0.25
-        && 2 * beat_frames >= min_margin
-        && 2 * beat_frames + min_margin <= n
+        && (total_beats - 4.0).abs() <= SINGLE_BAR_BEAT_TOL
+        && half_bar >= min_margin
+        && half_bar + min_margin <= n
     {
-        refs.push(2 * beat_frames);
+        refs.push(half_bar);
     }
 
-    let fade = fade_samples_hint.unwrap_or(0).min(n / 4);
+    (bar_frames, refs)
+}
 
-    let f_top = 16_000.0f64.min(0.45 * sample_rate as f64);
-    let pre_end = if fade > 0 && n >= ctx + fade { n - fade } else { n };
-    let seam_voc_rms = band_rms_500_3400(&mono[pre_end - ctx..pre_end], sample_rate, n_fft)
-        .max(band_rms_500_3400(&mono[0..ctx], sample_rate, n_fft));
-    let mut min_ref_voc_rms = f64::MAX;
-    let mut max_ref_voc_rms = 0.0f64;
-    let mut min_ref_hi_rms = f64::MAX;
-    for &r in &refs {
-        let r_pre_end = if fade > 0 && r >= ctx + fade { r - fade } else { r };
-        let rv = band_rms_500_3400(&mono[r_pre_end - ctx..r_pre_end], sample_rate, n_fft)
-            .max(band_rms_500_3400(&mono[r..r + ctx], sample_rate, n_fft));
-        min_ref_voc_rms = min_ref_voc_rms.min(rv);
-        max_ref_voc_rms = max_ref_voc_rms.max(rv);
-        let rh = band_rms_range(&mono[r_pre_end - ctx..r_pre_end], sample_rate, n_fft, 300.0, f_top)
-            .max(band_rms_range(&mono[r..r + ctx], sample_rate, n_fft, 300.0, f_top));
-        min_ref_hi_rms = min_ref_hi_rms.min(rh);
-    }
-    let n_fft_local = (n_fft / 2).max(512).min(n.next_power_of_two());
-    let half_w = (n_fft_local / 2).min(n / 2);
-    let mut wrap23 = Vec::with_capacity(2 * half_w);
-    wrap23.extend_from_slice(&mono[n - half_w..n]);
-    wrap23.extend_from_slice(&mono[0..half_w]);
-    let wrap_voc_rms = if wrap23.len() >= n_fft_local {
-        band_rms_500_3400(&wrap23, sample_rate, n_fft_local)
-    } else {
-        seam_voc_rms
-    };
-    let is_breath_gap_seam = min_ref_voc_rms.is_finite()
-        && min_ref_voc_rms > 0.01
-        && (seam_voc_rms < 0.25 * min_ref_voc_rms
-            || (fade > 0
-                && fade <= w_100 + w_100 / 2
-                && seam_voc_rms < 1.15 * min_ref_voc_rms
-                && wrap_voc_rms < 0.30 * min_ref_voc_rms));
+impl<'a> RhythmicRefContext<'a> {
+    fn new(query: &RhythmicRefQuery<'a>) -> Self {
+        let sr = query.sample_rate;
+        let n = query.channels[0].len();
+        let mono = mono_mix(query.channels);
+        let w_100 = ((WINDOW_100MS_SEC * sr as f64).round() as usize).clamp(2, n / 2);
+        let base_fft = if sr > HIGH_SR_THRESHOLD_HZ { 4096 } else { 2048 };
+        let n_fft = base_fft.min(n.next_power_of_two());
+        let ctx = (n_fft + n_fft / 2).min(n / 2).max(n_fft.min(n));
+        let min_margin = w_100.max(ctx);
 
-    let mut interior_dip_db = 0.0f64;
-    if fade > 0 && n >= w_100 + fade {
-        let w_25 = ((0.025 * sample_rate as f64).round() as usize).max(2);
-        let w_dip = w_25.min(n / 2).max(2);
-        let scan_span = fade.max(w_dip);
-        let step = (w_dip / 4).max(1);
-        let (pre_unxf_rms, pre_edge_rms, post_rms, min_xf_rms) = if is_breath_gap_seam {
-            let pad_lp = ((0.030 * sample_rate as f64).round() as usize).max(32);
-            let lp450 = EvalBiquad::lowpass_butterworth(450.0, sample_rate);
-            let tail_lo = (n - fade - w_100).saturating_sub(pad_lp);
-            let tail_lp = zero_phase_biquad_2stage(&mono[tail_lo..n], lp450, pad_lp);
-            let head_hi = (w_100 + pad_lp).min(n);
-            let head_lp = zero_phase_biquad_2stage(&mono[0..head_hi], lp450, pad_lp);
-            let t_off = (n - fade - w_100) - tail_lo;
-            let pre_u = rms_slice(&tail_lp[t_off..t_off + w_100]);
-            let pre_e = if t_off >= w_dip {
-                rms_slice(&tail_lp[t_off + w_100 - w_dip..t_off + w_100])
-            } else {
-                pre_u
-            };
-            let post_u = rms_slice(&head_lp[0..w_100]);
-            let m_xf = min_window_rms(&tail_lp, tail_lp.len() - scan_span, tail_lp.len(), w_dip, step);
-            (pre_u, pre_e, post_u, m_xf)
-        } else {
-            let pre_u = rms_slice(&mono[n - fade - w_100..n - fade]);
-            let post_u = rms_slice(&mono[0..w_100]);
-            let pre_e = if n >= fade + w_dip {
-                rms_slice(&mono[n - fade - w_dip..n - fade])
-            } else {
-                pre_u
-            };
-            let m_xf = min_window_rms(&mono, n - scan_span, n, w_dip, step);
-            (pre_u, pre_e, post_u, m_xf)
+        let bpb = match query.beats_per_bar {
+            Some(b) => b.max(1) as usize,
+            None => infer_beats_per_bar(&mono, sr, query.bpm, min_margin),
         };
-        let ref_floor = pre_unxf_rms.min(pre_edge_rms).min(post_rms);
+        let (bar_frames, refs) = build_periodic_refs(n, sr, query.bpm, bpb, min_margin);
 
-        let mut eff_full_dip = 0.0f64;
-        if let Some(min_xf) = min_xf_rms
-            && (!is_breath_gap_seam || ref_floor >= 1e-3)
-        {
-            let dip_vs_ref = (20.0 * (ref_floor / min_xf.max(1e-5)).log10()).max(0.0);
-            let min_dip_vs_int = if !is_breath_gap_seam {
-                refs.iter()
-                    .filter(|&&r| r >= scan_span)
-                    .filter_map(|&r| min_window_rms(&mono, r - scan_span, r, w_dip, step))
-                    .map(|min_r_rms| (20.0 * (min_r_rms / min_xf.max(1e-5)).log10()).max(0.0))
-                    .fold(f64::MAX, f64::min)
-            } else {
-                f64::MAX
-            };
-            eff_full_dip = dip_vs_ref.min(min_dip_vs_int);
+        let fade = query.fade_samples_hint.unwrap_or(0).min(n / 4);
+        let use_fade = fade > 0 && n >= ctx + fade;
+        let pre_end = if use_fade { n - fade } else { n };
+        let f_top = SPECTRAL_TOP_MAX_HZ.min(NYQUIST_GUARD_RATIO * sr as f64);
+
+        let n_fft_local = (n_fft / 2).max(512).min(n.next_power_of_two());
+        let half_w = (n_fft_local / 2).min(n / 2);
+        let mut wrap_window = Vec::with_capacity(2 * half_w);
+        wrap_window.extend_from_slice(&mono[n - half_w..n]);
+        wrap_window.extend_from_slice(&mono[0..half_w]);
+
+        let shift_12ms = (TAIL_SHIFT_TOL_SEC * sr as f64).round() as isize;
+
+        let mut rc = Self {
+            channels: query.channels,
+            mono,
+            sample_rate: sr,
+            n,
+            w_100,
+            n_fft,
+            n_fft_local,
+            ctx,
+            half_w,
+            fade,
+            use_fade,
+            pre_end,
+            bar_frames,
+            f_top,
+            shift_12ms,
+            refs,
+            wrap_window,
+            max_ref_voc_rms: 0.0,
+            min_ref_hi_rms: f64::MAX,
+            is_breath_gap_seam: false,
+        };
+        rc.populate_vocal_stats();
+        rc
+    }
+
+    fn tail_unblended(&self) -> &[f64] {
+        &self.mono[self.pre_end - self.ctx..self.pre_end]
+    }
+
+    fn ref_pre_end(&self, r: usize, win_len: usize) -> usize {
+        if self.fade > 0 && r >= win_len + self.fade {
+            r - self.fade
+        } else {
+            r
+        }
+    }
+
+    fn shifted_ref_tail_end(&self, r: usize, shift: isize) -> Option<usize> {
+        shifted_ref_end(r, shift, self.ctx, self.fade, self.use_fade, self.n)
+    }
+
+    fn populate_vocal_stats(&mut self) {
+        let seam_voc_rms =
+            band_rms_500_3400(self.tail_unblended(), self.sample_rate, self.n_fft)
+                .max(band_rms_500_3400(&self.mono[0..self.ctx], self.sample_rate, self.n_fft));
+
+        let mut min_ref_voc_rms = f64::MAX;
+        let mut max_ref_voc_rms = 0.0f64;
+        let mut min_ref_hi_rms = f64::MAX;
+
+        for &r in &self.refs {
+            let r_pre_end = self.ref_pre_end(r, self.ctx);
+            let pre_slice = &self.mono[r_pre_end - self.ctx..r_pre_end];
+            let post_slice = &self.mono[r..r + self.ctx];
+
+            let rv = band_rms_500_3400(pre_slice, self.sample_rate, self.n_fft)
+                .max(band_rms_500_3400(post_slice, self.sample_rate, self.n_fft));
+            min_ref_voc_rms = min_ref_voc_rms.min(rv);
+            max_ref_voc_rms = max_ref_voc_rms.max(rv);
+
+            let rh = band_rms_range(
+                pre_slice,
+                self.sample_rate,
+                self.n_fft,
+                VOCAL_FULL_SPLIT_HZ,
+                self.f_top,
+            )
+            .max(band_rms_range(
+                post_slice,
+                self.sample_rate,
+                self.n_fft,
+                VOCAL_FULL_SPLIT_HZ,
+                self.f_top,
+            ));
+            min_ref_hi_rms = min_ref_hi_rms.min(rh);
         }
 
-        let mut eff_hp_dip = 0.0f64;
-        if fade < w_25 && !is_breath_gap_seam {
-            let w_hp = (fade / 2)
-                .max((0.005 * sample_rate as f64).round() as usize)
-                .min(fade)
-                .max(2);
-            let hp_step = (w_hp / 4).max(1);
-            let pad_hp = ((0.030 * sample_rate as f64).round() as usize).max(32);
-            let hp140 = EvalBiquad::highpass_butterworth(140.0, sample_rate);
-            let tail_ctx_lo = (n - fade - w_100).saturating_sub(pad_hp);
-            let tail_hp = zero_phase_biquad_2stage(&mono[tail_ctx_lo..n], hp140, pad_hp);
-            let head_ctx_hi = (w_100 + pad_hp).min(n);
-            let head_hp = zero_phase_biquad_2stage(&mono[0..head_ctx_hi], hp140, pad_hp);
-            let t_off = (n - fade - w_100) - tail_ctx_lo;
-            let hp_pre_rms = rms_slice(&tail_hp[t_off..t_off + w_100]);
-            let hp_post_rms = rms_slice(&head_hp[0..w_100]);
-            let hp_ref_floor = hp_pre_rms.min(hp_post_rms);
+        let wrap_voc_rms = if self.wrap_window.len() >= self.n_fft_local {
+            band_rms_500_3400(&self.wrap_window, self.sample_rate, self.n_fft_local)
+        } else {
+            seam_voc_rms
+        };
 
-            if hp_ref_floor >= 1e-3
-                && hp_ref_floor >= 0.05 * ref_floor
-                && let Some(min_xf_hp) =
-                    min_window_rms(&tail_hp, tail_hp.len() - fade, tail_hp.len(), w_hp, hp_step)
-            {
-                let hp_dip_ref = (20.0 * (hp_ref_floor / min_xf_hp.max(1e-5)).log10()).max(0.0);
-                let hp_dip_int = refs
-                    .iter()
-                    .filter(|&&r| r >= fade)
-                    .filter_map(|&r| {
-                        let r_lo = r.saturating_sub(fade + pad_hp);
-                        let r_hi = (r + pad_hp).min(n);
-                        let r_hp = zero_phase_biquad_2stage(&mono[r_lo..r_hi], hp140, pad_hp);
-                        min_window_rms(&r_hp, (r - fade) - r_lo, r - r_lo, w_hp, hp_step)
-                    })
-                    .map(|min_r_hp| (20.0 * (min_r_hp / min_xf_hp.max(1e-5)).log10()).max(0.0))
-                    .fold(f64::MAX, f64::min);
-                eff_hp_dip = hp_dip_ref.min(hp_dip_int);
-            }
+        let faded_breath = self.fade > 0
+            && self.fade <= self.w_100 + self.w_100 / 2
+            && seam_voc_rms < BREATH_FADED_SEAM_VOCAL_RATIO * min_ref_voc_rms
+            && wrap_voc_rms < BREATH_FADED_WRAP_VOCAL_RATIO * min_ref_voc_rms;
+
+        self.max_ref_voc_rms = max_ref_voc_rms;
+        self.min_ref_hi_rms = min_ref_hi_rms;
+        self.is_breath_gap_seam = min_ref_voc_rms.is_finite()
+            && min_ref_voc_rms > MIN_REF_VOCAL_RMS
+            && (seam_voc_rms < BREATH_DIRECT_VOCAL_RATIO * min_ref_voc_rms || faded_breath);
+    }
+
+    fn crossfade_interior_dip_db(&self, max_rms_jump_100ms_db: f64) -> f64 {
+        if self.fade == 0 || self.n < self.w_100 + self.fade {
+            return 0.0;
         }
+        let w_25 = ((WINDOW_25MS_SEC * self.sample_rate as f64).round() as usize).max(2);
+        let w_dip = w_25.min(self.n / 2).max(2);
+        let scan_span = self.fade.max(w_dip);
+        let step = (w_dip / 4).max(1);
+
+        let (ref_floor, eff_full_dip) = self.measure_full_or_lowpass_dip(w_dip, scan_span, step);
+        let eff_hp_dip = self.measure_short_fade_highpass_dip(w_25, ref_floor);
 
         let dip_db = eff_full_dip.max(eff_hp_dip);
         if dip_db > max_rms_jump_100ms_db {
-            interior_dip_db = dip_db;
+            dip_db
+        } else {
+            0.0
         }
     }
 
-    if refs.is_empty() {
-        return (
-            direct_rms_100.max(interior_dip_db),
-            direct_voc_shape,
-            direct_full_shape,
-        );
+    fn measure_full_or_lowpass_dip(
+        &self,
+        w_dip: usize,
+        scan_span: usize,
+        step: usize,
+    ) -> (f64, f64) {
+        let (pre_unxf_rms, pre_edge_rms, post_rms, min_xf_rms) = if self.is_breath_gap_seam {
+            let pad_lp = ((FILTER_PAD_SEC * self.sample_rate as f64).round() as usize).max(32);
+            let lp450 = EvalBiquad::lowpass_butterworth(BREATH_LOWPASS_HZ, self.sample_rate);
+            let tail_lo = (self.n - self.fade - self.w_100).saturating_sub(pad_lp);
+            let tail_lp = zero_phase_biquad_2stage(&self.mono[tail_lo..self.n], lp450, pad_lp);
+            let head_hi = (self.w_100 + pad_lp).min(self.n);
+            let head_lp = zero_phase_biquad_2stage(&self.mono[0..head_hi], lp450, pad_lp);
+            let t_off = (self.n - self.fade - self.w_100) - tail_lo;
+            let pre_u = rms_slice(&tail_lp[t_off..t_off + self.w_100]);
+            let pre_e = if t_off >= w_dip {
+                rms_slice(&tail_lp[t_off + self.w_100 - w_dip..t_off + self.w_100])
+            } else {
+                pre_u
+            };
+            let post_u = rms_slice(&head_lp[0..self.w_100]);
+            let m_xf =
+                min_window_rms(&tail_lp, tail_lp.len() - scan_span, tail_lp.len(), w_dip, step);
+            (pre_u, pre_e, post_u, m_xf)
+        } else {
+            let pre_u = rms_slice(&self.mono[self.n - self.fade - self.w_100..self.n - self.fade]);
+            let post_u = rms_slice(&self.mono[0..self.w_100]);
+            let pre_e = if self.n >= self.fade + w_dip {
+                rms_slice(&self.mono[self.n - self.fade - w_dip..self.n - self.fade])
+            } else {
+                pre_u
+            };
+            let m_xf = min_window_rms(&self.mono, self.n - scan_span, self.n, w_dip, step);
+            (pre_u, pre_e, post_u, m_xf)
+        };
+
+        let ref_floor = pre_unxf_rms.min(pre_edge_rms).min(post_rms);
+        let Some(min_xf) = min_xf_rms else {
+            return (ref_floor, 0.0);
+        };
+        if self.is_breath_gap_seam && ref_floor < MIN_DIP_REF_RMS {
+            return (ref_floor, 0.0);
+        }
+
+        let denom = min_xf.max(MIN_DIP_DENOM_RMS);
+        let dip_vs_ref = (20.0 * (ref_floor / denom).log10()).max(0.0);
+        if self.is_breath_gap_seam {
+            return (ref_floor, dip_vs_ref);
+        }
+
+        let min_dip_vs_int = self
+            .refs
+            .iter()
+            .filter(|&&r| r >= scan_span)
+            .filter_map(|&r| min_window_rms(&self.mono, r - scan_span, r, w_dip, step))
+            .map(|min_r_rms| (20.0 * (min_r_rms / denom).log10()).max(0.0))
+            .fold(f64::MAX, f64::min);
+        (ref_floor, dip_vs_ref.min(min_dip_vs_int))
     }
 
-    let mut best_rms = f64::MAX;
-    for &r in &refs {
-        let pre_rms_diff = compare_rms_windows(channels, &mono, n - w_100, r - w_100, w_100);
-        let post_rms_diff = compare_rms_windows(channels, &mono, 0, r, w_100);
-        best_rms = best_rms.min(pre_rms_diff.max(post_rms_diff));
-    }
-    best_rms = best_rms.max(interior_dip_db);
+    fn measure_short_fade_highpass_dip(&self, w_25: usize, ref_floor: f64) -> f64 {
+        if self.fade >= w_25 || self.is_breath_gap_seam {
+            return 0.0;
+        }
+        let min_hp_win = (MIN_HP_WINDOW_SEC * self.sample_rate as f64).round() as usize;
+        let w_hp = (self.fade / 2).max(min_hp_win).min(self.fade).max(2);
+        let hp_step = (w_hp / 4).max(1);
+        let pad_hp = ((FILTER_PAD_SEC * self.sample_rate as f64).round() as usize).max(32);
+        let hp140 = EvalBiquad::highpass_butterworth(SHORT_FADE_HIGHPASS_HZ, self.sample_rate);
 
-    let use_fade = fade > 0 && n >= ctx + fade;
-    let tail_u = if use_fade {
-        &mono[n - fade - ctx..n - fade]
-    } else {
-        &mono[n - ctx..n]
-    };
-    let shift_12ms = (0.012 * sample_rate as f64).round() as isize;
+        let tail_ctx_lo = (self.n - self.fade - self.w_100).saturating_sub(pad_hp);
+        let tail_hp = zero_phase_biquad_2stage(&self.mono[tail_ctx_lo..self.n], hp140, pad_hp);
+        let head_ctx_hi = (self.w_100 + pad_hp).min(self.n);
+        let head_hp = zero_phase_biquad_2stage(&self.mono[0..head_ctx_hi], hp140, pad_hp);
 
-    let (eff_voc, eff_full) = if is_breath_gap_seam {
-        let (mut unxf_voc, mut unxf_full_300) = compare_spectral_slices_with_min(
-            &mono[pre_end - ctx..pre_end],
-            &mono[0..ctx],
-            sample_rate,
-            n_fft,
-            300.0,
-        );
-        if 2 * ctx <= n
-            && band_rms_500_3400(&mono[pre_end - ctx..pre_end], sample_rate, n_fft) > 0.03
-            && band_rms_500_3400(&mono[0..ctx], sample_rate, n_fft)
-                < 0.65 * band_rms_500_3400(&mono[ctx..2 * ctx], sample_rate, n_fft)
+        let t_off = (self.n - self.fade - self.w_100) - tail_ctx_lo;
+        let hp_pre_rms = rms_slice(&tail_hp[t_off..t_off + self.w_100]);
+        let hp_post_rms = rms_slice(&head_hp[0..self.w_100]);
+        let hp_ref_floor = hp_pre_rms.min(hp_post_rms);
+
+        if hp_ref_floor < MIN_DIP_REF_RMS
+            || hp_ref_floor < MIN_HP_TO_FULL_FLOOR_RATIO * ref_floor
         {
-            let (v2, f2) = compare_spectral_slices_with_min(
-                &mono[pre_end - ctx..pre_end],
-                &mono[ctx..2 * ctx],
-                sample_rate,
-                n_fft,
-                300.0,
-            );
-            unxf_voc = unxf_voc.min(v2);
-            unxf_full_300 = unxf_full_300.min(f2);
+            return 0.0;
         }
+        let Some(min_xf_hp) = min_window_rms(
+            &tail_hp,
+            tail_hp.len() - self.fade,
+            tail_hp.len(),
+            w_hp,
+            hp_step,
+        ) else {
+            return 0.0;
+        };
 
+        let denom = min_xf_hp.max(MIN_DIP_DENOM_RMS);
+        let hp_dip_ref = (20.0 * (hp_ref_floor / denom).log10()).max(0.0);
+        let hp_dip_int = self
+            .refs
+            .iter()
+            .filter(|&&r| r >= self.fade)
+            .filter_map(|&r| {
+                let r_lo = r.saturating_sub(self.fade + pad_hp);
+                let r_hi = (r + pad_hp).min(self.n);
+                let r_hp = zero_phase_biquad_2stage(&self.mono[r_lo..r_hi], hp140, pad_hp);
+                min_window_rms(&r_hp, (r - self.fade) - r_lo, r - r_lo, w_hp, hp_step)
+            })
+            .map(|min_r_hp| (20.0 * (min_r_hp / denom).log10()).max(0.0))
+            .fold(f64::MAX, f64::min);
+        hp_dip_ref.min(hp_dip_int)
+    }
+
+    fn best_periodic_rms_jump_db(&self, interior_dip_db: f64) -> f64 {
+        let mut best_rms = f64::MAX;
+        for &r in &self.refs {
+            let pre_diff = compare_rms_windows(
+                self.channels,
+                &self.mono,
+                self.n - self.w_100,
+                r - self.w_100,
+                self.w_100,
+            );
+            let post_diff = compare_rms_windows(self.channels, &self.mono, 0, r, self.w_100);
+            best_rms = best_rms.min(pre_diff.max(post_diff));
+        }
+        best_rms.max(interior_dip_db)
+    }
+
+    fn breath_gap_spectral_metrics(&self) -> (f64, f64) {
+        let (unxf_voc, unxf_full_300) = self.unblended_breath_gap_distance();
+        let paired_low = self.paired_low_band_distance();
+        let (fade_splice_voc, fade_splice_full) = self.fade_interior_splice_distance();
+        (
+            unxf_voc.max(fade_splice_voc),
+            unxf_full_300.max(paired_low).max(fade_splice_full),
+        )
+    }
+
+    fn unblended_breath_gap_distance(&self) -> (f64, f64) {
+        let pre_slice = self.tail_unblended();
+        let head_slice = &self.mono[0..self.ctx];
+        let (mut unxf_voc, mut unxf_full_300) = compare_spectral_slices_with_min(
+            pre_slice,
+            head_slice,
+            self.sample_rate,
+            self.n_fft,
+            VOCAL_FULL_SPLIT_HZ,
+        );
+
+        if 2 * self.ctx <= self.n {
+            let next_slice = &self.mono[self.ctx..2 * self.ctx];
+            let pre_voc = band_rms_500_3400(pre_slice, self.sample_rate, self.n_fft);
+            let head_voc = band_rms_500_3400(head_slice, self.sample_rate, self.n_fft);
+            let next_voc = band_rms_500_3400(next_slice, self.sample_rate, self.n_fft);
+            if pre_voc > POST_BREATH_VOCAL_MIN_RMS
+                && head_voc < POST_BREATH_ONSET_GROWTH_RATIO * next_voc
+            {
+                let (v2, f2) = compare_spectral_slices_with_min(
+                    pre_slice,
+                    next_slice,
+                    self.sample_rate,
+                    self.n_fft,
+                    VOCAL_FULL_SPLIT_HZ,
+                );
+                unxf_voc = unxf_voc.min(v2);
+                unxf_full_300 = unxf_full_300.min(f2);
+            }
+        }
+        (unxf_voc, unxf_full_300)
+    }
+
+    fn paired_low_band_distance(&self) -> f64 {
         // Check low-band continuity across periodic references so bass clashes are caught at breath gaps.
+        let tail_u = self.tail_unblended();
+        let shifts = [-self.shift_12ms, 0, self.shift_12ms];
         let mut paired_low = f64::MAX;
-        for &r in &refs {
-            let q_low = compare_spectral_range(&mono[0..ctx], &mono[r..r + ctx], sample_rate, n_fft, 20.0, 300.0, 10);
-            let w_low = if half_w > 0 && r >= half_w && r + half_w <= n {
-                compare_spectral_range(&wrap23, &mono[r - half_w..r + half_w], sample_rate, n_fft_local, 20.0, 300.0, 10)
+
+        for &r in &self.refs {
+            let q_low = compare_spectral_range(
+                &self.mono[0..self.ctx],
+                &self.mono[r..r + self.ctx],
+                self.sample_rate,
+                self.n_fft,
+                LOW_BAND_MIN_HZ,
+                VOCAL_FULL_SPLIT_HZ,
+                LOW_BAND_PROFILE_BINS,
+            );
+            let w_low = if self.half_w > 0 && r >= self.half_w && r + self.half_w <= self.n {
+                compare_spectral_range(
+                    &self.wrap_window,
+                    &self.mono[r - self.half_w..r + self.half_w],
+                    self.sample_rate,
+                    self.n_fft_local,
+                    LOW_BAND_MIN_HZ,
+                    VOCAL_FULL_SPLIT_HZ,
+                    LOW_BAND_PROFILE_BINS,
+                )
             } else {
                 0.0
             };
-            let u_low = [-shift_12ms, 0, shift_12ms]
+            let u_low = shifts
                 .into_iter()
-                .filter_map(|d| shifted_ref_end(r, d, ctx, fade, use_fade, n))
+                .filter_map(|d| self.shifted_ref_tail_end(r, d))
                 .map(|ref_end| {
                     compare_spectral_range(
                         tail_u,
-                        &mono[ref_end - ctx..ref_end],
-                        sample_rate,
-                        n_fft,
-                        20.0,
-                        300.0,
-                        10,
+                        &self.mono[ref_end - self.ctx..ref_end],
+                        self.sample_rate,
+                        self.n_fft,
+                        LOW_BAND_MIN_HZ,
+                        VOCAL_FULL_SPLIT_HZ,
+                        LOW_BAND_PROFILE_BINS,
                     )
                 })
                 .reduce(f64::min)
                 .unwrap_or(0.0);
             paired_low = paired_low.min(q_low.max(w_low).max(u_low));
         }
+
         if paired_low == f64::MAX {
-            paired_low = 0.0;
+            0.0
+        } else {
+            paired_low
+        }
+    }
+
+    fn fade_interior_splice_distance(&self) -> (f64, f64) {
+        // Scan inside the fade window to catch interior splices without penalizing clean breath gaps.
+        if self.fade == 0 || self.n < self.n_fft_local {
+            return (0.0, 0.0);
         }
 
-        // Scan inside the fade window to catch interior splices without penalizing clean breath gaps.
+        let p_pre = welch_power_spectrum(self.tail_unblended(), self.n_fft_local);
+        let p_post = welch_power_spectrum(&self.mono[0..self.ctx], self.n_fft_local);
+        let active_thresh =
+            (FADE_SPLICE_ACTIVE_HI_RATIO * self.min_ref_hi_rms).max(FADE_SPLICE_ACTIVE_MIN_RMS);
+        let blend_cfg = BlendBandConfig {
+            sample_rate: self.sample_rate,
+            n_fft: self.n_fft_local,
+            full_f_min: VOCAL_FULL_SPLIT_HZ,
+            f_top: self.f_top,
+        };
+
+        let step = (self.n_fft_local / 4).max(1);
+        let end_pos = self.n - self.n_fft_local;
+        let start_pos = (self.n - self.fade).min(end_pos);
+        let mut positions: Vec<usize> = (start_pos..=end_pos).step_by(step).collect();
+        if positions.last().copied() != Some(end_pos) {
+            positions.push(end_pos);
+        }
+
         let mut fade_splice_voc = 0.0f64;
         let mut fade_splice_full = 0.0f64;
-        if fade > 0 && n >= n_fft_local {
-            let p_pre = welch_power_spectrum(&mono[pre_end - ctx..pre_end], n_fft_local);
-            let p_post = welch_power_spectrum(&mono[0..ctx], n_fft_local);
-            let active_thresh = (0.30 * min_ref_hi_rms).max(0.03);
-            let step = (n_fft_local / 4).max(1);
-            let start_pos = (n - fade).min(n - n_fft_local);
-            let end_pos = n - n_fft_local;
-            let mut positions: Vec<usize> = (start_pos..=end_pos).step_by(step).collect();
-            if positions.last().copied() != Some(end_pos) {
-                positions.push(end_pos);
+        for pos in positions {
+            let win_slice = &self.mono[pos..pos + self.n_fft_local];
+            let hi_rms = band_rms_range(
+                win_slice,
+                self.sample_rate,
+                self.n_fft_local,
+                ACTIVE_VOCAL_MIN_HZ,
+                self.f_top,
+            );
+            if hi_rms <= active_thresh {
+                continue;
             }
-            for pos in positions {
-                let win_slice = &mono[pos..pos + n_fft_local];
-                if band_rms_range(win_slice, sample_rate, n_fft_local, 500.0, f_top) <= active_thresh {
-                    continue;
-                }
-                let p_w = welch_power_spectrum(win_slice, n_fft_local);
-                let (mut best_v, mut best_f) =
-                    min_blend_spectral_dist(&p_w, &p_pre, &p_post, sample_rate, n_fft_local, 300.0, f_top);
-                // Allow matching internal barline downbeats or bar-relative offsets.
-                let offset_from_end = n - pos;
-                for &r in &refs {
-                    if r + n_fft_local <= n {
-                        let (rv, rf) = compare_spectral_slices_with_min(
-                            win_slice,
-                            &mono[r..r + n_fft_local],
-                            sample_rate,
-                            n_fft_local,
-                            300.0,
-                        );
-                        best_v = best_v.min(rv);
-                        best_f = best_f.min(rf);
-                    }
-                    if r >= offset_from_end && r - offset_from_end + n_fft_local <= n {
-                        let ref_slice = &mono[r - offset_from_end..r - offset_from_end + n_fft_local];
-                        let (rv, rf) = compare_spectral_slices_with_min(
-                            win_slice,
-                            ref_slice,
-                            sample_rate,
-                            n_fft_local,
-                            300.0,
-                        );
-                        best_v = best_v.min(rv);
-                        best_f = best_f.min(rf);
-                    }
-                }
-                fade_splice_voc = fade_splice_voc.max(best_v);
-                fade_splice_full = fade_splice_full.max(best_f);
+            let p_w = welch_power_spectrum(win_slice, self.n_fft_local);
+            let (blend_v, blend_f) = min_blend_spectral_dist(&p_w, &p_pre, &p_post, blend_cfg);
+            let (ref_v, ref_f) = self.min_ref_barline_slice_distance(win_slice, self.n - pos);
+            fade_splice_voc = fade_splice_voc.max(blend_v.min(ref_v));
+            fade_splice_full = fade_splice_full.max(blend_f.min(ref_f));
+        }
+        (fade_splice_voc, fade_splice_full)
+    }
+
+    fn min_ref_barline_slice_distance(
+        &self,
+        win_slice: &[f64],
+        offset_from_end: usize,
+    ) -> (f64, f64) {
+        let mut best_v = f64::MAX;
+        let mut best_f = f64::MAX;
+        for &r in &self.refs {
+            if r + self.n_fft_local <= self.n {
+                let (rv, rf) = compare_spectral_slices_with_min(
+                    win_slice,
+                    &self.mono[r..r + self.n_fft_local],
+                    self.sample_rate,
+                    self.n_fft_local,
+                    VOCAL_FULL_SPLIT_HZ,
+                );
+                best_v = best_v.min(rv);
+                best_f = best_f.min(rf);
+            }
+            if r >= offset_from_end && r - offset_from_end + self.n_fft_local <= self.n {
+                let ref_slice =
+                    &self.mono[r - offset_from_end..r - offset_from_end + self.n_fft_local];
+                let (rv, rf) = compare_spectral_slices_with_min(
+                    win_slice,
+                    ref_slice,
+                    self.sample_rate,
+                    self.n_fft_local,
+                    VOCAL_FULL_SPLIT_HZ,
+                );
+                best_v = best_v.min(rv);
+                best_f = best_f.min(rf);
             }
         }
+        (best_v, best_f)
+    }
 
-        (
-            unxf_voc.max(fade_splice_voc),
-            unxf_full_300.max(paired_low).max(fade_splice_full),
-        )
-    } else {
+    fn barline_reference_spectral_metrics(&self, direct: DirectSeamMetrics) -> (f64, f64) {
+        let (base_voc, base_full) = self.min_periodic_reference_distance(direct);
+        if let Some((excess_voc, excess_full)) = self.high_contrast_barline_excess() {
+            (base_voc.min(excess_voc), base_full.min(excess_full))
+        } else {
+            (base_voc, base_full)
+        }
+    }
+
+    fn min_periodic_reference_distance(&self, direct: DirectSeamMetrics) -> (f64, f64) {
+        let tail_u = self.tail_unblended();
+        let shifts = [-self.shift_12ms, 0, self.shift_12ms];
+
         let mut min_q_voc = f64::MAX;
         let mut min_q_full = f64::MAX;
-        let mut min_w23_voc = f64::MAX;
-        let mut min_w23_full = f64::MAX;
+        let mut min_w_voc = f64::MAX;
+        let mut min_w_full = f64::MAX;
         let mut min_u_voc = f64::MAX;
         let mut min_u_full = f64::MAX;
 
-        for &r in &refs {
-            let (q_voc, q_full) = compare_spectral_slices(&mono[0..ctx], &mono[r..r + ctx], sample_rate, n_fft);
+        for &r in &self.refs {
+            let (q_voc, q_full) = compare_spectral_slices(
+                &self.mono[0..self.ctx],
+                &self.mono[r..r + self.ctx],
+                self.sample_rate,
+                self.n_fft,
+            );
             min_q_voc = min_q_voc.min(q_voc);
             min_q_full = min_q_full.min(q_full);
 
-            if half_w > 0 && r >= half_w && r + half_w <= n {
+            if self.half_w > 0 && r >= self.half_w && r + self.half_w <= self.n {
                 let (w_voc, w_full) = compare_spectral_slices(
-                    &wrap23,
-                    &mono[r - half_w..r + half_w],
-                    sample_rate,
-                    n_fft_local,
+                    &self.wrap_window,
+                    &self.mono[r - self.half_w..r + self.half_w],
+                    self.sample_rate,
+                    self.n_fft_local,
                 );
-                min_w23_voc = min_w23_voc.min(w_voc);
-                min_w23_full = min_w23_full.min(w_full);
+                min_w_voc = min_w_voc.min(w_voc);
+                min_w_full = min_w_full.min(w_full);
             }
 
-            for d in [-shift_12ms, 0, shift_12ms] {
-                if let Some(ref_end) = shifted_ref_end(r, d, ctx, fade, use_fade, n) {
+            for d in shifts {
+                if let Some(ref_end) = self.shifted_ref_tail_end(r, d) {
                     let (u_voc, u_full) = compare_spectral_slices(
                         tail_u,
-                        &mono[ref_end - ctx..ref_end],
-                        sample_rate,
-                        n_fft,
+                        &self.mono[ref_end - self.ctx..ref_end],
+                        self.sample_rate,
+                        self.n_fft,
                     );
                     min_u_voc = min_u_voc.min(u_voc);
                     min_u_full = min_u_full.min(u_full);
@@ -1567,115 +1860,159 @@ fn rhythmic_downbeat_reference_metrics(
             }
         }
 
-        if min_w23_voc == f64::MAX {
-            min_w23_voc = direct_voc_shape;
-            min_w23_full = direct_full_shape;
+        if min_w_voc == f64::MAX {
+            min_w_voc = direct.vocal_shape_db;
+            min_w_full = direct.full_shape_db;
         }
         if min_u_voc == f64::MAX {
-            min_u_voc = direct_voc_shape;
-            min_u_full = direct_full_shape;
+            min_u_voc = direct.vocal_shape_db;
+            min_u_full = direct.full_shape_db;
         }
-        let base_voc = min_q_voc.max(min_w23_voc).max(min_u_voc);
-        let base_full = min_q_full.max(min_w23_full).max(min_u_full);
 
-        let total_bars = n as f64 / bar_frames.max(1) as f64;
-        if refs.len() >= 2 && total_bars < 5.0 {
-            let mut int_tvs = Vec::new();
-            let mut int_tfs = Vec::new();
-            for &r in &refs {
-                let r_pre_end = if use_fade && r >= ctx + fade {
-                    r - fade
-                } else {
-                    r
-                };
-                if r_pre_end < ctx || r + ctx > n {
-                    continue;
-                }
-                let r_pre_rms = rms_slice(&mono[r_pre_end - ctx..r_pre_end]);
-                let r_post_rms = rms_slice(&mono[r..r + ctx]);
-                let r_voc_rms =
-                    band_rms_500_3400(&mono[r_pre_end - ctx..r_pre_end], sample_rate, n_fft)
-                        .min(band_rms_500_3400(&mono[r..r + ctx], sample_rate, n_fft));
-                if r_pre_rms < 1e-3
-                    || r_post_rms < 1e-3
-                    || (max_ref_voc_rms > 0.01 && r_voc_rms < 0.25 * max_ref_voc_rms)
-                {
-                    continue;
-                }
-                let (tv, tf) = compare_spectral_slices(
-                    &mono[r_pre_end - ctx..r_pre_end],
-                    &mono[r..r + ctx],
-                    sample_rate,
-                    n_fft,
-                );
-                int_tvs.push(tv);
-                int_tfs.push(tf);
-            }
-            if int_tfs.len() == refs.len() && int_tfs.iter().all(|&tf| tf >= 3.0) {
-                let max_int_tv = int_tvs.iter().copied().fold(0.0f64, f64::max);
-                let max_int_tf = int_tfs.iter().copied().fold(0.0f64, f64::max);
-                let (seam_tv, seam_tf) =
-                    compare_spectral_slices(tail_u, &mono[0..ctx], sample_rate, n_fft);
-                let excess_voc = (seam_tv - max_int_tv).max(0.0);
-                let excess_full = (seam_tf - max_int_tf).max(0.0);
+        (
+            min_q_voc.max(min_w_voc).max(min_u_voc),
+            min_q_full.max(min_w_full).max(min_u_full),
+        )
+    }
 
-                let (wrap_splice_v, wrap_splice_f) = if wrap23.len() >= n_fft_local {
-                    let pre_local = &tail_u[tail_u.len().saturating_sub(n_fft_local)..];
-                    let post_local = &mono[0..n_fft_local.min(n)];
-                    let p_pre = welch_power_spectrum(pre_local, n_fft_local);
-                    let p_post = welch_power_spectrum(post_local, n_fft_local);
-                    let p_w = welch_power_spectrum(&wrap23, n_fft_local);
-                    let (best_v, best_f) =
-                        min_blend_spectral_dist(&p_w, &p_pre, &p_post, sample_rate, n_fft_local, 20.0, f_top);
-                    let mut max_int_wrap_v = 0.0f64;
-                    let mut max_int_wrap_f = 0.0f64;
-                    for &r in &refs {
-                        let r_pre_end = if use_fade && r >= n_fft_local + fade {
-                            r - fade
-                        } else {
-                            r
-                        };
-                        if r_pre_end < n_fft_local || r < half_w || r + n_fft_local > n {
-                            continue;
-                        }
-                        let pr_pre = welch_power_spectrum(
-                            &mono[r_pre_end - n_fft_local..r_pre_end],
-                            n_fft_local,
-                        );
-                        let pr_post =
-                            welch_power_spectrum(&mono[r..r + n_fft_local], n_fft_local);
-                        let pr_w =
-                            welch_power_spectrum(&mono[r - half_w..r + half_w], n_fft_local);
-                        let (r_bv, r_bf) = min_blend_spectral_dist(
-                            &pr_w,
-                            &pr_pre,
-                            &pr_post,
-                            sample_rate,
-                            n_fft_local,
-                            20.0,
-                            f_top,
-                        );
-                        max_int_wrap_v = max_int_wrap_v.max(r_bv);
-                        max_int_wrap_f = max_int_wrap_f.max(r_bf);
-                    }
-                    (
-                        (best_v - max_int_wrap_v).max(0.0),
-                        (best_f - max_int_wrap_f).max(0.0),
-                    )
-                } else {
-                    (0.0, 0.0)
-                };
+    fn high_contrast_barline_excess(&self) -> Option<(f64, f64)> {
+        let total_bars = self.n as f64 / self.bar_frames.max(1) as f64;
+        if self.refs.len() < 2 || total_bars >= HIGH_CONTRAST_MAX_BARS {
+            return None;
+        }
 
-                (
-                    base_voc.min(excess_voc.max(wrap_splice_v)),
-                    base_full.min(excess_full.max(wrap_splice_f)),
-                )
+        let (int_tvs, int_tfs) = self.active_internal_transition_distances();
+        if int_tfs.len() != self.refs.len()
+            || !int_tfs.iter().all(|&tf| tf >= HIGH_CONTRAST_MIN_SPECTRAL_DB)
+        {
+            return None;
+        }
+
+        let max_int_tv = int_tvs.into_iter().fold(0.0f64, f64::max);
+        let max_int_tf = int_tfs.into_iter().fold(0.0f64, f64::max);
+        let (seam_tv, seam_tf) = compare_spectral_slices(
+            self.tail_unblended(),
+            &self.mono[0..self.ctx],
+            self.sample_rate,
+            self.n_fft,
+        );
+        let excess_voc = (seam_tv - max_int_tv).max(0.0);
+        let excess_full = (seam_tf - max_int_tf).max(0.0);
+        let (wrap_splice_v, wrap_splice_f) = self.wrap_blend_splice_excess();
+
+        Some((
+            excess_voc.max(wrap_splice_v),
+            excess_full.max(wrap_splice_f),
+        ))
+    }
+
+    fn active_internal_transition_distances(&self) -> (Vec<f64>, Vec<f64>) {
+        let mut int_tvs = Vec::with_capacity(self.refs.len());
+        let mut int_tfs = Vec::with_capacity(self.refs.len());
+
+        for &r in &self.refs {
+            let r_pre_end = if self.use_fade && r >= self.ctx + self.fade {
+                r - self.fade
             } else {
-                (base_voc, base_full)
+                r
+            };
+            if r_pre_end < self.ctx || r + self.ctx > self.n {
+                continue;
             }
-        } else {
-            (base_voc, base_full)
+            let pre_slice = &self.mono[r_pre_end - self.ctx..r_pre_end];
+            let post_slice = &self.mono[r..r + self.ctx];
+            let r_pre_rms = rms_slice(pre_slice);
+            let r_post_rms = rms_slice(post_slice);
+            let r_voc_rms = band_rms_500_3400(pre_slice, self.sample_rate, self.n_fft)
+                .min(band_rms_500_3400(post_slice, self.sample_rate, self.n_fft));
+            let voc_too_quiet = self.max_ref_voc_rms > MIN_REF_VOCAL_RMS
+                && r_voc_rms < BREATH_DIRECT_VOCAL_RATIO * self.max_ref_voc_rms;
+
+            if r_pre_rms < MIN_DIP_REF_RMS || r_post_rms < MIN_DIP_REF_RMS || voc_too_quiet {
+                continue;
+            }
+            let (tv, tf) =
+                compare_spectral_slices(pre_slice, post_slice, self.sample_rate, self.n_fft);
+            int_tvs.push(tv);
+            int_tfs.push(tf);
         }
+        (int_tvs, int_tfs)
+    }
+
+    fn wrap_blend_splice_excess(&self) -> (f64, f64) {
+        if self.wrap_window.len() < self.n_fft_local {
+            return (0.0, 0.0);
+        }
+        let tail_u = self.tail_unblended();
+        let pre_local = &tail_u[tail_u.len().saturating_sub(self.n_fft_local)..];
+        let post_local = &self.mono[0..self.n_fft_local.min(self.n)];
+        let p_pre = welch_power_spectrum(pre_local, self.n_fft_local);
+        let p_post = welch_power_spectrum(post_local, self.n_fft_local);
+        let p_w = welch_power_spectrum(&self.wrap_window, self.n_fft_local);
+        let blend_cfg = BlendBandConfig {
+            sample_rate: self.sample_rate,
+            n_fft: self.n_fft_local,
+            full_f_min: LOW_BAND_MIN_HZ,
+            f_top: self.f_top,
+        };
+        let (best_v, best_f) = min_blend_spectral_dist(&p_w, &p_pre, &p_post, blend_cfg);
+
+        let mut max_int_wrap_v = 0.0f64;
+        let mut max_int_wrap_f = 0.0f64;
+        for &r in &self.refs {
+            let r_pre_end = if self.use_fade && r >= self.n_fft_local + self.fade {
+                r - self.fade
+            } else {
+                r
+            };
+            if r_pre_end < self.n_fft_local || r < self.half_w || r + self.n_fft_local > self.n {
+                continue;
+            }
+            let pr_pre =
+                welch_power_spectrum(&self.mono[r_pre_end - self.n_fft_local..r_pre_end], self.n_fft_local);
+            let pr_post =
+                welch_power_spectrum(&self.mono[r..r + self.n_fft_local], self.n_fft_local);
+            let pr_w = welch_power_spectrum(
+                &self.mono[r - self.half_w..r + self.half_w],
+                self.n_fft_local,
+            );
+            let (r_bv, r_bf) = min_blend_spectral_dist(&pr_w, &pr_pre, &pr_post, blend_cfg);
+            max_int_wrap_v = max_int_wrap_v.max(r_bv);
+            max_int_wrap_f = max_int_wrap_f.max(r_bf);
+        }
+
+        (
+            (best_v - max_int_wrap_v).max(0.0),
+            (best_f - max_int_wrap_f).max(0.0),
+        )
+    }
+}
+
+fn rhythmic_downbeat_reference_metrics(query: RhythmicRefQuery<'_>) -> (f64, f64, f64) {
+    if !query.bpm.is_finite() || query.bpm <= 0.0 {
+        return (
+            query.direct.rms_100_db,
+            query.direct.vocal_shape_db,
+            query.direct.full_shape_db,
+        );
+    }
+
+    let rc = RhythmicRefContext::new(&query);
+    let interior_dip_db = rc.crossfade_interior_dip_db(query.max_rms_jump_100ms_db);
+
+    if rc.refs.is_empty() {
+        return (
+            query.direct.rms_100_db.max(interior_dip_db),
+            query.direct.vocal_shape_db,
+            query.direct.full_shape_db,
+        );
+    }
+
+    let best_rms = rc.best_periodic_rms_jump_db(interior_dip_db);
+    let (eff_voc, eff_full) = if rc.is_breath_gap_seam {
+        rc.breath_gap_spectral_metrics()
+    } else {
+        rc.barline_reference_spectral_metrics(query.direct)
     };
 
     (best_rms, eff_voc, eff_full)
@@ -2027,26 +2364,29 @@ pub fn audit_rendered_loop_wav(
     }
 
     let valid_bpm = expectation.expected_bpm.filter(|b| b.is_finite() && *b > 0.0);
+    let direct_metrics = DirectSeamMetrics {
+        rms_100_db: rms_jump.jump_100ms_db,
+        vocal_shape_db: spectral.vocal_shape_db,
+        full_shape_db: spectral.full_shape_db,
+    };
     let (eff_rms_100, eff_voc_shape, eff_full_shape) =
         if expectation.profile == AuditProfile::Rhythmic
             && let Some(bpm) = valid_bpm
         {
-            rhythmic_downbeat_reference_metrics(
+            rhythmic_downbeat_reference_metrics(RhythmicRefQuery {
                 channels,
                 sample_rate,
                 bpm,
-                expectation.expected_beats_per_bar,
-                expectation.fade_samples_hint,
-                t.max_rms_jump_100ms_db,
-                rms_jump.jump_100ms_db,
-                spectral.vocal_shape_db,
-                spectral.full_shape_db,
-            )
+                beats_per_bar: expectation.expected_beats_per_bar,
+                fade_samples_hint: expectation.fade_samples_hint,
+                max_rms_jump_100ms_db: t.max_rms_jump_100ms_db,
+                direct: direct_metrics,
+            })
         } else {
             (
-                rms_jump.jump_100ms_db,
-                spectral.vocal_shape_db,
-                spectral.full_shape_db,
+                direct_metrics.rms_100_db,
+                direct_metrics.vocal_shape_db,
+                direct_metrics.full_shape_db,
             )
         };
 

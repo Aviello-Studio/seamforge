@@ -48,6 +48,8 @@ jobs:
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - name: Cache Cargo
         uses: actions/cache@v4
@@ -70,13 +72,14 @@ jobs:
       - name: Typecheck, test (TS + Rust), and build frontend
         run: npm run check
 
-      - name: Check Rust targets with warnings denied
-        env:
-          RUSTFLAGS: -D warnings
-        run: cargo check --manifest-path src-tauri/Cargo.toml --all-targets
+      - name: Lint Tauri backend with Clippy
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      - name: Lint E2E suite with Clippy
+        run: cargo clippy --manifest-path e2e/Cargo.toml --all-targets --features live-seamforge -- -D warnings
 
       - name: Run E2E Rust test suite
-        run: cargo test --manifest-path e2e/Cargo.toml
+        run: cargo test --manifest-path e2e/Cargo.toml --release --features live-seamforge
 
       - name: Check WASM target with warnings denied
         if: runner.os == 'Linux'

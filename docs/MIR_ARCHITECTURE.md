@@ -99,9 +99,14 @@ Every `LoopCandidate` exposes `SeamMetrics`:
 | `beat_jitter_ms` (`f32`) | Inter-beat interval discontinuity across the loop wrap in ms | `<= 25 ms` (or `<= 5%` of IBI) in `Metered` mode |
 | `bar_phase_err` (`u32`) | Bar-phase index difference `(end_phase - start_phase).rem_euclid(beats_per_bar)` | `0` in `Metered` mode |
 
-### Verification Command
+### Verification Commands
 All Rust unit tests, TypeScript typechecking, Vitest suites, and production Vite bundle must pass via:
 ```powershell
 npm run check
 ```
 which executes `tsc --noEmit`, `vitest run`, `cargo test --manifest-path src-tauri/Cargo.toml`, and `vite build`.
+
+Full multi-genre DSP, vocal guardrail, odd-meter, and WAV export E2E verification runs via:
+```powershell
+cargo test --manifest-path e2e/Cargo.toml --release --features live-seamforge
+```

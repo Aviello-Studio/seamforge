@@ -66,7 +66,8 @@ case "$os_name" in
       cp -f "$dmg_src" "$dmg_out"
       echo "macOS DMG: ${dmg_out} ($(du -h "$dmg_out" | awk '{print $1}'))"
     else
-      echo "Warning: no .dmg artifact found under ${bundle_root}/dmg" >&2
+      echo "Error: no .dmg artifact found under ${bundle_root}/dmg" >&2
+      exit 1
     fi
 
     if [[ -d "$app_src" ]]; then
@@ -92,25 +93,25 @@ case "$os_name" in
     deb_src="$(find "${bundle_root}/deb" -maxdepth 1 -type f -name '*.deb' 2>/dev/null | head -n 1 || true)"
     bin_src="${project_root}/src-tauri/target/release/seamforge"
 
-    found_any=0
+    missing=0
 
     if [[ -n "$appimage_src" && -f "$appimage_src" ]]; then
       appimage_out="${release_root}/SeamForge-linux-${arch}.AppImage"
       cp -f "$appimage_src" "$appimage_out"
       chmod +x "$appimage_out"
       echo "Linux AppImage: ${appimage_out} ($(du -h "$appimage_out" | awk '{print $1}'))"
-      found_any=1
     else
-      echo "Warning: no .AppImage artifact found under ${bundle_root}/appimage" >&2
+      echo "Error: no .AppImage artifact found under ${bundle_root}/appimage" >&2
+      missing=1
     fi
 
     if [[ -n "$deb_src" && -f "$deb_src" ]]; then
       deb_out="${release_root}/SeamForge-linux-${arch}.deb"
       cp -f "$deb_src" "$deb_out"
       echo "Linux DEB: ${deb_out} ($(du -h "$deb_out" | awk '{print $1}'))"
-      found_any=1
     else
-      echo "Warning: no .deb artifact found under ${bundle_root}/deb" >&2
+      echo "Error: no .deb artifact found under ${bundle_root}/deb" >&2
+      missing=1
     fi
 
     if [[ -f "$bin_src" ]]; then
@@ -122,11 +123,12 @@ case "$os_name" in
       rm -f "$tar_out"
       tar -czf "$tar_out" -C "$staging_dir" .
       echo "Linux tarball: ${tar_out} ($(du -h "$tar_out" | awk '{print $1}'))"
-      found_any=1
+    else
+      echo "Error: Linux release binary not found at ${bin_src}" >&2
+      missing=1
     fi
 
-    if [[ "$found_any" -eq 0 ]]; then
-      echo "Error: no Linux release artifacts found under ${project_root}/src-tauri/target/release" >&2
+    if [[ "$missing" -ne 0 ]]; then
       exit 1
     fi
     ;;

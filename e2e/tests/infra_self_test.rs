@@ -125,7 +125,12 @@ fn test_deterministic_rng_and_temp_wav_raii() {
 #[test]
 fn test_wav_encoding_roundtrips_and_byte_determinism() {
     let sr_list = [44_100u32, 48_000u32];
-    let encodings = [WavEncoding::Pcm16, WavEncoding::Pcm24, WavEncoding::Float32];
+    let encodings = [
+        WavEncoding::Pcm16,
+        WavEncoding::Pcm24,
+        WavEncoding::Pcm32,
+        WavEncoding::Float32,
+    ];
 
     for &sr in &sr_list {
         for &ch_count in &[1usize, 2usize] {
@@ -145,11 +150,12 @@ fn test_wav_encoding_roundtrips_and_byte_determinism() {
                 assert_eq!(dec.sample_rate, sr);
                 assert_eq!(dec.channels.len(), ch_count);
                 assert_eq!(dec.frames, frames);
+                assert_eq!(dec.encoding, enc);
 
                 let tol = match enc {
                     WavEncoding::Pcm16 => 2.5e-4,
                     WavEncoding::Pcm24 => 5.0e-6,
-                    WavEncoding::Float32 => 1.0e-6,
+                    WavEncoding::Pcm32 | WavEncoding::Float32 => 1.0e-6,
                 };
                 for (c_orig, c_dec) in channels.iter().zip(dec.channels.iter()) {
                     for (&a, &b) in c_orig.iter().zip(c_dec.iter()) {

@@ -6,6 +6,13 @@ $releaseRoot = Join-Path $projectRoot 'release'
 $portableDir = Join-Path $releaseRoot 'SeamForge-portable'
 $archivePath = Join-Path $releaseRoot 'SeamForge-portable.zip'
 
+$runningProcesses = @(Get-Process -Name "SeamForge", "seamforge" -ErrorAction SilentlyContinue)
+if ($runningProcesses.Count -gt 0) {
+  $pids = ($runningProcesses | Select-Object -ExpandProperty Id | Sort-Object -Unique) -join ', '
+  [Console]::Error.WriteLine("Error: SeamForge is currently running (PID: $pids). Please close SeamForge.exe before packaging.")
+  exit 1
+}
+
 if (-not (Test-Path -LiteralPath $binary)) {
   throw "Release binary not found at $binary. Run 'npm run tauri:build' first."
 }

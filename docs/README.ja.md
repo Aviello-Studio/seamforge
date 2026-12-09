@@ -27,7 +27,7 @@
 
 ## 概要
 
-**SeamForge v0.8** は、リズム・ボーカル・オーケストラ・アンビエント音源から音楽的に自然なループ境界を自動検出し、つなぎ目のステレオ位相を精密に整合、リアルタイムのシーム・オシロスコープで視覚化しながら、元のサンプルレートのままクリーンな WAV を書き出せるデスクトップスタジオです。完全オフライン動作、追加 DLL 不要、6 言語 UI を標準搭載しています。
+**SeamForge v0.8** は、音声・動画ファイル内のリズム・ボーカル・オーケストラ・アンビエント音源から音楽的に自然なループ境界を自動検出し、継ぎ目のステレオ位相を精密に整合、リアルタイムのオシロスコープで視覚化しながら、ゲームエンジン向けループマーカー（`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`）や `イントロ + ループ` 分割 WAV を元のサンプルレートのまま書き出せるデスクトップスタジオです。**Windows・macOS・Linux** で完全オフライン動作し、6 言語 UI を標準搭載しています。
 
 **Tauri v2 + Rust** で構築されており（Chromium を同梱せず OS 標準の WebView2/WebKit を利用）、Windows ポータブル版は **8.34 MB**（ZIP 版は `3.49 MB`）と軽量で、`hop = 512`（44.1 kHz で `11.6 ms`）のマルチスレッド Rust STFT パイプラインで解析を行います。
 
@@ -57,13 +57,13 @@
 
 ```mermaid
 flowchart LR
-  A["音声 / 動画ファイル"] --> B["Symphonia + WMF デコード"]
+  A["音声 / 動画ファイル"] --> B["Symphonia + Opus + WMF / CoreAudio デコード"]
   B --> C["STFT (hop 512, 11.6 ms)"]
-  C --> D["12次元クロマ + オンセットフラックス"]
-  D --> E["小数 BPM + Ellis DP ビート追従"]
-  E --> F["再帰行列 + 対角フレーズ強調"]
-  F --> G["ステレオ位相整合 (±25 ms)"]
-  G --> H["上位 8 候補 + シーム・インスペクタ"]
+  C --> D["Chroma + MFCC + ボーカル検出"]
+  D --> E["レジーム & 拍子 (2/4–12/8, ルバート, ビートレス)"]
+  E --> F["再帰行列 + フレーズ探索"]
+  F --> G["ステレオ位相整合 + サブベース & 連続性"]
+  G --> H["上位 8 候補 + 継ぎ目インスペクター"]
   H --> I["16/24/32-bit WAV 書き出し"]
 ```
 
@@ -71,24 +71,29 @@ flowchart LR
 
 ## 主な機能
 
-- **リサンプリングなしのネイティブデコード（`symphonia` + Windows Media Foundation）**
-  - 音声ファイルはもちろん、動画コンテナからも元のサンプルレートのまま音声トラックを直接抽出。FFmpeg バイナリは不要です。
-- **マルチスレッド Rust 音楽 DSP（`rustfft` + `rayon`）**
-  - 高解像度 STFT（`hop = 512`、44.1 kHz で `11.6 ms`）と無音・`NaN` 対策。
-  - 12 次元対数クロマ、スペクトルフラックス、重心、RMS、音色バランスを抽出。
-  - 小数 BPM 推定と Ellis（2007）動的計画法ビート追従により、長尺トラックでもビートグリッドがドリフトしません。
-  - 拍子推定（`3/4`・`4/4`）と対角フレーズ強調を備えた再帰行列解析。
-  - 音楽フレーズ長を保ちながら、両端を連動して `±25 ms` 範囲でステレオ位相整合。
-  - 和声・フレーズ・リズム・位相の個別スコア付きで最大 8 候補を提案。
-- **インタラクティブ波形エディタ & シーム・インスペクタ**
-  - マウスホイール拡大縮小・水平パン・タイムルーラー・ビートグリッド対応の High-DPI Canvas 波形。
-  - ループ終端・始端・合成波形をリアルタイムに重ね合わせるオシロスコープ。
-  - `±1 ms` / `±10 ms` 境界微調整、ゼロクロス吸着、クロスフェード曲線切替（**Constant-Gain** / **Equal-Power**）、解析前トリミングに対応。
-- **ネイティブ・ギャップレス WASAPI 再生（`cpal`）**
-  - 専用リアルタイム音声スレッドによる完全ギャップレスループと 4 ms アンチクリック処理。
-  - つなぎ目の即座試聴（`S` キーで終端 2.5 秒前へジャンプ）、滑らかなモニター音量調節、ミュート（`M`）。
-- **スタジオ品質 WAV 書き出し（`hound`）**
-  - **16-bit PCM**（決定論的 TPDF ディザリング付き）、**24-bit PCM**、**32-bit IEEE float** を元のサンプルレートのまま出力。
+- **リサンプリングなしのネイティブデコード（`symphonia` + `symphonia-opus` + Windows Media Foundation / CoreAudio `afconvert`）**
+  - 音声ファイル（WebM/MKV/OGG 内の Opus を含む）を元のサンプルレートのままデコードし、動画コンテナからも音声トラックを直接抽出します。特殊なコーデックには任意のシステム `ffmpeg` フォールバックも利用できます。
+- **マルチジャンル & ボーカル保護対応 Rust 音楽 DSP（`rustfft` + `rayon`）**
+  - 4 つの解析モード（**自動**、**リズム**、**ボーカル**、**アンビエント**）を備え、一定テンポ・自由テンポ（ルバート）・ビートレス音源を自動判別します。
+  - 高解像度 STFT（`hop = 512`、44.1 kHz で `11.6 ms`）により 12 次元クロマ、MFCC 音色、スペクトルフラックスに加え、歌詞の途中切断を防ぐ FFT 高速ボーカルピッチ／HNR 解析をステージ進捗表示付きで実行します。
+  - 10 種類の拍子検出（`2/4`、`3/4`、`4/4`、`5/4`、`6/8`、`7/8`、`8/4`、`9/8`、`11/8`、`12/8`）、小数 BPM 推定、Ellis DP ビートトラッキングを搭載。
+  - 両端の連動微調整とステレオ位相整合・サブベース連続性チェックを同時に行います。
+  - 単一のループ品質スコアと、歌詞を横切るリスクがある場合の **ボーカル切断** 警告バッジを備えた最大 8 件の候補を提示します。
+- **インタラクティブ波形エディタ & ライブ継ぎ目インスペクター**
+  - マウスホイール拡大縮小・水平パン・タイムルーラー・適応型拍グリッドを備えた High-DPI Canvas 波形。
+  - ゾーンラベル（**ループ終端**、**ループ先頭**、**結合波**）とライブクロスフェードカーブ、単一の総合品質バッジ（**シームレス** / **良好** / **粗い**）を表示するリアルタイムオシロスコープ。
+  - 折りたたみ式の **微調整** パネルによる境界移動（`±1 ms`、`±10 ms`）、クリック音を防ぐゼロクロス吸着、最大 `1200 ms` の **リニア** / **スムーズ** クロスフェードカーブ、解析前のソース範囲トリミングに対応。
+- **ネイティブ・ギャップレス再生（`cpal`）**
+  - WASAPI / CoreAudio / ALSA の専用リアルタイム音声スレッドによるシームレスループと 4 ms アンチクリック処理。
+  - どの操作中でも効くグローバル `Space` 再生／一時停止、継ぎ目試聴（`S` キーで終端 2.5 秒前へジャンプ）、滑らかなモニター音量調節、ミュート（`M`）。
+- **ゲームエンジン向けループメタデータ対応 WAV 書き出し（`hound`）**
+  - **16-bit PCM**（決定論的 TPDF ディザリング）、**24-bit PCM**、**32-bit IEEE float** を元のサンプルレートのまま出力。
+  - エンジンの仕様に合わせた 3 つの書き出しモード：
+    - **ループのみ**: RIFF `smpl` + `LIST/INFO ICMT`（`LOOPSTART`/`LOOPLENGTH`）を付与した単一シームレス WAV。
+    - **イントロ + ループ（タグ付き 1 ファイル）**: RIFF `smpl` ループ点（Godot `AudioStreamWAV` の `Detect From WAV`、FMOD Core API / Studio 2.04+、Wwise `Sound SFX`/Actor-Mixer、および Unity 非圧縮 PCM の非公開仕様に対応）と、ビルドスクリプトや OGG 変換向けの `LIST/INFO ICMT` メタデータを埋め込みます。
+    - **イントロ + ループ（2 ファイル分割）**（`-intro.wav` + `-loop.wav`）: Unreal Engine の標準 `SoundWave`、Wwise Interactive Music、Unity 圧縮クリップ、RPG ツクール系の OGG ワークフローに推奨。
+- **クロスプラットフォーム対応（Windows・macOS・Linux）**
+  - WASAPI / CoreAudio / ALSA ネイティブ音声出力、macOS 標準 `afconvert` フォールバック、3 OS 自動 CI・リリースビルドに対応（詳細は [CROSS_PLATFORM.md](CROSS_PLATFORM.md)）。
 - **6 言語の UI を標準搭載**
   - English、Русский、简体中文、日本語、Español、Deutsch をアプリ内で即時切替可能。
 
@@ -98,19 +103,18 @@ flowchart LR
 
 | カテゴリ | 対応フォーマット | 備考 |
 | :--- | :--- | :--- |
-| **音声入力** | `WAV`, `FLAC`, `MP3`, `OGG`, `M4A`, `AAC`, `AIFF` (`AIF`), `Opus`, `WMA` | `symphonia` + WMF により原サンプルレートでネイティブデコード |
-| **動画入力** | `MP4`, `MOV`, `MKV`, `WebM`, `AVI`, `WMV`, `M4V`, `3GP`, `MPEG` (`MPG`) | 音声トラックを自動抽出（FFmpeg 不要） |
-| **WAV 書き出し** | `16-bit PCM`（TPDF ディザ）, `24-bit PCM`, `32-bit IEEE float` | `hound` により元のサンプルレートを維持して書き出し |
+| **音声入力** | `WAV`, `FLAC`, `MP3`, `OGG`, `M4A`, `AAC`, `AIFF` (`AIF`), `Opus`, `WMA` | `symphonia` + `symphonia-opus` + WMF / macOS `afconvert` により原サンプルレートでデコード |
+| **動画入力** | `MP4`, `MOV`, `MKV`, `WebM`, `AVI`, `WMV`, `M4V`, `3GP`, `MPEG` (`MPG`) | 音声トラックを直接抽出（特殊なコーデックには任意のシステム `ffmpeg` を利用可能） |
+| **WAV 書き出し** | `16-bit PCM`（TPDF ディザ）, `24-bit PCM`, `32-bit IEEE float` | `hound` による原サンプルレート出力 + RIFF `smpl` & `LIST/INFO` ループメタデータ |
 
 ---
 
-## ダウンロード（ポータブル版）
+## ダウンロード
 
-Windows 10/11（x64）向けのポータブル実行ファイル。インストーラー・追加 DLL・外部ランタイム不要です。
+**Windows**・**macOS**・**Linux** 向けのビルド済みパッケージは **[GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases)** で配布しています：
 
-1. **[GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases)** を開きます。
-2. `SeamForge-portable.zip`（`3.49 MB`）をダウンロードして任意のフォルダに展開します。
-3. `SeamForge.exe`（`8.34 MB` 単体実行ファイル）を起動します。
+- **Windows 10/11（x64 ポータブル版）:** `SeamForge-portable.zip`（`3.49 MB`）または単体実行ファイル `SeamForge.exe`（`8.34 MB`）をダウンロード — インストーラー不要で、OS 標準の WebView2 ランタイムを使用します。
+- **macOS & Linux:** `.dmg` / `.app.tar.gz`（macOS）または `.AppImage` / `.deb` / `.tar.gz`（Linux）をダウンロード — 各 OS での実行メモやビルド手順は [CROSS_PLATFORM.md](CROSS_PLATFORM.md) を参照してください。
 
 ---
 
@@ -118,9 +122,9 @@ Windows 10/11（x64）向けのポータブル実行ファイル。インスト�
 
 | キー | 動作 |
 | :--- | :--- |
-| `Space` | 再生 / 一時停止 |
-| `S` | シーム試聴（ループ終端の 2.5 秒前へ移動） |
-| `M` | モニター音声のミュート切替 |
+| `Space` | 再生 / 一時停止（フォーカス位置を問わずグローバル動作） |
+| `S` | 継ぎ目を試聴（ループ終端の 2.5 秒前へ移動） |
+| `M` | モニター音声のミュート / 解除 |
 | `1–8` | 検出されたループ候補を切り替え |
 | `Ctrl+O` | 音声または動画ファイルを開く |
 | `Ctrl+S` | シームレス WAV を書き出し |
@@ -133,24 +137,38 @@ Windows 10/11（x64）向けのポータブル実行ファイル。インスト�
 
 ```text
 src-tauri/src/
-├── audio_io.rs   # Symphonia + Opus + Windows Media Foundation デコード、トリム、ピーク生成、WAV 書き出し
-├── dsp/          # モジュール化 MIR エンジン：特徴抽出・リズム/拍子・候補探索・継ぎ目精調整
-├── playback.rs   # 専用 WASAPI スレッド（cpal）、ギャップレス再生、滑らかな音量制御、アンチクリック
-├── error.rs      # 型付きアプリケーションエラー
-├── lib.rs        # Tauri v2 IPC コマンド、解析キャンセル、安全な終了処理
-└── main.rs       # Windows デスクトップエントリポイント
+├── audio_io.rs         # Symphonia + Opus + WMF デコード、トリム、ピーク生成、WAV 書き出し & RIFF smpl/LOOPSTART タグ
+├── platform_decode.rs  # macOS CoreAudio afconvert フォールバック & 一時ファイル RAII ガード
+├── dsp/                # モジュール化 MIR エンジン：特徴抽出、リズム/拍子、候補探索、継ぎ目精調整
+├── playback.rs         # 専用 WASAPI / CoreAudio / ALSA スレッド（cpal）、ギャップレス再生、アンチクリック
+├── error.rs            # 型付きアプリケーションエラー
+├── lib.rs              # Tauri v2 IPC コマンド、解析キャンセル、安全な終了処理
+└── main.rs             # デスクトップエントリポイント
+
+src-wasm/
+├── Cargo.toml          # WebAssembly ターゲット（wasm-bindgen + rustfft wasm_simd + rayon-shim）
+├── rayon-shim/         # wasm32 Web Worker 実行用の単一スレッド Rayon 互換シム
+└── src/                # WASM エンジンバインディング & メモリ内 WAV エンコーダ（src-tauri/src/dsp を共有）
 
 src/
-├── api/          # 型付き Tauri IPC ブリッジと OS ファイルダイアログ
-├── components/   # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, TrimModal, TitleBar
-└── lib/          # 6言語 i18n、時間・サンプルレート・ファイル名整形ユーティリティとテスト
+├── api/                # 型付き Tauri IPC ブリッジとネイティブファイルダイアログ
+├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, TrimModal, TitleBar
+└── lib/                # 6言語 i18n、解析ヘルパー、フォーマット処理 + ユニットテスト
+
+e2e/
+├── src/                # マルチジャンル合成音源フィクスチャ、客観的シーム評価指標 & テストハーネス
+└── tests/              # セルフテストおよび実エンジン・全 WAV 書き出しモードの E2E 検証
+
+scripts/
+├── package-portable.ps1 # Windows ポータブル EXE & ZIP パッケージ生成スクリプト
+└── package-unix.sh      # macOS（.dmg / .app.tar.gz）& Linux（.AppImage / .deb / .tar.gz）パッケージ生成スクリプト
 ```
 
 ---
 
 ## ソースからのビルド
 
-必要な環境：**Windows 10/11**、**Node.js 20+**、**Rust 1.90+（MSVC）**、**WebView2**（Windows 10/11 に標準搭載）。
+必要な環境：**Node.js 22+** および **Rust 1.90+**（Windows 10/11 では MSVC ツールチェーンと標準搭載の **WebView2**。macOS / Linux のセットアップ手順は [CROSS_PLATFORM.md](CROSS_PLATFORM.md) を参照してください）。
 
 ```powershell
 # フロントエンド依存関係のインストール

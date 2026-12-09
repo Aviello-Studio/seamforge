@@ -27,7 +27,7 @@
 
 ## 项目简介
 
-**SeamForge v0.8** 能够自动在节奏、人声、管弦乐与氛围音轨中定位音乐结构契合的循环切点，在接缝处自动对齐立体声相位，提供实时接缝示波器叠加视图，并以原始采样率无损导出干净的 WAV 文件——完全离线运行，零外部 DLL 依赖，内置 6 种界面语言。
+**SeamForge v0.8** 可在音频与视频文件的节奏、人声、管弦乐及氛围素材中自动定位音乐结构契合的循环边界，在切点处对齐立体声相位，提供实时接缝示波器视图，并以原始采样率导出带有游戏引擎循环标记（`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`）的 WAV 文件或拆分的 `前奏 + 循环` 音轨——在 **Windows、macOS 与 Linux** 上完全离线运行，内置 6 种界面语言。
 
 基于 **Tauri v2 + Rust** 构建（直接调用系统内置 WebView2/WebKit，无需打包 Chromium），Windows 便携版仅 **8.34 MB**（ZIP 压缩包 `3.49 MB`），并以 `hop = 512`（44.1 kHz 下为 `11.6 ms`）运行多线程 Rust STFT 分析管线。
 
@@ -57,13 +57,13 @@
 
 ```mermaid
 flowchart LR
-  A["音频 / 视频文件"] --> B["Symphonia + WMF 原生解码"]
+  A["音频 / 视频文件"] --> B["Symphonia + Opus + WMF / CoreAudio 解码"]
   B --> C["STFT (hop 512, 11.6 ms)"]
-  C --> D["12 维色度 Chroma + 频谱通量"]
-  D --> E["小数 BPM + Ellis DP 节拍跟踪"]
-  E --> F["自相似矩阵 + 对角乐句增强"]
-  F --> G["立体声相位对齐 (±25 ms)"]
-  G --> H["Top 8 候选 + 接缝示波器"]
+  C --> D["Chroma + MFCC + 人声活动检测"]
+  D --> E["曲风状态与拍号 (2/4–12/8、自由速度、无节拍)"]
+  E --> F["自相似矩阵 + 乐句搜索"]
+  F --> G["立体声相位对齐 + 超低频与连续性"]
+  G --> H["Top 8 候选 + 接缝检查器"]
   H --> I["16/24/32-bit WAV 导出"]
 ```
 
@@ -71,26 +71,31 @@ flowchart LR
 
 ## 核心功能
 
-- **无重采样原生解码（`symphonia` + Windows Media Foundation）**
-  - 按原始采样率直接解码音频并提取视频容器中的音轨，无需任何 FFmpeg 二进制文件。
-- **多线程 Rust 音乐 DSP 引擎（`rustfft` + `rayon`）**
-  - 高精度 STFT（`hop = 512`，44.1 kHz 下为 `11.6 ms`），内置静音与 `NaN` 保护。
-  - 12 维对数色度（Chroma）、频谱通量、频谱质心、RMS 能量与音色平衡特征提取。
-  - 小数级 BPM 检测 + Ellis（2007）动态规划节拍跟踪，长音轨无节拍漂移。
-  - 拍号检测（`3/4`、`4/4`）与对角乐句增强的自相似矩阵。
-  - 联合边界微调（`±25 ms`）与立体声相位对齐，严格保持乐句时长不变。
-  - 最多生成 8 个排序候选点，提供和声、乐句、节奏与相位分项评分。
+- **无重采样原生解码（`symphonia` + `symphonia-opus` + Windows Media Foundation / CoreAudio `afconvert`）**
+  - 按原始采样率直接解码音频（含 WebM/MKV/OGG 中的 Opus）并提取视频容器音轨；遇到少见编码时可自动调用系统可选的 `ffmpeg` 回退解码。
+- **多流派且保护人声的 Rust 音乐 DSP（`rustfft` + `rayon`）**
+  - 4 种分析模式（**自动**、**节奏**、**人声**、**氛围**），自动识别稳定节拍、自由速度（Rubato）与无节拍氛围音轨。
+  - 高分辨率 STFT（`hop = 512`，44.1 kHz 下为 `11.6 ms`），提取 12 维色度、MFCC 音色、频谱通量，并通过 FFT 加速的全分辨率人声基频/HNR 分析防止在歌词字词中间切分，同时实时展示各阶段进度。
+  - 支持 10 种拍号检测（`2/4`、`3/4`、`4/4`、`5/4`、`6/8`、`7/8`、`8/4`、`9/8`、`11/8`、`12/8`）、小数 BPM 估计与 Ellis DP 节拍跟踪。
+  - 首尾边界联合精修，兼顾立体声相位对齐与超低频连续性校验。
+  - 最多提供 8 个排序循环候选点，采用直观的单一循环质量评分，并在切点可能截断唱词时显示 **可能切断人声** 提示。
 - **交互式波形编辑器与实时接缝检查器**
-  - High-DPI Canvas 波形视图，支持滚轮缩放、水平拖拽平移、时间标尺与节拍网格。
-  - 实时接缝示波器，同屏叠加循环尾部、循环头部与最终交叉淡化波形。
-  - 精准微调边界（`±1 ms`、`±10 ms`）、过零点吸附、可选交叉淡化曲线（**Constant-Gain** 或 **Equal-Power**），支持分析前预裁剪。
-- **原生无缝 WASAPI 播放器（`cpal`）**
-  - 独立实时音频线程，实现无缝循环播放与 4 ms 抗爆音平滑过渡。
-  - 一键试听接缝（按 `S` 跳转至循环结束前 2.5 秒）、平滑监听音量调节与静音（`M`）。
-- **工作室级 WAV 导出（`hound`）**
-  - 支持 **16-bit PCM**（确定性 TPDF 抖动）、**24-bit PCM** 与 **32-bit IEEE float**，完全保留原始采样率。
+  - High-DPI Canvas 波形视图，支持滚轮缩放、水平平移、时间标尺与自适应节拍网格叠加。
+  - 带区域标注（**循环结尾**、**循环开头**、**拼接波形**）的实时接缝检查器示波器，同步绘制交叉淡化曲线并显示单一综合品质徽标（**无缝** / **良好** / **较粗糙**）。
+  - 可折叠的 **微调** 面板支持毫秒级边界偏移（`±1 ms`、`±10 ms`）、无爆音过零点吸附、最长 `1200 ms` 的 **线性** / **平滑** 过渡曲线，以及分析前的源文件区间裁剪。
+- **原生无缝音频播放（`cpal`）**
+  - 基于 WASAPI / CoreAudio / ALSA 的独立实时音频线程，提供无缝循环监听与 4 ms 抗爆音平滑处理。
+  - 全局 `Space` 播放/暂停（在任意控件焦点下均生效）、一键接缝试听（按 `S` 跳至循环结尾前 2.5 秒）、平滑监听音量调节与静音（`M`）。
+- **带游戏引擎循环元数据的工作室级 WAV 导出（`hound`）**
+  - 支持 **16-bit PCM**（确定性 TPDF 抖动）、**24-bit PCM** 与 **32-bit IEEE float**，严格保留原始采样率。
+  - 针对主流引擎需求提供 3 种导出模式：
+    - **仅循环**: 写入 RIFF `smpl` + `LIST/INFO ICMT`（`LOOPSTART`/`LOOPLENGTH`）的单文件无缝 WAV。
+    - **前奏 + 循环（单文件含标签）**: 写入 RIFF `smpl` 循环点（支持开启 `Detect From WAV` 的 Godot `AudioStreamWAV`、FMOD Core API / Studio 2.04+、Wwise `Sound SFX`/Actor-Mixer，以及 Unity 未压缩 PCM 的非公开支持），并附带 `LIST/INFO ICMT` 元数据便于构建脚本读取与 OGG 转码。
+    - **前奏 + 循环（2 个文件）**（`-intro.wav` + `-loop.wav`）: 推荐用于 Unreal Engine 基础 `SoundWave`、Wwise Interactive Music、Unity 压缩音频片段与 RPG Maker OGG 工作流。
+- **跨平台桌面支持（Windows、macOS 与 Linux）**
+  - 原生 WASAPI / CoreAudio / ALSA 音频输出、macOS CoreAudio `afconvert` 回退解码，以及覆盖三大系统的自动化 CI 与发行构建（详见 [CROSS_PLATFORM.md](CROSS_PLATFORM.md)）。
 - **内置 6 种界面语言**
-  - 一键切换 English、Русский、简体中文、日本語、Español 与 Deutsch。
+  - 即时切换 English、Русский、简体中文、日本語、Español 与 Deutsch。
 
 ---
 
@@ -98,19 +103,18 @@ flowchart LR
 
 | 类别 | 支持格式 | 说明 |
 | :--- | :--- | :--- |
-| **音频输入** | `WAV`, `FLAC`, `MP3`, `OGG`, `M4A`, `AAC`, `AIFF` (`AIF`), `Opus`, `WMA` | 通过 `symphonia` + WMF 按原采样率原生解码 |
-| **视频输入** | `MP4`, `MOV`, `MKV`, `WebM`, `AVI`, `WMV`, `M4V`, `3GP`, `MPEG` (`MPG`) | 自动直接提取音轨，无需 FFmpeg |
-| **WAV 导出** | `16-bit PCM`（TPDF 抖动）, `24-bit PCM`, `32-bit IEEE float` | 通过 `hound` 按原始采样率精准导出 |
+| **音频输入** | `WAV`, `FLAC`, `MP3`, `OGG`, `M4A`, `AAC`, `AIFF` (`AIF`), `Opus`, `WMA` | 通过 `symphonia` + `symphonia-opus` + WMF / macOS `afconvert` 按原采样率原生解码 |
+| **视频输入** | `MP4`, `MOV`, `MKV`, `WebM`, `AVI`, `WMV`, `M4V`, `3GP`, `MPEG` (`MPG`) | 自动直接提取音轨（遇到少见编码时可使用可选的系统 `ffmpeg` 回退） |
+| **WAV 导出** | `16-bit PCM`（TPDF 抖动）, `24-bit PCM`, `32-bit IEEE float` | 通过 `hound` 保留原始采样率并写入 RIFF `smpl` 与 `LIST/INFO` 循环元数据 |
 
 ---
 
-## 下载（便携版）
+## 下载
 
-开箱即用的 Windows 10/11（x64）绿色便携版——免安装、无额外 DLL、无需外部运行时：
+适用于 **Windows**、**macOS** 与 **Linux** 的预编译版本发布在 **[GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases)**：
 
-1. 前往 **[GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases)** 页面。
-2. 下载 `SeamForge-portable.zip`（`3.49 MB`）并解压至任意目录。
-3. 直接运行 `SeamForge.exe`（`8.34 MB` 单文件可执行程序）。
+- **Windows 10/11（x64 便携版）：** 下载 `SeamForge-portable.zip`（`3.49 MB`）或独立单文件 `SeamForge.exe`（`8.34 MB`）——免安装，直接使用 Windows 内置的 WebView2 运行时。
+- **macOS 与 Linux：** 下载 `.dmg` / `.app.tar.gz`（macOS）或 `.AppImage` / `.deb` / `.tar.gz`（Linux）——平台运行说明与本地构建指南见 [CROSS_PLATFORM.md](CROSS_PLATFORM.md)。
 
 ---
 
@@ -118,13 +122,13 @@ flowchart LR
 
 | 快捷键 | 功能 |
 | :--- | :--- |
-| `Space` | 播放 / 暂停 |
-| `S` | 试听接缝（跳转至循环结束前 2.5 秒） |
+| `Space` | 播放 / 暂停（任意控件焦点下全局生效） |
+| `S` | 试听接缝（跳转至循环结尾前 2.5 秒） |
 | `M` | 静音 / 取消监听静音 |
-| `1–8` | 切换不同的循环候选点 |
+| `1–8` | 在排序后的循环候选点之间切换 |
 | `Ctrl+O` | 打开音频或视频文件 |
 | `Ctrl+S` | 导出无缝 WAV 文件 |
-| `鼠标滚轮` | 缩放波形视图 |
+| `鼠标滚轮` | 放大 / 缩小波形视图 |
 | `Shift + 滚轮` | 放大状态下水平滚动波形 |
 
 ---
@@ -133,24 +137,38 @@ flowchart LR
 
 ```text
 src-tauri/src/
-├── audio_io.rs   # Symphonia + Opus + Windows Media Foundation 解码、裁剪、波形峰值、WAV 导出
-├── dsp/          # 模块化 MIR 引擎：特征提取、节奏/拍号、候选搜索、接缝精修
-├── playback.rs   # 独立 WASAPI 线程（cpal）、无缝循环、平滑增益、抗爆音过渡
-├── error.rs      # 类型化应用错误处理
-├── lib.rs        # Tauri v2 IPC 命令、分析取消与优雅退出
-└── main.rs       # Windows 桌面端入口
+├── audio_io.rs         # Symphonia + Opus + WMF 解码、裁剪、波形峰值、WAV 导出与 RIFF smpl/LOOPSTART 标签
+├── platform_decode.rs  # macOS CoreAudio afconvert 回退解码与临时文件 RAII 守护
+├── dsp/                # 模块化 MIR 引擎：特征提取、节奏/拍号、候选搜索、接缝精修
+├── playback.rs         # 独立 WASAPI / CoreAudio / ALSA 音频线程（cpal）、无缝循环、抗爆音过渡
+├── error.rs            # 类型化应用错误定义
+├── lib.rs              # Tauri v2 IPC 命令、分析取消与优雅退出
+└── main.rs             # 桌面端程序入口
+
+src-wasm/
+├── Cargo.toml          # WebAssembly 构建目标（wasm-bindgen + rustfft wasm_simd + rayon-shim）
+├── rayon-shim/         # 面向 wasm32 Web Worker 的单线程 Rayon 兼容适配层
+└── src/                # WASM 引擎绑定与内存 WAV 编码器（复用 src-tauri/src/dsp）
 
 src/
-├── api/          # 类型化 Tauri IPC 桥接与系统文件对话框
-├── components/   # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, TrimModal, TitleBar
-└── lib/          # 6 语言 i18n、时间/采样率/文件名格式化工具及单元测试
+├── api/                # 类型化 Tauri IPC 桥接与系统原生文件对话框
+├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, TrimModal, TitleBar
+└── lib/                # 6 语言 i18n、分析辅助函数、格式化工具与单元测试
+
+e2e/
+├── src/                # 多流派合成测试音源、客观接缝评估指标与测试驱动框架
+└── tests/              # 基础设施自检及实时引擎与全 WAV 导出模式端到端验证
+
+scripts/
+├── package-portable.ps1 # Windows 便携版 EXE 与 ZIP 打包脚本
+└── package-unix.sh      # macOS（.dmg / .app.tar.gz）与 Linux（.AppImage / .deb / .tar.gz）打包脚本
 ```
 
 ---
 
 ## 从源码构建
 
-环境要求：**Windows 10/11**、**Node.js 20+**、**Rust 1.90+（MSVC）** 以及 **WebView2**（Windows 10/11 已内置）。
+环境要求：**Node.js 22+** 与 **Rust 1.90+**（Windows 10/11 需 MSVC 工具链及系统内置 **WebView2**；macOS 与 Linux 环境配置请参阅 [CROSS_PLATFORM.md](CROSS_PLATFORM.md)）。
 
 ```powershell
 # 安装前端依赖

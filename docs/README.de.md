@@ -27,7 +27,7 @@ Offline-Rust-DSP · Game-Engine WAV-Loop-Tags & Intro+Loop-Export · Windows, ma
 
 ## Überblick
 
-**SeamForge v0.8** findet automatisch musikalisch stimmige Loop-Grenzen in rhythmischen, vokalen, orchestralen und Ambient-Aufnahmen, richtet die Stereophase am Übergang präzise aus, visualisiert die Schnittstelle live im Oszilloskop und exportiert saubere WAV-Dateien in exakter Original-Abtastrate — 100 % offline, ohne externe DLLs und mit 6 integrierten UI-Sprachen.
+**SeamForge v0.8** findet automatisch musikalisch stimmige Loop-Grenzen in Audio- und Videodateien über rhythmische, vokale, orchestrale und Ambient-Aufnahmen hinweg, richtet die Stereophase am Übergang präzise aus, zeigt die Schnittstelle live im Oszilloskop und exportiert saubere WAV-Dateien mit Game-Engine-Loop-Marken (`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`) oder getrennten `Intro + Loop`-Spuren in exakter Original-Abtastrate — 100 % offline unter **Windows, macOS und Linux** mit 6 integrierten UI-Sprachen.
 
 Aufgebaut auf **Tauri v2 + Rust** (nutzt das systemeigene WebView2/WebKit statt Chromium mitzuliefern) wiegt der portable Windows-Build nur **8.34 MB** (`3.49 MB` als ZIP) und verarbeitet Audio über eine multithreaded Rust-STFT-Pipeline mit `hop = 512` (`11.6 ms` bei 44.1 kHz).
 
@@ -57,13 +57,13 @@ Aufgebaut auf **Tauri v2 + Rust** (nutzt das systemeigene WebView2/WebKit statt 
 
 ```mermaid
 flowchart LR
-  A["Audio / Video-Datei"] --> B["Symphonia + WMF Decode"]
+  A["Audio- / Videodatei"] --> B["Symphonia + Opus + WMF / CoreAudio Decode"]
   B --> C["STFT (hop 512, 11.6 ms)"]
-  C --> D["12-Band Chroma + Onset Flux"]
-  D --> E["Fraktionales BPM + Ellis DP"]
-  E --> F["Rekurrenzmatrix + Diagonal-Boost"]
-  F --> G["Stereophasen-Abgleich (±25 ms)"]
-  G --> H["Top 8 Kandidaten + Inspektor"]
+  C --> D["Chroma + MFCC + Gesangsaktivität"]
+  D --> E["Regime & Taktart (2/4–12/8, Rubato, beatlos)"]
+  E --> F["Rekurrenzmatrix + Phrasensuche"]
+  F --> G["Stereophasen-Abgleich + Sub-Bass & Glätte"]
+  G --> H["Top 8 Kandidaten + Übergangs-Inspektor"]
   H --> I["16/24/32-bit WAV-Export"]
 ```
 
@@ -71,26 +71,31 @@ flowchart LR
 
 ## Hauptfunktionen
 
-- **Natives Dekodieren ohne Resampling (`symphonia` + Windows Media Foundation)**
-  - Dekodiert Audio und extrahiert Tonspuren direkt aus Videocontainern in exakter Original-Abtastrate — ganz ohne FFmpeg.
-- **Multithreaded Rust-Musik-DSP (`rustfft` + `rayon`)**
-  - Hochauflösende STFT (`hop = 512`, `11.6 ms` bei 44.1 kHz) mit Stille- und `NaN`-Schutz.
-  - 12-Band-Log-Chroma, Spectral Flux, Centroid, RMS-Energie und Klangfarben-Balance.
-  - Fraktionale BPM-Schätzung + Ellis (2007) Dynamic-Programming-Beat-Tracking ohne Drift bei langen Titeln.
-  - Taktart-Erkennung (`3/4`, `4/4`) und Rekurrenzmatrix mit diagonaler Phrasenverstärkung.
-  - Gemeinsame Grenzfeinjustierung (`±25 ms`) mit Stereophasen-Abgleich bei exakt erhaltener Phrasenlänge.
-  - Bis zu 8 gereihte Kandidaten mit Einzelwerten für Harmonie, Phrase, Rhythmus und Phase.
-- **Interaktiver Wellenform-Editor & Live-Naht-Inspektor**
-  - High-DPI-Canvas-Wellenform mit Mausrad-Zoom, horizontalem Panning, Zeitleiste und Beat-Raster.
-  - Live-Oszilloskop zur Überlagerung von Loop-Ende, Loop-Anfang und überblendetem Übergang.
-  - Präzises Verschieben (`±1 ms`, `±10 ms`), Nulldurchgangs-Einrastung, wählbare Crossfade-Kurve (**Constant-Gain** oder **Equal-Power**) sowie Vorab-Zuschnitt.
-- **Nativer Gapless-WASAPI-Player (`cpal`)**
-  - Dedizierter Echtzeit-Audiothread mit lückenloser Schleife und 4 ms Anti-Klick-Glättung.
-  - Sofortiges Vorhören des Übergangs (`S` springt 2.5 s vor das Loop-Ende), sanfte Monitoring-Lautstärke und Stummschaltung (`M`).
-- **Studio-WAV-Export (`hound`)**
-  - **16-bit PCM** (mit deterministischem TPDF-Dithering), **24-bit PCM** und **32-bit IEEE float** in exakter Original-Abtastrate.
+- **Natives Dekodieren ohne Resampling (`symphonia` + `symphonia-opus` + Windows Media Foundation / CoreAudio `afconvert`)**
+  - Dekodiert Audiodateien (einschließlich Opus in WebM/MKV/OGG) und extrahiert Tonspuren direkt aus Videocontainern in ihrer exakten Original-Abtastrate, mit optionalem System-`ffmpeg`-Fallback für exotische Codecs.
+- **Genreübergreifende & gesangsbewusste Rust-Musik-DSP (`rustfft` + `rayon`)**
+  - 4 Analysemodi (**Auto**, **Rhythmus**, **Vokal**, **Ambient**) mit automatischer Erkennung von taktgebundenen, Rubato- und beatlosen/Ambient-Tracks.
+  - Hochauflösende STFT (`hop = 512`, `11.6 ms` bei 44.1 kHz) für 12-Band-Chroma, MFCC-Klangfarbe, Spectral Flux sowie FFT-beschleunigte Gesangstonhöhen- und HNR-Analyse zum Schutz vor Schnitten mitten im Wort samt Live-Fortschrittsanzeige.
+  - Erkennung von 10 Taktarten (`2/4`, `3/4`, `4/4`, `5/4`, `6/8`, `7/8`, `8/4`, `9/8`, `11/8`, `12/8`), fraktionale BPM-Schätzung und Ellis-DP-Beat-Tracking.
+  - Gemeinsame Grenzverfeinerung mit Stereophasen-Abgleich und Sub-Bass-Kontinuitätsprüfung.
+  - Bis zu 8 sortierte Loop-Kandidaten mit einer kompakten Qualitätsbewertung und gezieltem Hinweis **Schneidet Gesang**, falls ein Schnitt in eine Gesangslinie fällt.
+- **Interaktiver Wellenform-Editor & Live-Übergangs-Inspektor**
+  - High-DPI-Canvas-Wellenform mit Mausrad-Zoom, horizontalem Verschieben, Zeitleiste und adaptivem Beat-Raster.
+  - Echtzeit-Oszilloskop mit Zonenbeschriftung (**Loop-Ende**, **Loop-Anfang**, **Ergebnis**), Live-Crossfade-Kurven und kombinierter Qualitätsanzeige (**Nahtlos** / **Gut** / **Rau**).
+  - Einklappbare **Feinjustierung** zum Verschieben der Grenzen (`±1 ms`, `±10 ms`), knackfreies Einrasten am Nulldurchgang, **Linear**- und **Sanft**-Übergangskurven bis `1200 ms` sowie Zuschnitt der Quelldatei vor der Analyse.
+- **Lückenlose native Audio-Wiedergabe (`cpal`)**
+  - Dedizierter Echtzeit-Audiothread über WASAPI / CoreAudio / ALSA mit nahtloser Schleife und 4 ms Anti-Klick-Glättung.
+  - Globale Wiedergabe/Pause per `Space` aus jedem Bedienelement, sofortiges Vorhören des Übergangs (`S` springt 2.5 s vor das Loop-Ende), sanfte Abhörlautstärke und Stummschaltung (`M`).
+- **Studio-WAV-Export (`hound`) mit Loop-Metadaten für Game-Engines**
+  - **16-bit PCM** (deterministisches TPDF-Dithering), **24-bit PCM** und **32-bit IEEE float** in exakter Original-Abtastrate.
+  - 3 Exportmodi passend zur Ziel-Engine:
+    - **Nur Loop**: einzelne nahtlose WAV-Datei mit RIFF `smpl` + `LIST/INFO ICMT` (`LOOPSTART`/`LOOPLENGTH`).
+    - **Intro + Loop (1 Datei mit Marken)**: bettet RIFF-`smpl`-Looppunkte ein (unterstützt von Godot `AudioStreamWAV` mit `Detect From WAV`, FMOD Core API / Studio 2.04+, Wwise `Sound SFX`/Actor-Mixer sowie undokumentiert bei unkomprimiertem Unity-PCM) plus `LIST/INFO ICMT`-Metadaten für Build-Skripte und OGG-Transkodierung.
+    - **Intro + Loop (2 Dateien)** (`-intro.wav` + `-loop.wav`): empfohlen für einfaches `SoundWave` in Unreal Engine, Wwise Interactive Music, komprimierte Unity-Clips und OGG-Workflows im RPG Maker.
+- **Plattformübergreifend für Windows, macOS & Linux**
+  - Native Audioausgabe über WASAPI / CoreAudio / ALSA, macOS-CoreAudio-Fallback via `afconvert` sowie automatisierte CI- und Release-Builds für alle drei Systeme (siehe [CROSS_PLATFORM.md](CROSS_PLATFORM.md)).
 - **6 integrierte UI-Sprachen**
-  - Sofortiges Umschalten zwischen English, Русский, 简体中文, 日本語, Español und Deutsch.
+  - Direktes Umschalten zwischen English, Русский, 简体中文, 日本語, Español und Deutsch.
 
 ---
 
@@ -98,19 +103,18 @@ flowchart LR
 
 | Kategorie | Formate | Hinweis |
 | :--- | :--- | :--- |
-| **Audio-Eingabe** | `WAV`, `FLAC`, `MP3`, `OGG`, `M4A`, `AAC`, `AIFF` (`AIF`), `Opus`, `WMA` | Nativ in Original-Abtastrate via `symphonia` + WMF |
-| **Video-Eingabe** | `MP4`, `MOV`, `MKV`, `WebM`, `AVI`, `WMV`, `M4V`, `3GP`, `MPEG` (`MPG`) | Direkte Audioextraktion ohne FFmpeg |
-| **WAV-Export** | `16-bit PCM` (TPDF-Dither), `24-bit PCM`, `32-bit IEEE float` | Exakte Original-Abtastrate via `hound` |
+| **Audio-Eingabe** | `WAV`, `FLAC`, `MP3`, `OGG`, `M4A`, `AAC`, `AIFF` (`AIF`), `Opus`, `WMA` | Nativ in Original-Abtastrate via `symphonia` + `symphonia-opus` + WMF / macOS `afconvert` |
+| **Video-Eingabe** | `MP4`, `MOV`, `MKV`, `WebM`, `AVI`, `WMV`, `M4V`, `3GP`, `MPEG` (`MPG`) | Direkte Extraktion der Tonspur (optionaler System-`ffmpeg`-Fallback für seltene Codecs) |
+| **WAV-Export** | `16-bit PCM` (TPDF-Dither), `24-bit PCM`, `32-bit IEEE float` | Exakte Original-Abtastrate via `hound` + RIFF `smpl` & `LIST/INFO`-Loop-Metadaten |
 
 ---
 
-## Download (Portable)
+## Download
 
-Sofort einsatzbereiter Windows 10/11 (x64) Portable-Build — kein Installer, keine zusätzlichen DLLs, keine externe Runtime:
+Fertige Builds für **Windows**, **macOS** und **Linux** stehen unter **[GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases)** bereit:
 
-1. Öffne **[GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases)**.
-2. Lade `SeamForge-portable.zip` (`3.49 MB`) herunter und entpacke das Archiv.
-3. Starte `SeamForge.exe` (`8.34 MB` eigenständige Programmdatei).
+- **Windows 10/11 (x64 Portable):** `SeamForge-portable.zip` (`3.49 MB`) oder die einzelne Datei `SeamForge.exe` (`8.34 MB`) herunterladen — kein Installer erforderlich, nutzt die in Windows enthaltene WebView2-Laufzeit.
+- **macOS & Linux:** `.dmg` / `.app.tar.gz` (macOS) bzw. `.AppImage` / `.deb` / `.tar.gz` (Linux) — Hinweise zur Plattformeinrichtung und zum Selbstbauen stehen in [CROSS_PLATFORM.md](CROSS_PLATFORM.md).
 
 ---
 
@@ -118,14 +122,14 @@ Sofort einsatzbereiter Windows 10/11 (x64) Portable-Build — kein Installer, ke
 
 | Tastenkürzel | Aktion |
 | :--- | :--- |
-| `Space` | Wiedergabe / Pause |
-| `S` | Übergang vorhören (Sprung 2.5 s vor Loop-Ende) |
-| `M` | Monitoring stummschalten / aktivieren |
-| `1–8` | Zwischen gefundenen Loop-Kandidaten wechseln |
+| `Space` | Wiedergabe / Pause (global aus jedem Bedienelement) |
+| `S` | Übergang vorhören (Sprung 2.5 s vor das Loop-Ende) |
+| `M` | Abhörton stummschalten / aktivieren |
+| `1–8` | Zwischen den gefundenen Loop-Kandidaten wechseln |
 | `Ctrl+O` | Audio- oder Videodatei öffnen |
 | `Ctrl+S` | Nahtlose WAV-Datei exportieren |
 | `Mausrad` | Wellenform vergrößern / verkleinern |
-| `Shift + Mausrad` | Horizontal scrollen bei Zoom |
+| `Shift + Mausrad` | Bei aktivem Zoom horizontal scrollen |
 
 ---
 
@@ -133,24 +137,38 @@ Sofort einsatzbereiter Windows 10/11 (x64) Portable-Build — kein Installer, ke
 
 ```text
 src-tauri/src/
-├── audio_io.rs   # Symphonia + Opus + Windows Media Foundation Decode, Trim, Peaks, WAV-Export
-├── dsp/          # Modulare MIR-Engine: Features, Rhythmus/Takt, Kandidatensuche, Übergangs-Abgleich
-├── playback.rs   # Dedizierter WASAPI-Thread (cpal), Gapless-Loop, sanfte Lautstärke, Anti-Klick
-├── error.rs      # Typisierte Anwendungsfehler
-├── lib.rs        # Tauri-v2-IPC-Befehle, Analyse-Abbruch, sauberes Beenden
-└── main.rs       # Windows-Desktop-Einstiegspunkt
+├── audio_io.rs         # Symphonia + Opus + WMF-Decode, Zuschnitt, Peaks, WAV-Export & RIFF smpl/LOOPSTART-Tags
+├── platform_decode.rs  # macOS CoreAudio afconvert-Fallback & RAII-Schutz für temporäre Dateien
+├── dsp/                # Modulare MIR-Engine: Features, Rhythmus/Takt, Kandidatensuche, Übergangs-Abgleich
+├── playback.rs         # Dedizierter WASAPI / CoreAudio / ALSA-Thread (cpal), Gapless-Loop, Anti-Klick
+├── error.rs            # Typisierte Anwendungsfehler
+├── lib.rs              # Tauri-v2-IPC-Befehle, Analyse-Abbruch, sauberes Beenden
+└── main.rs             # Desktop-Einstiegspunkt
+
+src-wasm/
+├── Cargo.toml          # WebAssembly-Target (wasm-bindgen + rustfft wasm_simd + rayon-shim)
+├── rayon-shim/         # Single-Thread-Ersatz für Rayon zur Ausführung im wasm32-Web-Worker
+└── src/                # WASM-Engine-Bindings & In-Memory-WAV-Encoder (nutzt src-tauri/src/dsp)
 
 src/
-├── api/          # Typisierte Tauri-IPC-Brücke und native Dateidialoge
-├── components/   # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, TrimModal, TitleBar
-└── lib/          # 6-Sprachen-i18n, Formatierungs-Hilfsfunktionen & Unit-Tests
+├── api/                # Typisierte Tauri-IPC-Brücke und native Dateidialoge
+├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, TrimModal, TitleBar
+└── lib/                # 6-Sprachen-i18n, Analyse- und Formatierungs-Hilfsfunktionen + Unit-Tests
+
+e2e/
+├── src/                # Synthetische Multi-Genre-Fixtures, objektive Naht-Metriken & Test-Harness
+└── tests/              # Selbsttests sowie End-to-End-Prüfung von DSP-Engine und WAV-Exportmodi
+
+scripts/
+├── package-portable.ps1 # Windows-Paketierung für portable EXE & ZIP
+└── package-unix.sh      # macOS- (.dmg / .app.tar.gz) & Linux-Paketierung (.AppImage / .deb / .tar.gz)
 ```
 
 ---
 
 ## Aus dem Quellcode bauen
 
-Voraussetzungen: **Windows 10/11**, **Node.js 20+**, **Rust 1.90+ (MSVC)** und **WebView2** (in Windows 10/11 vorinstalliert).
+Voraussetzungen: **Node.js 22+** und **Rust 1.90+** (unter Windows 10/11 mit MSVC-Toolchain und vorinstalliertem **WebView2**; Anleitungen für macOS und Linux siehe [CROSS_PLATFORM.md](CROSS_PLATFORM.md)).
 
 ```powershell
 # Frontend-Abhängigkeiten installieren

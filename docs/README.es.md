@@ -27,7 +27,7 @@ DSP multihilo en Rust · Etiquetas WAV de bucle e Intro+Bucle · Windows, macOS 
 
 ## Descripción general
 
-**SeamForge v0.8** localiza automáticamente puntos de bucle musicalmente coherentes en pistas rítmicas, vocales, orquestales y ambientales, alinea la fase estéreo en el empalme, muestra el cruce en un osciloscopio en tiempo real y exporta archivos WAV limpios a la frecuencia de muestreo original — 100 % sin conexión, sin DLL externas y con 6 idiomas integrados.
+**SeamForge v0.8** localiza automáticamente límites de bucle musicalmente coherentes en archivos de audio y vídeo sobre material rítmico, vocal, orquestal y ambiental, alinea la fase estéreo en el punto de corte, muestra el empalme en un osciloscopio en tiempo real y exporta archivos WAV limpios con marcadores de bucle para motores de videojuegos (`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`) o pistas separadas `Intro + Bucle` a la frecuencia de muestreo original exacta — 100 % sin conexión en **Windows, macOS y Linux**, con 6 idiomas de interfaz integrados.
 
 Construido con **Tauri v2 + Rust** (aprovechando el WebView2/WebKit del sistema operativo en lugar de empaquetar Chromium), el ejecutable portátil de Windows pesa **8.34 MB** (`3.49 MB` en ZIP) y ejecuta un flujo STFT multihilo en Rust con `hop = 512` (`11.6 ms` a 44.1 kHz).
 
@@ -57,13 +57,13 @@ Construido con **Tauri v2 + Rust** (aprovechando el WebView2/WebKit del sistema 
 
 ```mermaid
 flowchart LR
-  A["Archivo Audio / Vídeo"] --> B["Decodificación Symphonia + WMF"]
+  A["Archivo de Audio / Vídeo"] --> B["Decodificación Symphonia + Opus + WMF / CoreAudio"]
   B --> C["STFT (hop 512, 11.6 ms)"]
-  C --> D["Chroma 12 bandas + Flujo"]
-  D --> E["BPM fraccional + Ellis DP"]
-  E --> F["Matriz de recurrencia"]
-  F --> G["Alineación fase estéreo (±25 ms)"]
-  G --> H["Top 8 candidatos + Inspector"]
+  C --> D["Chroma + MFCC + Actividad vocal"]
+  D --> E["Régimen y compás (2/4–12/8, rubato, sin pulso)"]
+  E --> F["Matriz de recurrencia + búsqueda de frases"]
+  F --> G["Alineación de fase estéreo + subgraves y continuidad"]
+  G --> H["Top 8 candidatos + Inspector de empalme"]
   H --> I["Exportación WAV 16/24/32-bit"]
 ```
 
@@ -71,25 +71,30 @@ flowchart LR
 
 ## Características principales
 
-- **Decodificación nativa sin remuestreo (`symphonia` + Windows Media Foundation)**
-  - Decodifica audio y extrae pistas de audio directamente desde contenedores de vídeo a su frecuencia de muestreo original — sin binarios de FFmpeg.
-- **DSP musical multihilo en Rust (`rustfft` + `rayon`)**
-  - STFT de alta resolución (`hop = 512`, `11.6 ms` a 44.1 kHz) con protección frente a silencios y `NaN`.
-  - Chroma logarítmico de 12 bandas, flujo espectral, centroide, energía RMS y balance tímbrico.
-  - Estimación fraccional de BPM + seguimiento de pulsos por programación dinámica Ellis (2007) sin deriva en pistas largas.
-  - Detección de compás (`3/4`, `4/4`) y matriz de recurrencia con refuerzo diagonal de frases repetidas.
-  - Ajuste conjunto de límites (`±25 ms`) con alineación de fase estéreo que preserva la duración exacta de la frase musical.
-  - Hasta 8 candidatos ordenados con desglose de Armonía, Frase, Ritmo y Fase.
-- **Editor de onda interactivo e Inspector de empalme**
-  - Forma de onda Canvas High-DPI con zoom por rueda, desplazamiento horizontal, regla de tiempo y cuadrícula de pulsos.
-  - Osciloscopio en tiempo real que superpone el final del bucle, el inicio y el empalme resultante.
-  - Ajuste fino de límites (`±1 ms`, `±10 ms`), acoplamiento a cruce por cero, curva de crossfade seleccionable (**Constant-Gain** o **Equal-Power**) y recorte previo al análisis.
-- **Reproductor nativo WASAPI sin cortes (`cpal`)**
-  - Hilo de audio dedicado en tiempo real con bucle continuo y suavizado anticlic de 4 ms.
-  - Escucha rápida del empalme (`S` salta 2.5 s antes del final del bucle), volumen de monitoreo suave y Silencio (`M`).
-- **Exportación WAV de estudio (`hound`)**
-  - **16-bit PCM** (con tramado TPDF determinista), **24-bit PCM** y **32-bit IEEE float** a la frecuencia de muestreo original exacta.
-- **6 idiomas integrados**
+- **Decodificación nativa sin remuestreo (`symphonia` + `symphonia-opus` + Windows Media Foundation / CoreAudio `afconvert`)**
+  - Decodifica audio (incluido Opus en WebM/MKV/OGG) y extrae pistas de sonido directamente desde contenedores de vídeo a su frecuencia de muestreo nativa exacta, con respaldo opcional mediante `ffmpeg` del sistema para códecs poco comunes.
+- **DSP musical en Rust multigénero y con detección vocal (`rustfft` + `rayon`)**
+  - 4 modos de análisis (**Auto**, **Ritmo**, **Vocal**, **Ambiente**) con clasificación automática de pistas métricas, rubato y ambientales sin pulso.
+  - STFT de alta resolución (`hop = 512`, `11.6 ms` a 44.1 kHz) que extrae chroma de 12 bandas, timbre MFCC, flujo espectral y análisis vocal de tono/HNR acelerado por FFT para evitar cortes en mitad de palabras, con progreso por etapas en vivo.
+  - Detección de 10 compases (`2/4`, `3/4`, `4/4`, `5/4`, `6/8`, `7/8`, `8/4`, `9/8`, `11/8`, `12/8`), estimación fraccional de BPM y seguimiento de pulsos Ellis DP.
+  - Ajuste conjunto de bordes con alineación de fase estéreo y comprobación de continuidad en subgraves.
+  - Hasta 8 candidatos ordenados con una única puntuación de calidad y aviso **Corta la voz** cuando un punto de corte coincide con una frase cantada.
+- **Editor de onda interactivo e Inspector de empalme en vivo**
+  - Forma de onda Canvas High-DPI con zoom mediante rueda del ratón, desplazamiento horizontal, regla temporal y rejilla de pulsos adaptativa.
+  - Osciloscopio del Inspector de empalme con zonas etiquetadas (**Fin del bucle**, **Inicio del bucle**, **Onda unida**), curvas de transición en vivo y un único indicador global de calidad (**Sin cortes** / **Bueno** / **Brusco**).
+  - Panel desplegable **Ajuste fino** para desplazar límites (`±1 ms`, `±10 ms`), ajuste sin clics al cruce por cero, curvas de transición **Lineal** y **Suave** de hasta `1200 ms` y recorte del archivo fuente antes del análisis.
+- **Reproducción nativa sin pausas (`cpal`)**
+  - Hilo de audio dedicado en tiempo real sobre WASAPI / CoreAudio / ALSA con repetición continua y suavizado anticlic de 4 ms.
+  - `Space` global para reproducir/pausar desde cualquier control, escucha inmediata del empalme (`S` salta 2.5 s antes del final del bucle), control suave de volumen de monitorización y silencio (`M`).
+- **Exportación WAV de estudio (`hound`) con metadatos de bucle para motores de juegos**
+  - **16-bit PCM** (dither TPDF determinista), **24-bit PCM** y **32-bit IEEE float** a la frecuencia de muestreo original exacta.
+  - 3 modos de exportación adaptados a cada motor:
+    - **Solo bucle**: un único WAV continuo con bloques RIFF `smpl` + `LIST/INFO ICMT` (`LOOPSTART`/`LOOPLENGTH`).
+    - **Intro + bucle (1 archivo con marcas)**: incrusta puntos de bucle RIFF `smpl` (compatibles con Godot `AudioStreamWAV` usando `Detect From WAV`, FMOD Core API / Studio 2.04+, Wwise `Sound SFX`/Actor-Mixer y PCM sin comprimir no documentado en Unity) además de metadatos `LIST/INFO ICMT` para scripts de build y transcodificación a OGG.
+    - **Intro + bucle (2 archivos)** (`-intro.wav` + `-loop.wav`): recomendado para `SoundWave` estándar de Unreal Engine, Wwise Interactive Music, clips comprimidos en Unity y flujos OGG en RPG Maker.
+- **Soporte de escritorio multiplataforma (Windows, macOS y Linux)**
+  - Salida de audio nativa WASAPI / CoreAudio / ALSA, respaldo CoreAudio `afconvert` en macOS y compilaciones automatizadas de CI y lanzamientos para los 3 sistemas (consulta [CROSS_PLATFORM.md](CROSS_PLATFORM.md)).
+- **6 idiomas de interfaz integrados**
   - Cambio instantáneo entre English, Русский, 简体中文, 日本語, Español y Deutsch.
 
 ---
@@ -98,19 +103,18 @@ flowchart LR
 
 | Categoría | Formatos | Notas |
 | :--- | :--- | :--- |
-| **Entrada de audio** | `WAV`, `FLAC`, `MP3`, `OGG`, `M4A`, `AAC`, `AIFF` (`AIF`), `Opus`, `WMA` | Decodificación nativa a frecuencia original con `symphonia` + WMF |
-| **Entrada de vídeo** | `MP4`, `MOV`, `MKV`, `WebM`, `AVI`, `WMV`, `M4V`, `3GP`, `MPEG` (`MPG`) | Extracción directa de la pista de audio — sin FFmpeg |
-| **Exportación WAV** | `16-bit PCM` (dither TPDF), `24-bit PCM`, `32-bit IEEE float` | Frecuencia de muestreo original exacta mediante `hound` |
+| **Entrada de audio** | `WAV`, `FLAC`, `MP3`, `OGG`, `M4A`, `AAC`, `AIFF` (`AIF`), `Opus`, `WMA` | Decodificación nativa a frecuencia original vía `symphonia` + `symphonia-opus` + WMF / macOS `afconvert` |
+| **Entrada de vídeo** | `MP4`, `MOV`, `MKV`, `WebM`, `AVI`, `WMV`, `M4V`, `3GP`, `MPEG` (`MPG`) | Extracción directa de la pista de audio (con `ffmpeg` del sistema opcional para códecs poco habituales) |
+| **Exportación WAV** | `16-bit PCM` (dither TPDF), `24-bit PCM`, `32-bit IEEE float` | Frecuencia original exacta mediante `hound` + metadatos de bucle RIFF `smpl` y `LIST/INFO` |
 
 ---
 
-## Descarga (Portátil)
+## Descarga
 
-Compilación portátil lista para Windows 10/11 (x64) — sin instalador, sin DLL adicionales y sin entornos externos:
+Las compilaciones listas para ejecutar en **Windows**, **macOS** y **Linux** se publican en **[GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases)**:
 
-1. Abre **[GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases)**.
-2. Descarga `SeamForge-portable.zip` (`3.49 MB`) y extráelo en cualquier carpeta.
-3. Ejecuta `SeamForge.exe` (ejecutable autónomo de `8.34 MB`).
+- **Windows 10/11 (x64 portátil):** descarga `SeamForge-portable.zip` (`3.49 MB`) o el ejecutable independiente `SeamForge.exe` (`8.34 MB`) — no requiere instalador y utiliza el entorno WebView2 integrado en Windows.
+- **macOS y Linux:** descarga `.dmg` / `.app.tar.gz` (macOS) o `.AppImage` / `.deb` / `.tar.gz` (Linux) — consulta [CROSS_PLATFORM.md](CROSS_PLATFORM.md) para ver notas de cada plataforma e instrucciones de compilación.
 
 ---
 
@@ -118,14 +122,14 @@ Compilación portátil lista para Windows 10/11 (x64) — sin instalador, sin DL
 
 | Atajo | Acción |
 | :--- | :--- |
-| `Space` | Reproducir / Pausar |
-| `S` | Audicionar empalme (salta 2.5 s antes del final del bucle) |
-| `M` | Silenciar / Activar audio de monitoreo |
+| `Space` | Reproducir / Pausar (funciona globalmente desde cualquier control) |
+| `S` | Escuchar empalme (salta 2.5 s antes del final del bucle) |
+| `M` | Silenciar / activar el audio de monitorización |
 | `1–8` | Cambiar entre los candidatos de bucle encontrados |
 | `Ctrl+O` | Abrir archivo de audio o vídeo |
 | `Ctrl+S` | Exportar WAV sin cortes |
 | `Rueda del ratón` | Acercar / alejar la forma de onda |
-| `Shift + rueda` | Desplazamiento horizontal con zoom |
+| `Shift + rueda` | Desplazar horizontalmente la onda con zoom |
 
 ---
 
@@ -133,24 +137,38 @@ Compilación portátil lista para Windows 10/11 (x64) — sin instalador, sin DL
 
 ```text
 src-tauri/src/
-├── audio_io.rs   # Decodificación Symphonia + Opus + Windows Media Foundation, recorte, picos y exportación WAV
-├── dsp/          # Motor MIR modular: características, ritmo/compás, búsqueda de candidatos y empalme
-├── playback.rs   # Hilo WASAPI dedicado (cpal), bucle sin cortes, ganancia suave, anticlic
-├── error.rs      # Errores tipados de la aplicación
-├── lib.rs        # Comandos IPC de Tauri v2, cancelación de análisis y cierre seguro
-└── main.rs       # Punto de entrada de escritorio en Windows
+├── audio_io.rs         # Decodificación Symphonia + Opus + WMF, recorte, picos, exportación WAV y etiquetas RIFF smpl/LOOPSTART
+├── platform_decode.rs  # Respaldo CoreAudio afconvert en macOS y guardia RAII de archivos temporales
+├── dsp/                # Motor MIR modular: características, ritmo/compás, búsqueda de candidatos y refinamiento de empalme
+├── playback.rs         # Hilo dedicado WASAPI / CoreAudio / ALSA (cpal), bucle continuo y anticlic
+├── error.rs            # Errores tipados de la aplicación
+├── lib.rs              # Comandos IPC de Tauri v2, cancelación de análisis y cierre limpio
+└── main.rs             # Punto de entrada de escritorio
+
+src-wasm/
+├── Cargo.toml          # Destino WebAssembly (wasm-bindgen + rustfft wasm_simd + rayon-shim)
+├── rayon-shim/         # Adaptador Rayon monohilo para ejecución en Web Worker wasm32
+└── src/                # Enlaces del motor WASM y codificador WAV en memoria (reutiliza src-tauri/src/dsp)
 
 src/
-├── api/          # Puente IPC tipado con Tauri y diálogos nativos del sistema
-├── components/   # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, TrimModal, TitleBar
-└── lib/          # i18n en 6 idiomas, utilidades de formato y pruebas unitarias
+├── api/                # Puente IPC tipado con Tauri y diálogos nativos de archivos
+├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, TrimModal, TitleBar
+└── lib/                # i18n en 6 idiomas, utilidades de análisis y formato + pruebas unitarias
+
+e2e/
+├── src/                # Pistas sintéticas multigénero, evaluadores objetivos de empalme y arnés de pruebas
+└── tests/              # Autopruebas y verificación E2E en vivo del motor y modos de exportación WAV
+
+scripts/
+├── package-portable.ps1 # Empaquetador de EXE portátil y ZIP para Windows
+└── package-unix.sh      # Empaquetador para macOS (.dmg / .app.tar.gz) y Linux (.AppImage / .deb / .tar.gz)
 ```
 
 ---
 
 ## Compilar desde el código fuente
 
-Requisitos: **Windows 10/11**, **Node.js 20+**, **Rust 1.90+ (MSVC)** y **WebView2** (incluido en Windows 10/11).
+Requisitos: **Node.js 22+** y **Rust 1.90+** (en Windows 10/11: toolchain MSVC y **WebView2** preinstalado; para configurar macOS y Linux consulta [CROSS_PLATFORM.md](CROSS_PLATFORM.md)).
 
 ```powershell
 # Instalar dependencias del frontend
@@ -171,4 +189,4 @@ npm run dist:portable
 ## Licencia
 
 Creado por **Aviello Studio**. Distribuido bajo la **[Licencia MIT](../LICENSE)**.  
-Las licencias y atribuciones de bibliotecas de código abierto de terceros (incluido el aviso MPL-2.0 de `symphonia`) se encuentran en [THIRD_PARTY_LICENSES.md](../THIRD_PARTY_LICENSES.md).
+Las licencias y atribuciones de bibliotecas de código abierto de terceros (incluido el aviso MPL-2.0 de `symphonia`) se detallan en [THIRD_PARTY_LICENSES.md](../THIRD_PARTY_LICENSES.md).
