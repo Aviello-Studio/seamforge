@@ -233,13 +233,13 @@ mod tests {
         assert!(preview.seam_continuity > 0.90);
         assert!((preview.loop_duration - 1.0).abs() < 1e-3);
 
-        let snapped = snap_to_zero_crossing(&[sine.clone()], sr, 0.5005);
+        let snapped = snap_to_zero_crossing(std::slice::from_ref(&sine), sr, 0.5005);
         assert!((snapped - 0.5005).abs() <= 0.0155);
         let idx = (snapped * sr as f64).round() as usize;
         assert!(sine[idx - 1] <= 0.0 && sine[idx] > 0.0);
 
         let biased: Vec<f32> = sine.iter().map(|&v| v + 0.35).collect();
-        let snapped_dc = snap_to_zero_crossing(&[biased.clone()], sr, 0.5005);
+        let snapped_dc = snap_to_zero_crossing(std::slice::from_ref(&biased), sr, 0.5005);
         let idx_dc = (snapped_dc * sr as f64).round() as usize;
         assert!(
             (biased[idx_dc] - 0.35).abs() < 0.08,

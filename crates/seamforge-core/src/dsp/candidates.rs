@@ -377,8 +377,8 @@ fn should_skip_sparse_beat_step(
 ) -> bool {
     n_beats > SPARSE_BEAT_STEP_THRESHOLD
         && regime != AnalysisRegime::ElasticRubato
-        && len_beats % bpb != 0
-        && len_beats % 2 != 0
+        && !len_beats.is_multiple_of(bpb)
+        && !len_beats.is_multiple_of(2)
 }
 
 fn median_beat_interval(beat_times: &[f64]) -> f64 {
@@ -417,7 +417,7 @@ fn score_metered_rhythm(
     is_rubato: bool,
     duration: f64,
 ) -> f64 {
-    let bar_aligned = len_beats % bpb == 0;
+    let bar_aligned = len_beats.is_multiple_of(bpb);
     let bar_count = if bar_aligned { len_beats / bpb } else { 0 };
     let power_of_two_phrase =
         bar_count > 0 && (bar_count == 4 || bar_count == 8 || bar_count == 16 || bar_count == 32);
@@ -441,7 +441,7 @@ fn score_metered_rhythm(
         } else if bar_count % 2 == 0 {
             rhythm += 0.06;
         }
-    } else if len_beats % 2 == 0 {
+    } else if len_beats.is_multiple_of(2) {
         rhythm += 0.08;
     }
     if downbeat_aligned {
@@ -465,7 +465,7 @@ fn compute_metered_drift_penalty(
     }
     let len_beats = e - s;
     let dur = beat_times[e] - beat_times[s];
-    let bar_aligned = len_beats % bpb == 0;
+    let bar_aligned = len_beats.is_multiple_of(bpb);
     let bar_count = if bar_aligned { len_beats / bpb } else { 0 };
     let four_bar_mult = bar_count >= 4 && bar_count % 4 == 0;
 
@@ -481,7 +481,7 @@ fn compute_metered_drift_penalty(
         phase_err_sum += (actual_t - uniform_t).abs() / med_ibi;
     }
     let mean_phase_drift = (phase_err_sum / (len_beats.max(1) as f64)).clamp(0.0, 0.5);
-    let (half_drift, half_rms_mismatch) = if len_beats >= 8 && len_beats % 2 == 0 {
+    let (half_drift, half_rms_mismatch) = if len_beats >= 8 && len_beats.is_multiple_of(2) {
         let half = len_beats / 2;
         let mut h_sum = 0.0f64;
         let mut r_sum = 0.0f64;
@@ -726,7 +726,7 @@ fn collect_metered_candidates(
         .flat_map_iter(|s| {
             let mut local = Vec::new();
             let s_silent = !cfg.track_is_silent && beats[s].rms_db < quiet_threshold;
-            let downbeat_aligned = (s + bpb - (rhythm.downbeat_offset % bpb)) % bpb == 0;
+            let downbeat_aligned = (s + bpb - (rhythm.downbeat_offset % bpb)).is_multiple_of(bpb);
 
             for e in (s + min_beats)..n {
                 let len_beats = e - s;

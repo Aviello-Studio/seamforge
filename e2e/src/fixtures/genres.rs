@@ -771,13 +771,13 @@ fn synth_rock_metal(
                 if half_idx < frames {
                     add_kick(&mut l, &mut r, half_idx, sr, metal_kick_double);
                 }
-            } else if k % 2 == 0 {
+            } else if k.is_multiple_of(2) {
                 add_kick(&mut l, &mut r, idx, sr, rock_kick);
             }
             if k % 4 == 1 || k % 4 == 3 {
                 add_snare(&mut l, &mut r, idx, sr, 0.40, rng);
             }
-            if k % 16 == 0 {
+            if k.is_multiple_of(16) {
                 let clen = ((1.4 * sr as f64) as usize).min(frames.saturating_sub(idx));
                 let mut c_env = ExpDecay::new(0.24, 2.5, sr);
                 for c in 0..clen {

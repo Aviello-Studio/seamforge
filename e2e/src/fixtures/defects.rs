@@ -15,21 +15,20 @@ pub enum PlantedDefect {
     OffBeatPeriodicityCut,
 }
 
+pub type RenderedLoopFixture = (
+    TempWav,
+    Vec<Vec<f32>>,
+    Option<usize>,
+    Option<f64>,
+    Option<u32>,
+);
+
 pub fn generate_rendered_loop_fixture(
     defect: PlantedDefect,
     sample_rate: u32,
     encoding: WavEncoding,
     seed: u64,
-) -> Result<
-    (
-        TempWav,
-        Vec<Vec<f32>>,
-        Option<usize>,
-        Option<f64>,
-        Option<u32>,
-    ),
-    FixtureError,
-> {
+) -> Result<RenderedLoopFixture, FixtureError> {
     if sample_rate == 0 {
         return Err(FixtureError("sample_rate must be > 0".to_string()));
     }

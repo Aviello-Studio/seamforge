@@ -233,7 +233,7 @@ fn decode_cyclic_meter_viterbi(m: usize, u_bar_accent: &[f64]) -> Vec<usize> {
     let nb = u_bar_accent.len();
     let mut weights = [0.0f64; 12];
     weights[0] = 1.0;
-    if m >= 4 && m % 2 == 0 {
+    if m >= 4 && m.is_multiple_of(2) {
         weights[m / 2] = 0.20;
         let w_weak = -1.20 / (m - 2) as f64;
         for (phi, w) in weights[..m].iter_mut().enumerate() {
@@ -312,7 +312,7 @@ fn compute_subbar_penalty(
     let r_bar = rec.r_bar_cache[m];
     let mut sub_pen = 0.0f64;
     for div in [2usize, 3usize] {
-        if m % div == 0 && m / div >= 2 {
+        if m.is_multiple_of(div) && m / div >= 2 {
             let step = m / div;
             let step_rhy_acf = acc.rhy_acf(step);
             if m == 6 && step_rhy_acf < 0.20 && acc.rhy_acf(6) >= 0.35 {
@@ -325,8 +325,10 @@ fn compute_subbar_penalty(
                 min_du_rhy = min_du_rhy.min(u_rhy_bar[0] - u_rhy_bar[k * step]);
                 min_du_harm = min_du_harm.min(u_harm_bar[0] - u_harm_bar[k * step]);
             }
-            let strong_4beat_subbar =
-                m >= 8 && m % 4 == 0 && step_rhy_acf >= 0.70 && rec.r_bar_cache[step] >= 0.75;
+            let strong_4beat_subbar = m >= 8
+                && m.is_multiple_of(4)
+                && step_rhy_acf >= 0.70
+                && rec.r_bar_cache[step] >= 0.75;
             let same_drum_subbar = rec.even_drum_groove
                 && step_rhy_acf >= 0.45
                 && (min_du_rhy < 0.55 || strong_4beat_subbar);
@@ -421,7 +423,7 @@ fn score_meter_hypothesis(
     } else if m == 6 {
         let u_mean_weak = 0.25 * (u_bar[1] + u_bar[2] + u_bar[4] + u_bar[5]);
         0.82 * (u_bar[0] - u_mean_weak) + 0.18 * (u_bar[0] - u_bar[3]).max(0.0)
-    } else if m >= 8 && m % 2 == 0 {
+    } else if m >= 8 && m.is_multiple_of(2) {
         let (mut weak_sum, mut weak_cnt) = (0.0, 0);
         for (phi, &val) in u_bar[..m].iter().enumerate() {
             if phi != 0 && phi != m / 2 {
@@ -451,14 +453,11 @@ fn score_meter_hypothesis(
         }
         3 => 0.03,
         2 => -0.24,
-        5 | 7 | 9 | 11 => {
-            if rec.even_drum_groove
-                || (acc.rhy_acf(m) < 0.25 && (!acc.harm_mod || rec.r_harm_cache[m] < 0.65))
-            {
-                -0.14
-            } else {
-                0.0
-            }
+        5 | 7 | 9 | 11
+            if (rec.even_drum_groove
+                || (acc.rhy_acf(m) < 0.25 && (!acc.harm_mod || rec.r_harm_cache[m] < 0.65))) =>
+        {
+            -0.14
         }
         _ => 0.0,
     };

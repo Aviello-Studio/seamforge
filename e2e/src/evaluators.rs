@@ -1119,7 +1119,7 @@ fn circular_multiband_flux_envelope(mono: &[f64], sample_rate: u32) -> (Vec<f64>
     let mut band_flux = vec![vec![0.0f64; m_frames]; 4];
     for m in 0..m_frames {
         compute_frame_log_mag(m, &mut curr_mag);
-        for (b, &(k0, k1)) in band_bounds.iter().enumerate() {
+        for (flux_band, &(k0, k1)) in band_flux.iter_mut().zip(band_bounds.iter()) {
             if k0 < k1 {
                 let mut acc = 0.0f64;
                 for k in k0..k1 {
@@ -1128,7 +1128,7 @@ fn circular_multiband_flux_envelope(mono: &[f64], sample_rate: u32) -> (Vec<f64>
                         acc += d;
                     }
                 }
-                band_flux[b][m] = acc / (k1 - k0) as f64;
+                flux_band[m] = acc / (k1 - k0) as f64;
             }
         }
         std::mem::swap(&mut prev_mag, &mut curr_mag);

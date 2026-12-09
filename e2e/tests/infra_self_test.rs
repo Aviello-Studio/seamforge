@@ -454,7 +454,11 @@ fn test_evaluators_pass_clean_and_catch_all_planted_defects() {
 
     let s_pos = sine_wave(4410, 55.0, 44_100, 1.0);
     let s_neg: Vec<f32> = s_pos.iter().map(|&x| -x).collect();
-    let corr_same = measure_sub_bass_slice_correlation(&[s_pos.clone()], &[s_pos.clone()], 44_100);
+    let corr_same = measure_sub_bass_slice_correlation(
+        std::slice::from_ref(&s_pos),
+        std::slice::from_ref(&s_pos),
+        44_100,
+    );
     let corr_inv = measure_sub_bass_slice_correlation(&[s_pos], &[s_neg], 44_100);
     assert!(corr_same > 0.95, "same phase corr = {}", corr_same);
     assert!(corr_inv < -0.95, "inv phase corr = {}", corr_inv);
@@ -986,9 +990,9 @@ fn test_sub_bass_low_hz_mixed_110_and_high_sr_safety() {
     }
     {
         let mut sig = vec![0.0f32; frames];
-        for i in 0..frames {
+        for (i, sample) in sig.iter_mut().enumerate() {
             let t = i as f64 / sr as f64;
-            sig[i] = if i < frames / 2 {
+            *sample = if i < frames / 2 {
                 (0.25 * (TAU * 55.0 * t).sin() + 0.25 * (TAU * 110.0 * t).sin()) as f32
             } else {
                 (-0.25 * (TAU * 100.0 * t).sin()) as f32
@@ -1297,7 +1301,7 @@ fn test_challenger_r3_regressions_breath_gap_1bar_odd_bpb_100hz_and_ambient_sfad
         let frames = 2 * sr as usize;
         let fade = (0.120 * sr as f64).round() as usize;
         let mut sig = vec![0.0f32; frames];
-        for i in 0..frames {
+        for (i, sample) in sig.iter_mut().enumerate() {
             let t = i as f64 / sr as f64;
             let s110 = 0.30 * (TAU * 110.0 * t).sin();
             let s100_pos = 0.30 * (TAU * 100.0 * t).sin();
@@ -1309,7 +1313,7 @@ fn test_challenger_r3_regressions_breath_gap_1bar_odd_bpb_100hz_and_ambient_sfad
                 let u = ((i - (frames - fade)) as f64 / fade as f64) * std::f64::consts::FRAC_PI_2;
                 -s100_pos * u.cos() + s100_pos * u.sin()
             };
-            sig[i] = (sub + s110) as f32;
+            *sample = (sub + s110) as f32;
         }
         let sub = measure_sub_bass_continuity(&[sig.clone(), sig.clone()], sr, Some(fade));
         assert!(
@@ -1435,12 +1439,15 @@ fn test_challenger_r3_regressions_breath_gap_1bar_odd_bpb_100hz_and_ambient_sfad
     {
         let (mut loop_ch, fade) = build_breath_gap_loop(240.0);
         let n = loop_ch[0].len();
-        for i in 0..n {
+        let [ch0, ch1, ..] = loop_ch.as_mut_slice() else {
+            unreachable!("stereo fixture");
+        };
+        for (i, (s0, s1)) in ch0.iter_mut().zip(ch1.iter_mut()).enumerate() {
             let t = i as f64 / sr as f64;
             let f = if i < n / 2 { 255.0 } else { 145.0 };
             let tone = 0.28 * (TAU * f * t).sin() as f32;
-            loop_ch[0][i] += tone;
-            loop_ch[1][i] += tone;
+            *s0 += tone;
+            *s1 += tone;
         }
         let exp = make_expectation(AuditProfile::Rhythmic, Some(115.0), Some(4), Some(fade));
         let rep = audit_rendered_loop_wav(&loop_ch, sr, &exp);
@@ -1467,12 +1474,19 @@ fn test_challenger_r3_regressions_breath_gap_1bar_odd_bpb_100hz_and_ambient_sfad
         let s_start = n - ((0.035 * sr as f64).round() as usize);
         let s_end = n - ((0.015 * sr as f64).round() as usize);
         let mut rng = DeterministicRng::new(1234);
-        for i in s_start..s_end {
+        let [ch0, ch1, ..] = slice.as_mut_slice() else {
+            unreachable!("stereo fixture");
+        };
+        for (offset, (s0, s1)) in ch0[s_start..s_end]
+            .iter_mut()
+            .zip(ch1[s_start..s_end].iter_mut())
+            .enumerate()
+        {
             let noise = rng.next_bipolar() as f32 * 0.25;
-            let prev = if i > s_start { noise } else { 0.0 };
+            let prev = if offset > 0 { noise } else { 0.0 };
             let hp = noise - 0.6 * prev;
-            slice[0][i] += hp;
-            slice[1][i] += hp;
+            *s0 += hp;
+            *s1 += hp;
         }
         let exp = make_expectation(
             AuditProfile::Rhythmic,

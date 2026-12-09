@@ -1511,7 +1511,7 @@ fn mutual_agreement_gate(
             / w_tot.max(1e-9);
         let mut sorted = pair_scores.clone();
         sorted.sort_by(|a, b| b.total_cmp(a));
-        let top_n = (sorted.len() + 1) / 2;
+        let top_n = sorted.len().div_ceil(2);
         let top_mean = sorted[..top_n].iter().sum::<f64>() / top_n as f64;
         0.70 * top_mean + 0.30 * all_mean
     } else {

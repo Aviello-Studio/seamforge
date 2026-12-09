@@ -162,7 +162,10 @@ impl GarbageConsumer {
     }
 }
 
+#[allow(clippy::arc_with_non_send_sync)]
 pub(super) fn garbage_queue() -> (GarbageProducer, GarbageConsumer) {
+    // SpscGarbageRing is intentionally !Sync; cross-thread sharing is mediated solely by the
+    // non-Clone GarbageProducer and GarbageConsumer handles.
     let ring = Arc::new(SpscGarbageRing::new());
     (
         GarbageProducer {

@@ -1105,7 +1105,7 @@ fn extract_stft_chunks(
                 }
 
                 let done = completed_chunks.fetch_add(1, Ordering::Relaxed) + 1;
-                if done == total_chunks || done % 2 == 0 {
+                if done == total_chunks || done.is_multiple_of(2) {
                     let frac = (done as f32 / total_chunks as f32).clamp(0.0, 1.0);
                     on_progress(0.08 + 0.14 * frac, AnalysisStage::Features.as_key());
                 }
@@ -1491,7 +1491,7 @@ fn build_hpss_projection(sr: f64, frame_main: usize, frame_long: usize) -> Vec<H
 }
 
 fn make_odd(v: usize) -> usize {
-    if v % 2 == 0 { v + 1 } else { v }
+    if v.is_multiple_of(2) { v + 1 } else { v }
 }
 
 #[inline]

@@ -1094,8 +1094,13 @@ mod tests {
             .map(|i| (2.0 * PI * 440.0 * i as f64 / 44_100.0).sin() as f32 * 0.5)
             .collect();
         let odd_path = temp_wav_path("meta_mono24_odd");
-        export_wav(&odd_path, &[mono.clone()], 44_100, WavFormat::Pcm24)
-            .expect("export odd mono 24-bit");
+        export_wav(
+            &odd_path,
+            std::slice::from_ref(&mono),
+            44_100,
+            WavFormat::Pcm24,
+        )
+        .expect("export odd mono 24-bit");
         append_wav_loop_metadata(&odd_path, 44_100, 10, 91).expect("append on odd data chunk");
 
         let odd_meta = read_wav_loop_metadata(&odd_path)

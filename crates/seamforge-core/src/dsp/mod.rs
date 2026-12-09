@@ -268,7 +268,7 @@ pub fn find_musical_loops_with_config(
             check_cancelled(cancel)?;
             let res = scorer.score(raw, fft_planner);
             let done = done_candidates.fetch_add(1, Ordering::Relaxed) + 1;
-            if done == total_candidates || done % progress_stride == 0 {
+            if done == total_candidates || done.is_multiple_of(progress_stride) {
                 let frac = (done as f32 / total_candidates as f32).clamp(0.0, 1.0);
                 on_progress(0.78 + 0.16 * frac, AnalysisStage::SeamAlign.as_key());
             }
