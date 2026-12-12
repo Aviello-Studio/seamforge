@@ -1,0 +1,57 @@
+name: Bug report
+description: Report something that is broken or behaves unexpectedly
+title: "[bug]: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for taking the time to report a bug!
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: A clear description of the problem, including what you expected instead.
+      placeholder: Export produced a file tagged as a loop but the audio was the full track...
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open file.mp3
+        2. Drag the loop end boundary...
+        3. Press Export...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: SeamForge version
+      description: Shown in the title bar / release you downloaded.
+      placeholder: 0.8.4
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows 11
+        - Windows 10
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Linux (x64)
+        - Linux (arm64)
+    validations:
+      required: true
+  - type: textarea
+    id: media
+    attributes:
+      label: File involved (if relevant)
+      description: Format, codec, sample rate, duration. Do not attach copyrighted material; a minimized description or generator script is fine.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error message / log output
+      description: Paste any status text or error shown in the app.

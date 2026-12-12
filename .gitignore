@@ -11,3 +11,5 @@ src-tauri/gen/schemas/
 .vite/
 .DS_Store
 Thumbs.db
+
+GEMINI.md

@@ -1,83 +1,83 @@
 # Changelog
 
-Все заметные изменения SeamForge фиксируются в этом файле.
+All notable changes to SeamForge are documented in this file.
 
 ## [Unreleased]
 
 ### Added
-- **Выделение новой петли drag'ом:** перетаскивание по волне вне ручек границ выделяет область (с визуальной полосой выделения) и при отпускании коммитит её как новую петлю; одиночный клик по-прежнему перематывает плейхед.
-- **Диалог горячих клавиш:** кнопка в TitleBar открывает список всех глобальных шорткатов с локализованными описаниями (6 языков); закрывается по Escape или клику по фону.
+- **Region selection by drag:** dragging on the waveform outside the boundary handles selects a region (visual selection band) and commits it as the new loop on release; a plain click still moves the playhead.
+- **Shortcuts dialog:** a title-bar keyboard button opens the full list of global shortcuts with localized descriptions (6 languages); close with Escape or a backdrop click.
 
 ### Changed & Fixed
-- **Экспорт:** экспорт петли без отрендеренной петли теперь возвращает ошибку `NoLoopRendered` вместо тихого экспорта всего трека с меткой «петля» на весь файл (desktop и WASM).
-- **Производительность перетаскивания границ:** дебаунс-синхронизация при перетаскивании границ и ползунка crossfade использует лёгкий preview-only вызов (`preview_seam_params`), который считает метрики стыка без полного рендера петли; полный рендер коммитится при отпускании курсора (drag-end) и гарантированно выполняется перед запуском воспроизведения.
-- **Аудио-движок (RT-безопасность):** переполнение SPSC-очереди утилизации больше не освобождает `Arc`-буферы в real-time колбэке — ограниченный спин, затем учитываемый намеренный leak; возобновление петли при смене sample rate измеряет прошедшее время по sample rate старого буфера.
-- **Сессия:** загрузка нового файла очищает ранее отрендеренную петлю (desktop `SessionState` и WASM-движок); отмена диалога трейма восстанавливает петлю оставшегося активного аудио, чтобы транспорт продолжал работать.
-- **UI:** `TrimModal` больше нельзя закрыть кликом вне диалога — случайный клик не уничтожит правки трейма; отмена явная (кнопка закрытия или Escape).
-- **WAV-метки:** `smpl` sample period округляется до ближайшего целого (44.1 кГц: 22676 нс вместо 22675 нс, точность темпа для smpl-плееров); отсутствие dither для 24-bit документировано в коде.
-- **Персистентность и CI:** состояние Mute сохраняется в localStorage наряду с громкостью; проверка WASM-таргета в CI теперь выполняется на всех трёх ОС (ранее только Linux); версия крейтa `seamforge_e2e` выровнена с версией приложения.
+- **Export:** exporting without a rendered loop now returns a `NoLoopRendered` error instead of silently exporting the whole track tagged as a loop (desktop and WASM).
+- **Boundary drag performance:** debounced syncs while dragging boundaries and the crossfade slider use a lightweight preview-only call (`preview_seam_params`) that computes seam metrics without a full loop render; the full render commits on pointer-up and is guaranteed to run before playback starts.
+- **Audio engine (RT safety):** SPSC reclamation-ring overflow no longer frees `Arc` buffers inside the real-time callback — bounded spin, then a counted intentional leak; loop resume across a sample-rate change measures elapsed time against the old buffer's sample rate.
+- **Session:** loading a new file clears the previously rendered loop (desktop `SessionState` and the WASM engine); cancelling the trim dialog restores the loop of the remaining active audio so transport playback keeps working.
+- **UI:** the trim modal can no longer be dismissed by clicking outside the dialog — stray clicks no longer discard trim edits; cancelling is explicit (close button or Escape).
+- **WAV tags:** the `smpl` sample period rounds to the nearest integer (44.1 kHz: 22676 ns instead of 22675 ns, keeping tempo accurate for smpl-aware players); the absence of dither for 24-bit is documented in code.
+- **Persistence & CI:** mute state persists in localStorage alongside volume; the WASM target check in CI now runs on all three OSes (previously Linux only); the `seamforge_e2e` crate version is aligned with the app version.
 
-### Changed (внутренняя архитектура)
-- **Фронтенд:** `App.tsx` разгружен (944 → 718 строк): воспроизведение/плейхед/поллинг/громкость/trim-preview вынесены в `usePlaybackTransport`, глобальные шорткаты в `useShortcuts`; три ручных seq-счётчика устаревших операций заменены общим `requestSeq`.
-- **Бэкенд-TS контракт:** все IPC-операции вне Tauri-рантайма теперь падают явно вместо тихого no-op; добавлен drift-guard тест, сверяющий camelCase-ключи Rust-DTO с ручным контрактом `src/api/types.ts`.
-- **Стили:** `workspace.css` (1516 строк) разбит на `chrome/layout/waveform/seam/sidebar/transport.css` с верифицированной без потерь нарезкой (порядок каскада сохранён).
-- **DSP:** пороги адаптивного фейда и dual-band crossfade вынесены в именованные константы (`FADE_CORR_*`, `DUAL_BAND_*`) без изменения значений.
-- **Rust:** общий `lock_or_recover` вместо повторемого poison-idiom; мёртвые pub-реэкспорты playback сделаны внутренними.
+### Changed (internal architecture)
+- **Frontend:** `App.tsx` slimmed down (944 → 718 lines): playback state, playhead refs, backend polling, volume persistence, and trim-preview seek plumbing moved into `usePlaybackTransport`; global keyboard handling into `useShortcuts`; three hand-rolled stale-operation counters replaced by a shared `requestSeq` utility.
+- **Backend-TS contract:** every IPC operation now fails loudly outside the Tauri runtime instead of silently no-oping; a drift-guard test verifies the camelCase key sets of Rust DTOs against the hand-mirrored `src/api/types.ts` contract.
+- **Styles:** `workspace.css` (1516 lines) split into `chrome/layout/waveform/seam/sidebar/transport.css` with a verified lossless slicing that preserves cascade order.
+- **DSP:** adaptive-fade and dual-band crossfade thresholds extracted into named constants (`FADE_CORR_*`, `DUAL_BAND_*`) with unchanged values.
+- **Rust:** a shared `lock_or_recover` helper replaces the repeated mutex-poison idiom; dead playback re-exports made internal.
 
 ## [0.8.4] - 2026-12-09
 
 ### Changed & Fixed
-- **Единый Cargo Workspace и ядро `seamforge-core`:** выделен общий pure-Rust крейт `crates/seamforge-core` для настольного приложения, WebAssembly (`wasm32` с SIMD128 из корневого `.cargo/config.toml`) и E2E-стенда; унифицированы запись WAV с RIFF-метками `smpl` + `LIST/INFO ICMT` и однопроходный рендер петли и превью (`render_loop_and_preview`).
-- **Фоновые IPC-операции и real-time безопасность аудио:** тяжёлые операции (`apply_trim`, `update_loop_params` с защитой от гонок по `render_seq`, `export_loop`) вынесены из главного потока окна в фоновый пул; освобождение старых аудио-буферов `Arc` вынесено из real-time колбэка `cpal` в фоновую утилизацию; обеспечен неблокирующий старт окна, модульные `decode/` и `playback/` и гарантированная `Drop`-очистка временных файлов декодеров при выходе.
-- **Точность DSP-отбора и интерфейс студии:** исправлен кросс-корзинный NMS-отбор кандидатов на длинных треках (`> 60 с`), удалены неиспользуемые промежуточные буферы (`-34.6 МБ`), сохранено предупреждение о разрезе вокала при настройке длительности/кривой crossfade и сдвигах границ `<= 40 мс`, уточнена отрисовка кривой Ханна в осциллографе стыка, исправлены перемотка и удержание фокуса в `TrimModal` и `ConfirmDialog`, выделены модульные `src/lib/i18n/` и `src/styles/`.
-- **Тестовое покрытие и CI:** расширены unit-тесты Rust (`seamforge-core`, `seamforge`, `seamforge-wasm`), добавлены интерактивные DOM-тесты на `happy-dom` + `@testing-library/react`, сквозные E2E-тесты всех режимов `export_loop_audio` и обязательный запуск живого E2E (`--features live-seamforge`) и `clippy -D warnings` в CI.
+- **Unified Cargo workspace and `seamforge-core` crate:** the shared pure-Rust crate `crates/seamforge-core` now backs the desktop app, WebAssembly (`wasm32` with SIMD128 via the root `.cargo/config.toml`), and the E2E stand; WAV recording with RIFF `smpl` + `LIST/INFO ICMT` tags and single-pass loop-render-plus-preview (`render_loop_and_preview`) unified.
+- **Background IPC and real-time audio safety:** heavy operations (`apply_trim`, `update_loop_params` with `render_seq` race protection, `export_loop`) moved off the window main thread into a background pool; retired audio buffer `Arc` reclamation moved out of the real-time `cpal` callback into background disposal; guaranteed non-blocking window start, modularized `decode/` and `playback/`, and guaranteed `Drop` cleanup of decoder temp files on exit.
+- **DSP selection accuracy and studio UI:** fixed cross-bucket NMS candidate selection on long tracks (`> 60 s`), removed unused intermediate buffers (`-34.6 MB`), preserved the vocal-cut warning while tuning crossfade duration/curve and `<= 40 ms` boundary nudges, aligned the Hann crossfade rendering in the seam oscilloscope, fixed seeking and focus retention in `TrimModal`/`ConfirmDialog`, and extracted modular `src/lib/i18n/` and `src/styles/`.
+- **Test coverage and CI:** expanded Rust unit tests (`seamforge-core`, `seamforge`, `seamforge-wasm`), added interactive DOM tests on `happy-dom` + `@testing-library/react`, end-to-end E2E coverage of all `export_loop_audio` modes, mandatory live E2E runs (`--features live-seamforge`) and `clippy -D warnings` in CI.
 
 ## [0.8.3] - 2026-12-08
 
 ### Changed & Improved
-- **Интерфейс студии:** переработана и разгружена студийная панель метрик, компактно свёрнуты элементы тонкой подстройки стыка, улучшены тёмные поверхности консоли, выровнена кнопка обновления в боковой панели и уточнён адаптивный брейкпоинт (`≤960px`).
-- **Наглядный осциллограф стыка:** добавлены понятные подписи зон (*Конец петли* / *Переход* / *Начало петли*), живые направляющие области crossfade и непрерывная результирующая волна на стыке.
-- **Воспроизведение и состояние бэкенда:** публикация позиции воспроизведения переведена на lock-free seqlock с отображением ошибок аудиоустройства; унифицировано состояние сессии, добавлены ограниченные таймауты для внешних декодеров (`ffmpeg`, `afconvert`), типизированные IPC-ошибки и единые ASCII-ключи этапов прогресса во всех 6 локалях.
+- **Studio interface:** reworked and decluttered the metrics panel, compactly collapsed seam fine-tune controls, improved the dark console surfaces, aligned the sidebar refresh button, and refined the adaptive breakpoint (`≤960px`).
+- **Legible seam oscilloscope:** added clear zone labels (*Loop end* / *Crossfade* / *Loop start*), live crossfade guide areas, and a continuous blended waveform at the splice.
+- **Playback and backend state:** playback position publication moved to a lock-free seqlock with audio-device error surfacing; unified session state, bounded timeouts for external decoders (`ffmpeg`, `afconvert`), typed IPC errors, and shared ASCII progress-stage keys across all 6 locales.
 
 ## [0.8.2] - 2026-12-07
 
 ### Changed & Optimized
-- **DSP и анализ ритма/стыка:** упрощены извлечение признаков (`features.rs`), анализ ритма (`rhythm.rs`), подбор и объединение кандидатов (`candidates.rs`) и уточнение стерео-фазы/склейки (`seam.rs`) с сохранением математической точности.
-- **Бэкенд, ввод-вывод и воспроизведение:** дедуплицированы декодирование и запись WAV (`audio_io.rs`), потоковый вывод `cpal` (`playback.rs`), блокировки IPC-состояния (`lib.rs`) и матрица релизного workflow; сообщения об ошибках Rust приведены к единому виду.
-- **Фронтенд и бандл:** вынесены общие утилиты Canvas/DOM (`canvas.ts`, `dom.ts`) и компонент громкости (`VolumeControl.tsx`), упрощены управление состоянием, редакторы и CSS, что уменьшило размер итогового веб-бандла.
-- **WebAssembly (WASM SIMD128):** интегрирован `src-wasm` с `rustfft` (`wasm_simd`) и шимом `rayon-shim`, синхронизированный с основным Rust DSP-движком.
+- **DSP rhythm/seam analysis:** simplified feature extraction (`features.rs`), rhythm analysis (`rhythm.rs`), candidate discovery and merging (`candidates.rs`), and stereo phase/splice refinement (`seam.rs`) while preserving mathematical exactness.
+- **Backend, I/O, and playback:** de-duplicated decoding and WAV writing (`audio_io.rs`), `cpal` stream output (`playback.rs`), IPC state locking (`lib.rs`), and the release workflow matrix; Rust error messages unified.
+- **Frontend and bundle:** extracted shared Canvas/DOM utilities (`canvas.ts`, `dom.ts`) and the volume component (`VolumeControl.tsx`); simplified state management, editors, and CSS, shrinking the final web bundle.
+- **WebAssembly (WASM SIMD128):** integrated `src-wasm` with `rustfft` (`wasm_simd`) and a `rayon-shim`, synchronized with the main Rust DSP engine.
 
 ## [0.8.1] - 2026-12-01
 
 ### Performance
-- Заменена прямая $O(W^2)$ автокорреляция высоты тона и HNR в `features.rs` на точную FFT-автокорреляцию (Wiener–Khinchin) в полном разрешении (44.1 / 48 кГц без децимации) с подтверждённой тестами математической эквивалентностью.
-- Предвычислены диапазоны спектральных бинов (24 полосы, спектральный контраст, форманты, гистограмма строя), переведён HPSS на стековые буферы и плоскую раскладку, переиспользуется `FftPlanner` при уточнении кандидатов.
-- Ускорена корреляция стыка (`pearson_and_rms`) за счёт однопроходного SIMD-friendly расчёта с точным резервным проходом для DC/неконечных значений.
-- Добавлено плавное обновление прогресса на тяжёлых этапах анализа (STFT, HPSS, SVAD и стерео-подгонка фазы).
+- Replaced the direct $O(W^2)$ pitch and HNR autocorrelation in `features.rs` with exact full-resolution FFT autocorrelation (Wiener–Khinchin) at 44.1/48 kHz without decimation, verified by tests to be mathematically equivalent.
+- Precomputed spectral bin ranges (24 bands, spectral contrast, formants, tuning histogram), moved HPSS onto stack buffers and a flat layout, and reused `FftPlanner` during candidate refinement.
+- Speeded up seam correlation (`pearson_and_rms`) with a single-pass SIMD-friendly computation plus an exact fallback pass for DC/non-finite values.
+- Added smooth progress updates on heavy analysis stages (STFT, HPSS, SVAD, and stereo phase alignment).
 
 ## [0.8.0] - 2026-12-01
 
 ### Added
-- Запись стандартных игровых WAV-меток петли (`smpl` + `LIST/INFO ICMT` с `LOOPSTART`/`LOOPLENGTH`) для Godot, Unity, Unreal Engine, FMOD, Wwise и RPG Maker.
-- Три режима экспорта: **Только петля**, **Интро + петля (1 WAV)** с точным соединением и метками петли, **Интро + петля (2 файла)** (`<имя>-intro.wav` + `<имя>-loop.wav`).
-- Новое студийное меню настроек экспорта с понятными описаниями, бейджами длительности интро/петли и переключателем `16 / 24 / 32-bit float` на всех 6 языках.
-- Кроссплатформенная поддержка **macOS** и **Linux**: резервное декодирование CoreAudio `afconvert`, расширенные форматы `cpal` (8/16/24/32/64-bit, многоканальный маппинг), подсказки `Cmd` на macOS, 3-OS CI/Release workflows и `docs/CROSS_PLATFORM.md`.
+- Standard game-engine WAV loop tags (`smpl` + `LIST/INFO ICMT` with `LOOPSTART`/`LOOPLENGTH`) for Godot, Unity, Unreal Engine, FMOD, Wwise, and RPG Maker.
+- Three export modes: **Loop only**, **Intro + Loop (1 tagged WAV)** with exact junction continuity, and **Intro + Loop (2 files)** (`<stem>-intro.wav` + `<stem>-loop.wav`).
+- A new studio export-options menu with plain-language descriptions, intro/loop duration badges, and a `16 / 24 / 32-bit float` toggle across all 6 languages.
+- Cross-platform **macOS** and **Linux** support: CoreAudio `afconvert` fallback decoding, extended `cpal` formats (8/16/24/32/64-bit, multi-channel mapping), macOS `Cmd` hints, 3-OS CI/release workflows, and `docs/CROSS_PLATFORM.md`.
 
 ## [0.7.0] - 2026-11-30
 
 ### Added
-- Многожанровый и вокально-чувствительный DSP-движок (4 режима: **Авто**, **Ритм**, **Вокал**, **Эмбиент**; размеры `2/4`–`12/8`, рубаты и эмбиент без ритма; SVAD-защита слов от разреза; дуал-бэнд crossfade суб-баса).
-- Поддержка нативного Opus (`symphonia-opus`), расширенный PCM-фолбэк Windows Media Foundation и опциональный `ffmpeg` для редких кодеков.
-- 6 встроенных языков (`EN`, `RU`, `ZH`, `JA`, `ES`, `DE`), глобальная клавиша `Space` для Play/Pause и упрощённые музыкальные оценки кандидатов (**Мелодия**, **Ритм**, **Звучание**, **Склейка**).
+- Multi-genre, vocal-aware DSP engine (4 modes: **Auto**, **Rhythm**, **Vocal**, **Ambient**; meters `2/4`–`12/8`, rubato, and beatless ambient; SVAD protection against cutting words; dual-band sub-bass crossfade).
+- Native Opus support (`symphonia-opus`), extended Windows Media Foundation PCM fallback, and optional `ffmpeg` for rare codecs.
+- 6 built-in languages (`EN`, `RU`, `ZH`, `JA`, `ES`, `DE`), a global `Space` Play/Pause key, and simplified musical candidate ratings (**Melody**, **Rhythm**, **Sound**, **Splice**).
 
 ## [0.6.0] - 2026-11-24
 
 ### Added
-- Первый релиз настольной студии на **Tauri v2 + Rust** (~6.9 МБ автономный EXE / ~2.9 МБ portable ZIP).
-- Нативное декодирование аудио (`symphonia`) и автоматическое извлечение аудиодорожки из видеоконтейнеров (`MP4`, `MOV`, `MKV`, `WebM`, `AVI`, `WMV`, `M4V`, `3GP`, `MPEG`) через `symphonia` + Windows Media Foundation без FFmpeg и без ресэмплинга исходного файла.
-- Многопоточный Rust DSP-анализатор (`rustfft` + `rayon`): STFT (`hop = 512`), 12-полосная chroma, дробный BPM с параболической интерполяцией, Ellis DP beat tracking без дрейфа, детектор размера (`3/4`, `4/4`), матрица рекуррентности и стерео-подгонка фазы ±25 мс.
-- Интерактивный high-DPI Canvas-редактор волны с зумом, панорамированием, временной линейкой, сеткой долей и перетаскиванием границ/области петли.
-- **Инспектор стыка** с осциллографом наложения конца, начала и итоговой склейки, подстройкой ±1/±10 мс, привязкой к zero crossing и выбором кривой crossfade (**Constant-Gain** / **Equal-Power**).
-- Нативный WASAPI gapless-плеер (`cpal`) с кнопкой прослушивания стыка (`S`), регулировкой громкости мониторинга и Mute (`M`).
-- Экспорт студийного WAV (`hound`): **16-bit PCM (TPDF-дизеринг)**, **24-bit PCM** и **32-bit float** в оригинальной частоте дискретизации.
-- Кнопка «Очистить» и перетаскивание нового файла поверх уже открытого с окном подтверждения.
+- First desktop studio release on **Tauri v2 + Rust** (~6.9 MB standalone EXE / ~2.9 MB portable ZIP).
+- Native audio decoding (`symphonia`) and automatic audio-track extraction from video containers (`MP4`, `MOV`, `MKV`, `WebM`, `AVI`, `WMV`, `M4V`, `3GP`, `MPEG`) via `symphonia` + Windows Media Foundation without FFmpeg and without resampling the source file.
+- Multi-threaded Rust DSP analyzer (`rustfft` + `rayon`): STFT (`hop = 512`), 12-bin chroma, fractional BPM with parabolic interpolation, drift-free Ellis DP beat tracking, meter detection (`3/4`, `4/4`), recurrence matrix, and ±25 ms stereo phase alignment.
+- Interactive high-DPI canvas waveform editor with zoom, panning, time ruler, beat grid, and draggable loop boundaries/regions.
+- **Seam inspector** with an overlay oscilloscope of loop end, loop start, and the blended splice, ±1/±10 ms nudging, zero-crossing snapping, and crossfade curve selection (**Constant-Gain** / **Equal-Power**).
+- Native gapless WASAPI player (`cpal`) with seam audition (`S`), monitoring volume, and Mute (`M`).
+- Studio WAV export (`hound`): **16-bit PCM (TPDF dithering)**, **24-bit PCM**, and **32-bit float** at the original sample rate.
+- A Clear button and drag-and-drop replacement of the open file behind a confirmation dialog.

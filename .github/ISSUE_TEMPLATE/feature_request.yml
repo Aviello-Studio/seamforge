@@ -1,0 +1,34 @@
+name: Feature request
+description: Suggest an improvement or new capability
+title: "[feat]: "
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do that SeamForge does not (yet) support?
+      placeholder: I want to export a loop batch for multiple stems...
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How do you think it should work? Alternatives considered are welcome.
+    validations:
+      required: true
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Scope check
+      options:
+        - label: This fits an offline, single-machine loop studio (no cloud/network services)
+          required: true
+        - label: This can stay dependency-light (no copyleft or neural runtime dependencies)
+          required: false
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Genre, engine (Godot/Unity/Unreal/...), or workflow details if relevant.
