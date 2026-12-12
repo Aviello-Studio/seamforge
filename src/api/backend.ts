@@ -80,6 +80,14 @@ export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
 }
 
+// SeamForge is a desktop app: every backend operation must fail loudly outside the Tauri
+// runtime instead of silently no-oping, so UI states stay honest in unexpected contexts.
+export function requireTauriRuntime(operation: string): void {
+  if (!isTauriRuntime()) {
+    throw new Error(`SeamForge requires the desktop runtime for ${operation}`)
+  }
+}
+
 export function isSupportedAudioPath(path: string): boolean {
   const lower = path.toLowerCase()
   return MEDIA_EXTENSIONS.some((ext) => lower.endsWith(`.${ext}`))
@@ -103,7 +111,7 @@ export interface PickSaveWavLabels {
 }
 
 export async function pickAudioFile(labels?: PickAudioFileLabels): Promise<string | null> {
-  if (!isTauriRuntime()) return null
+  requireTauriRuntime('file picking')
   const result = await open({
     multiple: false,
     title: labels?.title ?? 'Open audio or video file',
@@ -120,7 +128,7 @@ export async function pickSaveWavPath(
   defaultName: string,
   labels?: PickSaveWavLabels,
 ): Promise<string | null> {
-  if (!isTauriRuntime()) return null
+  requireTauriRuntime('save dialog')
   return save({
     title: labels?.title ?? 'Export seamless WAV loop',
     defaultPath: defaultName,
@@ -129,27 +137,32 @@ export async function pickSaveWavPath(
 }
 
 export async function loadAudio(path: string): Promise<AudioSummary> {
+  requireTauriRuntime('loading audio')
   return invoke<AudioSummary>('load_audio', { path })
 }
 
 export async function applyTrim(startSec: number, endSec: number): Promise<AudioSummary> {
+  requireTauriRuntime('trimming audio')
   return invoke<AudioSummary>('apply_trim', { startSec, endSec })
 }
 
 export async function cancelTrim(): Promise<void> {
+  requireTauriRuntime('canceling trim')
   return invoke<void>('cancel_trim')
 }
 
 export async function clearAudio(): Promise<void> {
-  if (!isTauriRuntime()) return
+  requireTauriRuntime('clearing audio')
   return invoke<void>('clear_audio')
 }
 
 export async function analyzeLoops(config?: AnalysisConfig): Promise<AnalysisResult> {
+  requireTauriRuntime('analyzing loops')
   return invoke<AnalysisResult>('analyze_loops', { config: config ?? null })
 }
 
 export async function cancelAnalysis(): Promise<void> {
+  requireTauriRuntime('canceling analysis')
   return invoke<void>('cancel_analysis')
 }
 
@@ -159,6 +172,7 @@ export async function updateLoopParams(
   crossfadeMs: number,
   curve: CrossfadeCurve,
 ): Promise<SeamPreviewData> {
+  requireTauriRuntime('rendering loop')
   return invoke<SeamPreviewData>('update_loop_params', {
     startSec,
     endSec,
@@ -176,6 +190,7 @@ export async function previewSeamParams(
   crossfadeMs: number,
   curve: CrossfadeCurve,
 ): Promise<SeamPreviewData> {
+  requireTauriRuntime('seam preview')
   return invoke<SeamPreviewData>('preview_seam_params', {
     startSec,
     endSec,
@@ -185,14 +200,17 @@ export async function previewSeamParams(
 }
 
 export async function snapToZeroCrossing(timeSec: number, isEnd: boolean): Promise<number> {
+  requireTauriRuntime('snapping to zero crossing')
   return invoke<number>('snap_to_zero_crossing', { timeSec, isEnd })
 }
 
 export async function playLoop(startFromSec?: number | null): Promise<PlaybackState> {
+  requireTauriRuntime('playback')
   return invoke<PlaybackState>('play_loop', { startFromSec: startFromSec ?? null })
 }
 
 export async function auditionSeam(leadSeconds = 2.5): Promise<PlaybackState> {
+  requireTauriRuntime('seam audition')
   return invoke<PlaybackState>('audition_seam', { leadSeconds })
 }
 
@@ -201,6 +219,7 @@ export async function playTrimPreview(
   endSec: number,
   fromSec?: number | null,
 ): Promise<PlaybackState> {
+  requireTauriRuntime('trim preview playback')
   return invoke<PlaybackState>('play_trim_preview', {
     startSec,
     endSec,
@@ -209,19 +228,22 @@ export async function playTrimPreview(
 }
 
 export async function pausePlayback(): Promise<PlaybackState> {
+  requireTauriRuntime('playback')
   return invoke<PlaybackState>('pause_playback')
 }
 
 export async function seekPlayback(positionSec: number): Promise<PlaybackState> {
+  requireTauriRuntime('playback seek')
   return invoke<PlaybackState>('seek_playback', { positionSec })
 }
 
 export async function getPlaybackState(): Promise<PlaybackState> {
+  requireTauriRuntime('playback state')
   return invoke<PlaybackState>('get_playback_state')
 }
 
 export async function setPlaybackVolume(volume: number): Promise<number> {
-  if (!isTauriRuntime()) return volume
+  requireTauriRuntime('playback volume')
   return invoke<number>('set_playback_volume', { volume })
 }
 
@@ -230,13 +252,14 @@ export async function exportLoop(
   format: WavFormat,
   mode: ExportMode,
 ): Promise<ExportResult> {
+  requireTauriRuntime('exporting')
   return invoke<ExportResult>('export_loop', { outputPath, format, mode })
 }
 
 export async function onAnalysisProgress(
   listener: (event: AnalysisProgressEvent) => void,
 ): Promise<UnlistenFn> {
-  if (!isTauriRuntime()) return () => undefined
+  requireTauriRuntime('analysis progress events')
   return listen<AnalysisProgressEvent>('analysis-progress', (event) => listener(event.payload))
 }
 
@@ -245,7 +268,7 @@ export async function onFileDrop(handlers: {
   onLeave?: () => void
   onDrop: (paths: string[]) => void
 }): Promise<UnlistenFn> {
-  if (!isTauriRuntime()) return () => undefined
+  requireTauriRuntime('file drop events')
   return getCurrentWebview().onDragDropEvent((event) => {
     const payload = event.payload
     if (payload.type === 'enter' || payload.type === 'over') handlers.onEnter?.()
@@ -258,23 +281,23 @@ export async function onFileDrop(handlers: {
 }
 
 export async function minimizeWindow(): Promise<void> {
-  if (!isTauriRuntime()) return
+  requireTauriRuntime('window controls')
   await getCurrentWindow().minimize()
 }
 
 export async function toggleMaximizeWindow(): Promise<boolean> {
-  if (!isTauriRuntime()) return false
+  requireTauriRuntime('window controls')
   const win = getCurrentWindow()
   await win.toggleMaximize()
   return win.isMaximized()
 }
 
 export async function isWindowMaximized(): Promise<boolean> {
-  if (!isTauriRuntime()) return false
+  requireTauriRuntime('window controls')
   return getCurrentWindow().isMaximized()
 }
 
 export async function closeWindow(): Promise<void> {
-  if (!isTauriRuntime()) return
+  requireTauriRuntime('window controls')
   await getCurrentWindow().close()
 }

@@ -130,6 +130,9 @@ Ready-to-run builds for **Windows**, **macOS**, and **Linux** are published on *
 | `Ctrl+S` | Export seamless WAV |
 | `Mouse Wheel` | Zoom waveform in / out |
 | `Shift + Wheel` | Scroll waveform horizontally while zoomed |
+| Drag on waveform | Select a new loop region (plain click seeks) |
+
+All shortcuts are listed in-app via the keyboard button in the title bar.
 
 ---
 

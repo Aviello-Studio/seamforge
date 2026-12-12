@@ -1,0 +1,318 @@
+/* Seam inspector scope, controls, and fine-tune. */
+.seam-metrics {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.seam-metric {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(8, 10, 15, 0.72);
+  border: 1px solid var(--border-subtle);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.seam-metric strong {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.seam-metric.is-good {
+  color: var(--status-ok);
+  background: var(--status-ok-soft);
+  border-color: rgba(75, 196, 139, 0.28);
+}
+
+.seam-metric.is-mid {
+  color: var(--status-warn);
+  background: var(--status-warn-soft);
+  border-color: rgba(232, 157, 62, 0.34);
+}
+
+.seam-metric.is-bad {
+  color: var(--status-err);
+  background: var(--status-err-soft);
+  border-color: rgba(229, 104, 104, 0.34);
+}
+
+.seam-metric.is-warn-badge {
+  color: var(--status-warn);
+  background: var(--status-warn-soft);
+  border-color: rgba(232, 157, 62, 0.38);
+  font-weight: 500;
+}
+
+.seam-grid {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(332px, 0.88fr);
+}
+
+.seam-header-left {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.seam-scope {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  margin: 12px 0 12px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-inset);
+  box-shadow: var(--shadow-well);
+  overflow: hidden;
+}
+
+.seam-scope-canvas-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 112px;
+}
+
+.seam-scope-legend {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.seam-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.seam-swatch {
+  width: 10px;
+  height: 2px;
+  border-radius: 1px;
+}
+
+.seam-swatch--tail {
+  background: var(--seam-tail);
+}
+
+.seam-swatch--head {
+  background: var(--seam-head);
+}
+
+.seam-swatch--blended {
+  background: var(--seam-blended);
+}
+
+.seam-controls {
+  display: flex;
+  flex-direction: column;
+  justify-content: safe center;
+  gap: 10px;
+  padding: 10px 14px;
+  overflow-y: auto;
+}
+
+.seam-control-group {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.seam-slider-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.seam-curve-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.curve-toggle {
+  display: inline-grid;
+  grid-template-columns: 1fr 1fr;
+}
+
+.curve-toggle-btn {
+  height: 25px;
+  padding: 0 13px;
+}
+
+.seam-finetune-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.seam-finetune-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out), color 140ms var(--ease-out);
+}
+
+.seam-finetune-toggle:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.seam-finetune-toggle.is-open {
+  background: rgba(255, 255, 255, 0.045);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.seam-finetune-toggle:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.seam-finetune-toggle-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.seam-finetune-chevron {
+  color: var(--text-muted);
+  transition: transform 150ms var(--ease-out), color 140ms var(--ease-out);
+}
+
+.seam-finetune-chevron.is-open {
+  transform: rotate(180deg);
+  color: var(--text-primary);
+}
+
+.seam-finetune-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 2px 2px 0;
+}
+
+.boundary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.boundary-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.boundary-row .boundary-row-head {
+  justify-content: flex-start;
+  min-width: 114px;
+}
+
+.boundary-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.boundary-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.boundary-dot--head {
+  background: var(--seam-head);
+}
+
+.boundary-dot--tail {
+  background: var(--seam-tail);
+}
+
+.boundary-value {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.nudge-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.nudge-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  height: 25px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.nudge-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.nudge-btn:active:not(:disabled) {
+  background: var(--bg-active);
+}
+
+.nudge-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.nudge-snap-btn {
+  width: 25px;
+  height: 25px;
+  padding: 0;
+  color: var(--accent);
+}
+

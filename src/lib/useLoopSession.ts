@@ -23,6 +23,7 @@ import {
   MIN_LOOP_GAP_SEC,
 } from './analysis'
 import { clamp } from './format'
+import { createRequestSeq } from './requestSeq'
 
 export interface SeamMetricAnchor {
   start: number
@@ -240,9 +241,9 @@ const SEAM_DEBOUNCE_MS = 45
 
 export function useLoopSession(onSeamError: (message: string) => void) {
   const [session, dispatch] = useReducer(loopSessionReducer, INITIAL_LOOP_SESSION_STATE)
-  const analysisRunIdRef = useRef(0)
+  const analysisSeq = useRef(createRequestSeq()).current
   const seamUpdateTimerRef = useRef<number | null>(null)
-  const seamRequestIdRef = useRef(0)
+  const seamSeq = useRef(createRequestSeq()).current
   // True while a preview-only (metrics-only) sync is pending, meaning the committed loop render
   // is stale and a full render must happen before playback starts.
   const seamRenderPendingRef = useRef(false)
@@ -257,19 +258,17 @@ export function useLoopSession(onSeamError: (message: string) => void) {
   }, [])
 
   const invalidateSeamSync = useCallback(() => {
-    seamRequestIdRef.current += 1
+    seamSeq.invalidate()
     seamRenderPendingRef.current = false
     clearSeamTimer()
-  }, [clearSeamTimer])
+  }, [clearSeamTimer, seamSeq])
 
-  const nextAnalysisRunId = useCallback(() => {
-    analysisRunIdRef.current += 1
-    return analysisRunIdRef.current
-  }, [])
+  const nextAnalysisRunId = useCallback(() => analysisSeq.next(), [analysisSeq])
 
-  const isCurrentAnalysisRun = useCallback((runId: number) => {
-    return runId === analysisRunIdRef.current
-  }, [])
+  const isCurrentAnalysisRun = useCallback(
+    (runId: number) => analysisSeq.isCurrent(runId),
+    [analysisSeq],
+  )
 
   // Full render + playback-buffer commit. Clears the stale-render flag on success.
   const syncSeamNow = useCallback(
@@ -281,20 +280,20 @@ export function useLoopSession(onSeamError: (message: string) => void) {
     ) => {
       clearSeamTimer()
       if (!isTauriRuntime()) return
-      const reqId = ++seamRequestIdRef.current
+      const reqId = seamSeq.next()
       try {
         const preview = await updateLoopParams(nextStart, nextEnd, nextFadeMs, nextCurve)
-        if (reqId === seamRequestIdRef.current) {
+        if (seamSeq.isCurrent(reqId)) {
           seamRenderPendingRef.current = false
           dispatch({ type: 'SEAM_PREVIEW_UPDATED', preview })
         }
       } catch (error) {
-        if (reqId === seamRequestIdRef.current) {
+        if (seamSeq.isCurrent(reqId)) {
           onSeamErrorRef.current(parseBackendError(error).message)
         }
       }
     },
-    [clearSeamTimer],
+    [clearSeamTimer, seamSeq],
   )
 
   // Metrics-only sync for debounced boundary drags: avoids the full loop-render cost per tick.
@@ -309,19 +308,19 @@ export function useLoopSession(onSeamError: (message: string) => void) {
       clearSeamTimer()
       if (!isTauriRuntime()) return
       seamRenderPendingRef.current = true
-      const reqId = ++seamRequestIdRef.current
+      const reqId = seamSeq.next()
       try {
         const preview = await previewSeamParams(nextStart, nextEnd, nextFadeMs, nextCurve)
-        if (reqId === seamRequestIdRef.current) {
+        if (seamSeq.isCurrent(reqId)) {
           dispatch({ type: 'SEAM_PREVIEW_UPDATED', preview })
         }
       } catch (error) {
-        if (reqId === seamRequestIdRef.current) {
+        if (seamSeq.isCurrent(reqId)) {
           onSeamErrorRef.current(parseBackendError(error).message)
         }
       }
     },
-    [clearSeamTimer],
+    [clearSeamTimer, seamSeq],
   )
 
   const scheduleSeamSync = useCallback(

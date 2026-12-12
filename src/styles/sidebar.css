@@ -1,0 +1,308 @@
+/* Candidate sidebar, analysis progress, and candidate cards. */
+.sidebar-panel {
+  flex: 1;
+}
+
+.sidebar-header {
+  min-height: 42px;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sidebar-header-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.sidebar-bpm-meta {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+.regime-badge {
+  font-family: var(--font-ui);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.regime-badge--metered {
+  color: var(--status-ok);
+  border-color: rgba(75, 196, 139, 0.28);
+  background: var(--status-ok-soft);
+}
+
+.regime-badge--elasticRubato {
+  color: var(--status-warn);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.regime-badge--beatlessContinuous {
+  color: var(--seam-head);
+  border-color: rgba(91, 164, 229, 0.34);
+  background: rgba(91, 164, 229, 0.13);
+}
+
+.sidebar-action {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sidebar-mode-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mode-toggle {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.mode-toggle-btn {
+  height: 25px;
+  padding: 0 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mode-toggle-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.sidebar-refresh-btn {
+  width: 33px;
+  height: 33px;
+  flex-shrink: 0;
+  border-radius: 8px;
+  border-color: var(--border-subtle);
+  background: var(--bg-inset);
+}
+
+.sidebar-refresh-btn:hover:not(:disabled) {
+  background: var(--bg-elevated);
+  border-color: var(--border-default);
+}
+
+.sidebar-action-btn {
+  width: 100%;
+  height: 34px;
+}
+
+.analysis-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.analysis-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+}
+
+.analysis-progress-stage {
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.analysis-progress-pct {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.analysis-progress-track {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--bg-inset);
+  overflow: hidden;
+}
+
+.analysis-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #d88624 0%, #f3b15b 100%);
+  border-radius: 999px;
+  transition: width 120ms linear;
+}
+
+.sidebar-empty {
+  padding: 22px 14px;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.sidebar-empty p {
+  margin: 0;
+}
+
+.candidate-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.candidate-card {
+  position: relative;
+  width: 100%;
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(10, 12, 18, 0.58);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  transition: border-color 140ms var(--ease-out), background-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
+}
+
+.candidate-card:hover {
+  border-color: var(--border-default);
+  background: rgba(28, 33, 46, 0.72);
+}
+
+.candidate-card.is-selected {
+  border-color: rgba(232, 157, 62, 0.48);
+  background: linear-gradient(180deg, rgba(232, 157, 62, 0.12) 0%, rgba(232, 157, 62, 0.035) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 212, 148, 0.16), 0 4px 14px rgba(0, 0, 0, 0.28);
+}
+
+.candidate-card.is-selected .candidate-rank {
+  border-color: rgba(232, 157, 62, 0.45);
+  background: rgba(232, 157, 62, 0.16);
+  color: var(--accent);
+}
+
+.candidate-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.candidate-index {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  min-width: 0;
+}
+
+.candidate-confidence {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.candidate-confidence.is-high {
+  background: var(--status-ok-soft);
+  border-color: rgba(75, 196, 139, 0.24);
+  color: var(--status-ok);
+}
+
+.candidate-confidence.is-mid {
+  background: var(--status-warn-soft);
+  border-color: rgba(232, 157, 62, 0.28);
+  color: var(--status-warn);
+}
+
+.candidate-confidence.is-low {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: var(--border-subtle);
+  color: var(--text-secondary);
+}
+
+.candidate-card-range {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.candidate-card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-left: 25px;
+  font-size: 11px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
+.candidate-card-fade {
+  color: var(--text-secondary);
+}
+
+.candidate-cues {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-left: 25px;
+  margin-top: 2px;
+}
+
+.candidate-cue {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.candidate-cue.is-mid {
+  color: var(--status-warn);
+  border-color: rgba(232, 157, 62, 0.34);
+  background: var(--status-warn-soft);
+}
+
+.candidate-cue.is-bad {
+  color: var(--status-err);
+  border-color: rgba(229, 104, 104, 0.34);
+  background: var(--status-err-soft);
+}
+

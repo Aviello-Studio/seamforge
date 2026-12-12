@@ -187,6 +187,26 @@ function renderApp() {
   )
 }
 
+function mockElementRect(el: HTMLElement, width: number, height: number) {
+  vi.spyOn(el, 'getBoundingClientRect').mockReturnValue({
+    x: 0,
+    y: 0,
+    left: 0,
+    top: 0,
+    right: width,
+    bottom: height,
+    width,
+    height,
+    toJSON: () => ({}),
+  } as DOMRect)
+}
+
+function stubPointerCapture(el: HTMLElement) {
+  el.setPointerCapture = vi.fn()
+  el.hasPointerCapture = vi.fn(() => true)
+  el.releasePointerCapture = vi.fn()
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   backendMocks.resetListeners()
@@ -307,20 +327,8 @@ describe('App behavioral contracts (happy-dom)', () => {
 
     const stage = container.querySelector('.waveform-stage') as HTMLDivElement
     expect(stage).not.toBeNull()
-    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
-      x: 0,
-      y: 0,
-      left: 0,
-      top: 0,
-      right: 424,
-      bottom: 240,
-      width: 424,
-      height: 240,
-      toJSON: () => ({}),
-    } as DOMRect)
-    stage.setPointerCapture = vi.fn()
-    stage.hasPointerCapture = vi.fn(() => true)
-    stage.releasePointerCapture = vi.fn()
+    mockElementRect(stage, 424, 240)
+    stubPointerCapture(stage)
 
     // 424 px wide minus 24 px padding maps 400 px across 20 s (20 px/s):
     // x=52 → 2 s, x=312 → 15 s.
@@ -471,21 +479,9 @@ describe('App behavioral contracts (happy-dom)', () => {
     expect(canvasWrap).not.toBeNull()
 
     // 424 px total width minus 24 px horizontal plot padding maps 400 px across 20 s (20 px/sec).
-    vi.spyOn(canvasWrap, 'getBoundingClientRect').mockReturnValue({
-      x: 0,
-      y: 0,
-      left: 0,
-      top: 0,
-      right: 424,
-      bottom: 170,
-      width: 424,
-      height: 170,
-      toJSON: () => ({}),
-    })
+    mockElementRect(canvasWrap, 424, 170)
     window.dispatchEvent(new Event('resize'))
-    canvasWrap.setPointerCapture = vi.fn()
-    canvasWrap.hasPointerCapture = vi.fn(() => true)
-    canvasWrap.releasePointerCapture = vi.fn()
+    stubPointerCapture(canvasWrap)
 
     interceptNextPoll = true
     fireEvent.click(within(trimDialog).getByRole('button', { name: /Preview/i }))

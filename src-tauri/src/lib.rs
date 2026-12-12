@@ -13,6 +13,12 @@ use std::time::Duration;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 
+/// Locks a mutex, transparently recovering from poison (the previous
+/// `unwrap_or_else(|poisoned| poisoned.into_inner())` idiom used throughout).
+fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 use crate::audio_io::{
     AudioData, AudioSummary, DEFAULT_WAVEFORM_BUCKETS, ExportMode, ExportResult, WavFormat,
     export_loop_audio, trim_audio,
@@ -174,10 +180,7 @@ struct CancelSlot {
 
 impl CancelSlot {
     fn next_token(&self) -> Arc<AtomicBool> {
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = lock_or_recover(&self.state);
         if guard.closed {
             return Arc::new(AtomicBool::new(true));
         }
@@ -189,20 +192,14 @@ impl CancelSlot {
     }
 
     fn cancel_current(&self) {
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = lock_or_recover(&self.state);
         if let Some(token) = guard.active.take() {
             token.store(true, Ordering::Release);
         }
     }
 
     fn finish_token(&self, token: &Arc<AtomicBool>) {
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = lock_or_recover(&self.state);
         if guard
             .active
             .as_ref()
@@ -213,10 +210,7 @@ impl CancelSlot {
     }
 
     fn shutdown(&self) {
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = lock_or_recover(&self.state);
         guard.closed = true;
         if let Some(token) = guard.active.take() {
             token.store(true, Ordering::Release);
@@ -239,11 +233,7 @@ struct DecodeWorkerGuard {
 impl Drop for DecodeWorkerGuard {
     fn drop(&mut self) {
         self.tracker.cancel.finish_token(&self.token);
-        let mut count = self
-            .tracker
-            .active_workers
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut count = lock_or_recover(&self.tracker.active_workers);
         *count = count.saturating_sub(1);
         if *count == 0 {
             self.tracker.idle_cv.notify_all();
@@ -253,10 +243,7 @@ impl Drop for DecodeWorkerGuard {
 
 impl DecodeTracker {
     fn begin(self: &Arc<Self>) -> (Arc<AtomicBool>, DecodeWorkerGuard) {
-        let mut count = self
-            .active_workers
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut count = lock_or_recover(&self.active_workers);
         *count += 1;
         drop(count);
 
@@ -274,10 +261,7 @@ impl DecodeTracker {
 
     fn shutdown(&self, wait_timeout: Duration) {
         self.cancel.shutdown();
-        let count = self
-            .active_workers
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let count = lock_or_recover(&self.active_workers);
         let _ = self
             .idle_cv
             .wait_timeout_while(count, wait_timeout, |&mut active| active > 0);

@@ -1,4 +1,9 @@
 @import './styles/tokens.css';
 @import './styles/primitives.css';
-@import './styles/workspace.css';
+@import './styles/chrome.css';
+@import './styles/layout.css';
+@import './styles/waveform.css';
+@import './styles/seam.css';
+@import './styles/sidebar.css';
+@import './styles/transport.css';
 @import './styles/modals.css';

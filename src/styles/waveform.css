@@ -1,0 +1,126 @@
+/* Waveform editor toolbar, well, and pan bar. */
+.waveform-toolbar {
+  flex-wrap: nowrap;
+}
+
+.waveform-toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.waveform-toolbar-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.waveform-zoom-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-inset);
+}
+
+.waveform-zoom-badge {
+  min-width: 42px;
+  height: 24px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  cursor: default;
+  transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out);
+}
+
+.waveform-zoom-badge.is-resettable {
+  cursor: pointer;
+  color: var(--text-primary);
+}
+
+.waveform-zoom-badge.is-resettable:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.waveform-beats-btn {
+  height: 28px;
+  padding: 0 10px;
+}
+
+.waveform-beats-btn.is-active {
+  background: var(--bg-elevated);
+  border-color: var(--border-default);
+  color: var(--text-primary);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+}
+
+.waveform-well {
+  flex: 1;
+  min-height: 0;
+  margin: 10px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-inset);
+  box-shadow: var(--shadow-well);
+  overflow: hidden;
+}
+
+.waveform-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  background: var(--bg-inset);
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.waveform-panbar {
+  position: relative;
+  height: 18px;
+  background: var(--bg-canvas);
+  border-top: 1px solid var(--border-subtle);
+  cursor: grab;
+  flex-shrink: 0;
+  touch-action: none;
+}
+
+.waveform-panbar:active {
+  cursor: grabbing;
+}
+
+.waveform-panbar:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.waveform-panbar-loop {
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  border-radius: 2px;
+  background: rgba(232, 157, 62, 0.36);
+  pointer-events: none;
+}
+
+.waveform-panbar-thumb {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  border-radius: 3px;
+  background: rgba(236, 239, 244, 0.2);
+  border: 1px solid rgba(236, 239, 244, 0.36);
+  pointer-events: none;
+}
+
