@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Copy, FolderOpen, Globe, Minus, Square, Trash2, X } from 'lucide-react'
+import { Copy, FolderOpen, Globe, Keyboard, Minus, Square, Trash2, X } from 'lucide-react'
 import appIcon from '../assets/app-icon.svg'
 import {
   closeWindow,
@@ -20,6 +20,7 @@ export interface TitleBarProps {
   audio: AudioSummary | null
   onOpenFile: () => void
   onClearFile: () => void
+  onShowHelp: () => void
   disabled?: boolean
 }
 
@@ -39,6 +40,7 @@ export function TitleBar({
   audio,
   onOpenFile,
   onClearFile,
+  onShowHelp,
   disabled = false,
 }: TitleBarProps) {
   const { locale, setLocale, t } = useI18n()
@@ -121,6 +123,16 @@ export function TitleBar({
       </div>
 
       <div className="titlebar-actions">
+        <button
+          type="button"
+          className="btn btn--ghost btn--icon titlebar-help-btn"
+          onClick={onShowHelp}
+          aria-label={t.titlebarHelpAria}
+          title={formatShortcutTooltip(t.titlebarHelpTitle, isMac)}
+        >
+          <Keyboard size={14} strokeWidth={1.85} aria-hidden="true" />
+        </button>
+
         <div className="titlebar-lang" title={t.titlebarLangLabel}>
           <Globe size={13} strokeWidth={1.85} className="titlebar-lang-icon" aria-hidden="true" />
           <select

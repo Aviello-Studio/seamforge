@@ -29,8 +29,8 @@ export interface WaveformCanvasProps {
   showBeats: boolean
   disabled?: boolean
   onChangeBounds: (nextStart: number, nextEnd: number) => void
-  /** Fired once when a bounds drag ends, so the caller can commit a full loop render. */
-  onCommitBounds?: () => void
+  /** Fired once when a bounds drag or region selection ends, with the final committed bounds. */
+  onCommitBounds?: (nextStart: number, nextEnd: number) => void
   onSeek: (timeSec: number) => void
   onToggleBeats: () => void
 }
@@ -41,9 +41,11 @@ const PAD_X = 12
 const MIN_ZOOM = 1
 const MAX_ZOOM = 64
 const HANDLE_HIT_PX = 10
+// Movement beyond this pixel threshold turns a plain seek click into a region selection drag.
+const SELECT_THRESHOLD_PX = 4
 const RULER_STEPS = [0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300]
 
-type DragMode = 'start' | 'end' | 'move' | 'seek' | null
+type DragMode = 'start' | 'end' | 'move' | 'seek' | 'select' | null
 
 interface DragState {
   mode: DragMode
@@ -51,6 +53,8 @@ interface DragState {
   originX: number
   originStart: number
   originEnd: number
+  originTime: number
+  lastBounds: [number, number] | null
 }
 
 export function WaveformCanvas({
@@ -85,6 +89,7 @@ export function WaveformCanvas({
   const [cursor, setCursor] = useState<string>('crosshair')
 
   const dragRef = useRef<DragState | null>(null)
+  const selectBandRef = useRef<{ from: number; to: number } | null>(null)
   const panDragRef = useRef<{ pointerId: number; originX: number; originViewStart: number } | null>(
     null,
   )
@@ -108,12 +113,16 @@ export function WaveformCanvas({
     [clampedViewStart, plotWidth, size.width, viewDuration],
   )
 
-  const xToTime = useCallback(
-    (px: number) => {
-      if (size.width <= 0) return 0
-      return clampedViewStart + ((px - PAD_X) / plotWidth) * viewDuration
+  // Rect-aware pointer-to-time mapping so interaction stays correct even before the
+  // ResizeObserver-driven `size` state arrives (identical math once size matches the rect).
+  const xToTimeAt = useCallback(
+    (px: number, width: number) => {
+      const w = width > 0 ? width : size.width
+      if (w <= 0) return 0
+      const pw = Math.max(1, w - PAD_X * 2)
+      return clampedViewStart + ((px - PAD_X) / pw) * viewDuration
     },
-    [clampedViewStart, plotWidth, size.width, viewDuration],
+    [clampedViewStart, size.width, viewDuration],
   )
 
   const applyZoom = useCallback(
@@ -412,6 +421,23 @@ export function WaveformCanvas({
 
     ctx.clearRect(0, 0, size.width, size.height)
 
+    const band = selectBandRef.current
+    if (band) {
+      const bandLeft = timeToX(Math.min(band.from, band.to))
+      const bandRight = timeToX(Math.max(band.from, band.to))
+      const bandBottom = Math.max(TOP_BAR_H, size.height - RULER_H)
+      ctx.fillStyle = CANVAS_THEME.accentTopBarFill
+      ctx.fillRect(bandLeft, TOP_BAR_H, Math.max(1, bandRight - bandLeft), bandBottom - TOP_BAR_H)
+      ctx.strokeStyle = CANVAS_THEME.accent
+      ctx.lineWidth = 1
+      ctx.beginPath()
+      ctx.moveTo(Math.round(bandLeft) + 0.5, TOP_BAR_H)
+      ctx.lineTo(Math.round(bandLeft) + 0.5, bandBottom)
+      ctx.moveTo(Math.round(bandRight) + 0.5, TOP_BAR_H)
+      ctx.lineTo(Math.round(bandRight) + 0.5, bandBottom)
+      ctx.stroke()
+    }
+
     const current = playheadRef.current
     const viewEnd = clampedViewStart + viewDuration
     if (!Number.isFinite(current) || current < clampedViewStart || current > viewEnd) return
@@ -461,8 +487,9 @@ export function WaveformCanvas({
   }
 
   const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || size.width <= 0 || duration <= 0) return
+    if (event.button !== 0 || duration <= 0) return
     const rect = event.currentTarget.getBoundingClientRect()
+    const width = rect.width > 0 ? rect.width : size.width
     const x = event.clientX - rect.left
     const y = event.clientY - rect.top
     const mode = hitTestMode(x, y)
@@ -475,6 +502,8 @@ export function WaveformCanvas({
       originX: x,
       originStart: start,
       originEnd: end,
+      originTime: xToTimeAt(x, width),
+      lastBounds: null,
     }
 
     if (mode === 'move') {
@@ -482,14 +511,15 @@ export function WaveformCanvas({
     } else if (mode === 'start' || mode === 'end') {
       setCursor('ew-resize')
     } else if (mode === 'seek') {
-      onSeek(clamp(xToTime(x), 0, duration))
+      onSeek(clamp(xToTimeAt(x, width), 0, duration))
       drawOverlay()
     }
   }
 
   const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (size.width <= 0 || duration <= 0) return
+    if (duration <= 0) return
     const rect = event.currentTarget.getBoundingClientRect()
+    const width = rect.width > 0 ? rect.width : size.width
     const x = event.clientX - rect.left
     const y = event.clientY - rect.top
 
@@ -507,22 +537,32 @@ export function WaveformCanvas({
     }
 
     if (drag.mode === 'start') {
-      onChangeBounds(
-        clamp(xToTime(x), 0, Math.max(0, drag.originEnd - MIN_LOOP_GAP_SEC)),
-        drag.originEnd,
-      )
+      const nextStart = clamp(xToTimeAt(x, width), 0, Math.max(0, drag.originEnd - MIN_LOOP_GAP_SEC))
+      onChangeBounds(nextStart, drag.originEnd)
+      drag.lastBounds = [nextStart, drag.originEnd]
     } else if (drag.mode === 'end') {
-      onChangeBounds(
-        drag.originStart,
-        clamp(xToTime(x), drag.originStart + MIN_LOOP_GAP_SEC, duration),
-      )
+      const nextEnd = clamp(xToTimeAt(x, width), drag.originStart + MIN_LOOP_GAP_SEC, duration)
+      onChangeBounds(drag.originStart, nextEnd)
+      drag.lastBounds = [drag.originStart, nextEnd]
     } else if (drag.mode === 'move') {
       const deltaSec = ((x - drag.originX) / plotWidth) * viewDuration
       const span = drag.originEnd - drag.originStart
       const nextStart = clamp(drag.originStart + deltaSec, 0, Math.max(0, duration - span))
       onChangeBounds(nextStart, nextStart + span)
+      drag.lastBounds = [nextStart, nextStart + span]
     } else if (drag.mode === 'seek') {
-      onSeek(clamp(xToTime(x), 0, duration))
+      // Promote the plain seek click into a region-selection drag past the threshold.
+      if (!disabled && Math.abs(x - drag.originX) > SELECT_THRESHOLD_PX) {
+        drag.mode = 'select'
+        selectBandRef.current = { from: drag.originTime, to: xToTimeAt(x, width) }
+      }
+      if (drag.mode === 'seek') {
+        onSeek(clamp(xToTimeAt(x, width), 0, duration))
+        drawOverlay()
+      }
+    } else if (drag.mode === 'select') {
+      const band = selectBandRef.current
+      selectBandRef.current = { from: band?.from ?? drag.originTime, to: xToTimeAt(x, width) }
       drawOverlay()
     }
   }
@@ -533,10 +573,24 @@ export function WaveformCanvas({
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId)
     }
-    const wasBoundsDrag = drag.mode === 'start' || drag.mode === 'end' || drag.mode === 'move'
+    const finalMode = drag.mode
+    const lastBounds = drag.lastBounds
+    const band = selectBandRef.current
+    selectBandRef.current = null
     dragRef.current = null
     setCursor('crosshair')
-    if (wasBoundsDrag) onCommitBounds?.()
+    drawOverlay()
+
+    if (finalMode === 'select' && band) {
+      const selStart = Math.min(band.from, band.to)
+      const selEnd = Math.max(band.from, band.to)
+      if (selEnd - selStart >= MIN_LOOP_GAP_SEC) {
+        onChangeBounds(selStart, selEnd)
+        onCommitBounds?.(selStart, selEnd)
+      }
+    } else if (finalMode !== 'seek' && lastBounds) {
+      onCommitBounds?.(lastBounds[0], lastBounds[1])
+    }
   }
 
   const handlePanbarPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {

@@ -7,6 +7,7 @@ import { I18nProvider } from '../lib/i18n'
 import { CandidateSidebar } from './CandidateSidebar'
 import { ConfirmDialog } from './ConfirmDialog'
 import { computeCrossfadeGuideGain, SeamInspector } from './SeamInspector'
+import { ShortcutsDialog } from './ShortcutsDialog'
 import { TitleBar } from './TitleBar'
 import { TransportBar } from './TransportBar'
 import { WaveformCanvas } from './WaveformCanvas'
@@ -60,14 +61,51 @@ describe('TitleBar SSR smoke', () => {
   it('renders audio specs as a single quiet caption instead of boxed chips', () => {
     const html = renderToStaticMarkup(
       <I18nProvider initialLocale="en">
-        <TitleBar audio={SAMPLE_AUDIO} onOpenFile={vi.fn()} onClearFile={vi.fn()} />
+        <TitleBar
+          audio={SAMPLE_AUDIO}
+          onOpenFile={vi.fn()}
+          onClearFile={vi.fn()}
+          onShowHelp={vi.fn()}
+        />
       </I18nProvider>,
     )
 
     expect(html).toContain('midnight-pulse.wav')
     expect(html).toContain('44.1 kHz · 24-bit · Stereo')
     expect(html).toContain('class="titlebar-specs"')
+    expect(html).toContain('titlebar-help-btn')
+    expect(html).toContain('aria-label="Keyboard shortcuts"')
     expect(html).not.toContain('titlebar-chips')
+  })
+})
+
+describe('ShortcutsDialog SSR smoke', () => {
+  it('lists every global shortcut with localized descriptions', () => {
+    const html = renderToStaticMarkup(
+      <I18nProvider initialLocale="en">
+        <ShortcutsDialog onClose={vi.fn()} />
+      </I18nProvider>,
+    )
+
+    expect(html).toContain('Keyboard shortcuts')
+    expect(html).toContain('Play / Pause the loop')
+    expect(html).toContain('Select ranked loop candidate')
+    expect(html).toContain('Ctrl+O')
+    expect(html).toContain('Ctrl+S')
+    expect(html).toContain('Shift+Wheel')
+    expect(html).toContain('shortcuts-list')
+    expect(html).toContain('aria-modal="true"')
+  })
+
+  it('renders Russian shortcut descriptions', () => {
+    const html = renderToStaticMarkup(
+      <I18nProvider initialLocale="ru">
+        <ShortcutsDialog onClose={vi.fn()} />
+      </I18nProvider>,
+    )
+
+    expect(html).toContain('Горячие клавиши')
+    expect(html).toContain('Прослушать стык (за 2.5 с до склейки)')
   })
 })
 

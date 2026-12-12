@@ -37,11 +37,13 @@ import { CandidateSidebar } from './components/CandidateSidebar'
 import { ConfirmDialog } from './components/ConfirmDialog'
 import { EmptyDropzone } from './components/EmptyDropzone'
 import { SeamInspector } from './components/SeamInspector'
+import { ShortcutsDialog } from './components/ShortcutsDialog'
 import { TitleBar } from './components/TitleBar'
 import { TransportBar } from './components/TransportBar'
 import { TrimModal } from './components/TrimModal'
 import { WaveformCanvas } from './components/WaveformCanvas'
 import {
+  computeMaxCrossfadeMs,
   DEFAULT_AUDITION_LEAD_SEC,
   DEFAULT_CROSSFADE_MS,
   MIN_CROSSFADE_MS,
@@ -79,6 +81,15 @@ function readSavedVolume(): number {
   }
 }
 
+function readSavedMuted(): boolean {
+  try {
+    return window.localStorage.getItem('seamforge.muted') === '1'
+  } catch {
+    // localStorage may be unavailable in restricted webview contexts.
+    return false
+  }
+}
+
 function App() {
   const { t } = useI18n()
   const tRef = useRef(t)
@@ -87,13 +98,14 @@ function App() {
   const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null)
   const [isDragging, setIsDragging] = useState(false)
   const [showBeats, setShowBeats] = useState(true)
+  const [showShortcuts, setShowShortcuts] = useState(false)
 
   const [isPlaying, setIsPlaying] = useState(false)
   const [playbackMode, setPlaybackMode] = useState<PlaybackMode>('idle')
   const [audioAvailable, setAudioAvailable] = useState(true)
   const [audioError, setAudioError] = useState<string | null>(null)
   const [volume, setVolume] = useState<number>(readSavedVolume)
-  const [muted, setMuted] = useState(false)
+  const [muted, setMuted] = useState<boolean>(readSavedMuted)
   const [exportMode, setExportMode] = useState<ExportMode>('loopOnly')
   const [exportFormat, setExportFormat] = useState<WavFormat>('pcm24')
   const [exporting, setExporting] = useState(false)
@@ -168,6 +180,7 @@ function App() {
     loadError,
     start,
     end,
+    crossfadeMs,
     curve,
     seamPreview,
     analyzing,
@@ -178,11 +191,15 @@ function App() {
     selectedCandidateId,
   } = session
 
-  // Boundary drags commit a full render on pointer-up so playback never starts from a
-  // render left stale by preview-only debounced syncs.
-  const handleBoundsCommit = useCallback(() => {
-    void syncSeamNow(start, end, effectiveCrossfadeMs, curve)
-  }, [syncSeamNow, start, end, effectiveCrossfadeMs, curve])
+  // Bounds drags and region selections commit a full render on pointer-up with the final
+  // bounds, so playback never starts from a render left stale by preview-only debounced syncs.
+  const handleBoundsCommit = useCallback(
+    (nextStart: number, nextEnd: number) => {
+      const fadeMs = clamp(crossfadeMs, MIN_CROSSFADE_MS, computeMaxCrossfadeMs(nextStart, nextEnd))
+      void syncSeamNow(nextStart, nextEnd, fadeMs, curve)
+    },
+    [crossfadeMs, curve, syncSeamNow],
+  )
 
   const applyPlaybackState = useCallback((state: PlaybackState) => {
     playbackSeekSeqRef.current += 1
@@ -223,6 +240,14 @@ function App() {
       // Ignore storage quota or restricted-context failures.
     }
   }, [muted, volume])
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('seamforge.muted', muted ? '1' : '0')
+    } catch {
+      // Ignore storage quota or restricted-context failures.
+    }
+  }, [muted])
 
   const handleChangeVolume = (nextVolume: number) => {
     const clamped = clamp(nextVolume, 0, 1)
@@ -704,7 +729,7 @@ function App() {
 
   const keyDownHandlerRef = useRef<(event: KeyboardEvent) => void>(() => undefined)
   keyDownHandlerRef.current = (event: KeyboardEvent) => {
-    if (pendingAudio || confirmAction) return
+    if (pendingAudio || confirmAction || showShortcuts) return
     const target = event.target as HTMLElement | null
 
     if ((event.ctrlKey || event.metaKey) && event.code === 'KeyO') {
@@ -759,6 +784,7 @@ function App() {
         audio={audio}
         onOpenFile={() => void handleOpenFile()}
         onClearFile={() => setConfirmAction({ type: 'clear' })}
+        onShowHelp={() => setShowShortcuts(true)}
         disabled={isLoadingFile}
       />
 
@@ -903,6 +929,8 @@ function App() {
           onConfirm={() => void handleConfirmAction()}
         />
       )}
+
+      {showShortcuts && <ShortcutsDialog onClose={() => setShowShortcuts(false)} />}
 
       {isDragging && audio && (
         <div className="drop-overlay" aria-hidden="true">

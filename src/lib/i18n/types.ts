@@ -28,6 +28,21 @@ export interface TranslationMap {
   titlebarRestore: string
   titlebarRestoreAria: string
   titlebarClose: string
+  titlebarHelpAria: string
+  titlebarHelpTitle: string
+
+  helpDialogTitle: string
+  helpDialogIntro: string
+  helpDialogCloseAria: string
+  helpDialogClose: string
+  helpRowPlay: string
+  helpRowSeam: string
+  helpRowMute: string
+  helpRowCandidates: string
+  helpRowOpen: string
+  helpRowExport: string
+  helpRowZoom: string
+  helpRowPan: string
 
   emptyRegionAria: string
   emptyLoadingTitle: string

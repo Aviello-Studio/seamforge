@@ -296,6 +296,48 @@ describe('App behavioral contracts (happy-dom)', () => {
     expect(backendMocks.playLoop).toHaveBeenCalledTimes(1)
   })
 
+  it('commits a new loop region when dragging across the waveform', async () => {
+    backendMocks.pickAudioFile.mockResolvedValue(SAMPLE_AUDIO.filePath)
+    const { container } = renderApp()
+
+    fireEvent.click(screen.getByRole('button', { name: /Choose file/i }))
+    const trimDialog = await screen.findByRole('dialog', { name: 'Trim source file' })
+    fireEvent.click(within(trimDialog).getByRole('button', { name: 'Use full file' }))
+    await screen.findByRole('region', { name: 'Seam inspector' })
+
+    const stage = container.querySelector('.waveform-stage') as HTMLDivElement
+    expect(stage).not.toBeNull()
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 424,
+      bottom: 240,
+      width: 424,
+      height: 240,
+      toJSON: () => ({}),
+    } as DOMRect)
+    stage.setPointerCapture = vi.fn()
+    stage.hasPointerCapture = vi.fn(() => true)
+    stage.releasePointerCapture = vi.fn()
+
+    // 424 px wide minus 24 px padding maps 400 px across 20 s (20 px/s):
+    // x=52 → 2 s, x=312 → 15 s.
+    fireEvent.pointerDown(stage, { button: 0, pointerId: 1, clientX: 52, clientY: 80 })
+    fireEvent.pointerMove(stage, { pointerId: 1, clientX: 120, clientY: 80 })
+    fireEvent.pointerMove(stage, { pointerId: 1, clientX: 312, clientY: 80 })
+    fireEvent.pointerUp(stage, { pointerId: 1, clientX: 312, clientY: 80 })
+
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    // The selection replaces the loop bounds and commits one full render for 2 s → 15 s.
+    expect(backendMocks.updateLoopParams).toHaveBeenLastCalledWith(2, 15, 40, 'equalPower')
+  })
+
   it('isolates Escape and Space when ConfirmDialog is stacked over TrimModal', async () => {
     backendMocks.pickAudioFile.mockResolvedValue(SAMPLE_AUDIO.filePath)
     let trimPlaying = false

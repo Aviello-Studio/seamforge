@@ -80,7 +80,6 @@ jobs:
         run: cargo test -p seamforge_e2e --release --features live-seamforge
 
       - name: Check WASM target with warnings denied
-        if: runner.os == 'Linux'
         env:
           RUSTFLAGS: -D warnings -C target-feature=+simd128
         run: |
