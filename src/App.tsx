@@ -157,6 +157,7 @@ function App() {
     isCurrentAnalysisRun,
     syncSeamNow,
     scheduleSeamSync,
+    isSeamRenderPending,
     updateBounds,
   } = useLoopSession(handleSeamSyncError)
 
@@ -176,6 +177,12 @@ function App() {
     analysis,
     selectedCandidateId,
   } = session
+
+  // Boundary drags commit a full render on pointer-up so playback never starts from a
+  // render left stale by preview-only debounced syncs.
+  const handleBoundsCommit = useCallback(() => {
+    void syncSeamNow(start, end, effectiveCrossfadeMs, curve)
+  }, [syncSeamNow, start, end, effectiveCrossfadeMs, curve])
 
   const applyPlaybackState = useCallback((state: PlaybackState) => {
     playbackSeekSeqRef.current += 1
@@ -422,6 +429,11 @@ function App() {
     setPlaybackMode('idle')
     dispatch({ type: 'TRIM_CANCELLED' })
     setStatus(audio ? t.statusTrimCancelled : t.statusReady)
+    // Staging the dropped file cleared the backend's rendered loop; restore it for the
+    // remaining active audio so transport playback keeps working after cancelling the trim.
+    if (audio) {
+      void syncSeamNow(start, end, effectiveCrossfadeMs, curve)
+    }
   }
 
   const handleConfirmTrim = async (trimStart: number, trimEnd: number) => {
@@ -551,6 +563,10 @@ function App() {
       if (isPlaying && playbackMode === 'loop') {
         applyPlaybackState(await pausePlayback())
       } else {
+        // Preview-only boundary syncs leave the committed render stale; finish it before playing.
+        if (isSeamRenderPending()) {
+          await syncSeamNow(start, end, effectiveCrossfadeMs, curve)
+        }
         const from =
           playheadRef.current >= start && playheadRef.current < end
             ? playheadRef.current
@@ -560,17 +576,21 @@ function App() {
     } catch (error) {
       setStatus(`${t.errorPlaybackPrefix}: ${parseBackendError(error).message}`)
     }
-  }, [applyPlaybackState, audio, end, isPlaying, playbackMode, setStatus, start, t])
+  }, [applyPlaybackState, audio, end, isPlaying, isSeamRenderPending, playbackMode, setStatus, start, effectiveCrossfadeMs, curve, syncSeamNow, t])
 
   const handleAuditionSeam = useCallback(async () => {
     if (!audio) return
     try {
+      // Preview-only boundary syncs leave the committed render stale; finish it before auditioning.
+      if (isSeamRenderPending()) {
+        await syncSeamNow(start, end, effectiveCrossfadeMs, curve)
+      }
       applyPlaybackState(await auditionSeam(DEFAULT_AUDITION_LEAD_SEC))
       setStatus('')
     } catch (error) {
       flashStatus(`${t.errorAuditionPrefix}: ${parseBackendError(error).message}`, 4500)
     }
-  }, [applyPlaybackState, audio, flashStatus, setStatus, t])
+  }, [applyPlaybackState, audio, flashStatus, isSeamRenderPending, setStatus, start, effectiveCrossfadeMs, curve, syncSeamNow, t])
 
   const handleSeek = async (timeSec: number) => {
     if (!audio) return
@@ -770,6 +790,7 @@ function App() {
                 showBeats={showBeats}
                 disabled={analyzing}
                 onChangeBounds={updateBounds}
+                onCommitBounds={handleBoundsCommit}
                 onSeek={(timeSec) => void handleSeek(timeSec)}
                 onToggleBeats={() => setShowBeats((prev) => !prev)}
               />

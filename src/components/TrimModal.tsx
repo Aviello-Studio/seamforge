@@ -382,13 +382,10 @@ export function TrimModal({
   const endSliderSpan = Math.max(0.001, pending.duration - minGap)
   const endSliderPct = clamp(((trimEnd - minGap) / endSliderSpan) * 100, 0, 100)
 
+  // No backdrop-click cancel: an accidental click outside the dialog would silently discard
+  // trim edits. Cancel is explicit via the close button or Escape.
   return (
-    <div
-      className="modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onCancel()
-      }}
-    >
+    <div className="modal-backdrop">
       <div
         ref={modalRef}
         className="trim-modal"

@@ -20,7 +20,7 @@ use crate::audio_io::{
 use crate::decode::decode_audio_file_cancellable;
 use crate::dsp::{
     AnalysisConfig, AnalysisResult, CrossfadeCurve, RenderedLoop, SeamPreviewData,
-    find_musical_loops_with_config, render_loop_and_preview,
+    compute_seam_preview, find_musical_loops_with_config, render_loop_and_preview,
     snap_to_zero_crossing as dsp_snap_to_zero_crossing,
 };
 use crate::error::AppError;
@@ -98,6 +98,9 @@ impl SessionState {
             return Err(AppError::Cancelled);
         }
         self.pending_audio = Some(decoded);
+        // A newly staged file invalidates the previously rendered loop so no stale render can
+        // be played or exported while the trim dialog is open.
+        self.rendered_loop = None;
         self.generation = self.generation.wrapping_add(1);
         Ok(self.generation)
     }
@@ -466,6 +469,36 @@ async fn update_loop_params(
     Ok(preview)
 }
 
+/// Lightweight seam-metrics-only counterpart of `update_loop_params` used during boundary
+/// drags: computes the preview without committing a render or forwarding to playback, so
+/// dragging does not pay the full loop-render cost on every debounced tick. The frontend
+/// guarantees a full render before playback starts while a preview-only sync is pending.
+#[tauri::command]
+async fn preview_seam_params(
+    start_sec: f64,
+    end_sec: f64,
+    crossfade_ms: f64,
+    curve: CrossfadeCurve,
+    state: State<'_, AppState>,
+) -> Result<SeamPreviewData, AppError> {
+    let audio = state.lock_session()?.active_snapshot()?.0;
+
+    let preview = tauri::async_runtime::spawn_blocking(move || {
+        compute_seam_preview(
+            &audio.channels,
+            audio.sample_rate,
+            start_sec,
+            end_sec,
+            crossfade_ms,
+            curve,
+        )
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("Preview worker thread interrupted: {err}")))??;
+
+    Ok(preview)
+}
+
 #[tauri::command]
 fn snap_to_zero_crossing(
     time_sec: f64,
@@ -578,6 +611,7 @@ pub fn run() {
             analyze_loops,
             cancel_analysis,
             update_loop_params,
+            preview_seam_params,
             snap_to_zero_crossing,
             play_loop,
             audition_seam,

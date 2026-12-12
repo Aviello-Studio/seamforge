@@ -137,6 +137,9 @@ impl SeamForgeEngine {
         };
         let summary = data.summary(DEFAULT_WAVEFORM_BUCKETS);
         self.pending_audio = Some(data);
+        // Parity with the desktop SessionState: a newly staged file invalidates the previously
+        // rendered loop so no stale render can be played or exported while trimming.
+        self.rendered_loop = None;
         self.pending_export_files.clear();
         Ok(summary)
     }

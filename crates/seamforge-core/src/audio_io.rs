@@ -252,6 +252,8 @@ fn encode_wav_samples<W: Write + Seek>(
             }
         }
         WavFormat::Pcm24 => {
+            // No dither for 24-bit: quantization noise sits near -144 dBFS, far below any
+            // audible playback noise floor, so dither would only add noise.
             for frame_idx in 0..num_frames {
                 for ch in channels {
                     let clamped = finite_or_zero(ch[frame_idx]).clamp(-1.0, 1.0) as f64;
@@ -330,6 +332,8 @@ fn build_wav_loop_metadata_chunks(
         ));
     }
 
+    // smpl dwLoopEnd is written inclusive (last looped sample); the authoritative
+    // LOOPSTART/LOOPLENGTH pair lives in the ICMT comment below.
     let loop_end_u64 = loop_start
         .checked_add(loop_length - 1)
         .ok_or_else(|| AppError::Encode("Loop end position overflow".to_string()))?;
@@ -340,7 +344,9 @@ fn build_wav_loop_metadata_chunks(
         AppError::Encode("Loop end position exceeds RIFF WAV u32 limit".to_string())
     })?;
 
-    let sample_period_ns = 1_000_000_000u32 / sample_rate;
+    // Nearest-integer sample period keeps smpl-aware players at the true playback rate;
+    // truncation (e.g. 22675 instead of 22676 ns at 44.1 kHz) would drift ~0.003%.
+    let sample_period_ns = (1_000_000_000.0 / sample_rate as f64).round() as u32;
     let comment = format!("LOOPSTART={loop_start} LOOPLENGTH={loop_length}\0");
     let icmt_bytes = comment.as_bytes();
     let icmt_size = u32::try_from(icmt_bytes.len())
@@ -585,16 +591,12 @@ fn prepare_loop_export<'a>(
     rendered: Option<&'a RenderedLoop>,
     mode: ExportMode,
 ) -> Result<PreparedExport<'a>, AppError> {
-    let (loop_channels, sample_rate, loop_start_frame) = match rendered {
-        Some(r) => {
-            let start_frame = resolve_export_loop_start_frame(active, r);
-            (r.channels.as_slice(), r.sample_rate, start_frame)
-        }
-        None => {
-            let a = active.ok_or(AppError::NoLoopRendered)?;
-            (a.channels.as_slice(), a.sample_rate, 0)
-        }
-    };
+    // Export always operates on the rendered loop. Falling back to the full track would
+    // silently export the entire file tagged as a loop, so surface the missing render instead.
+    let rendered = rendered.ok_or(AppError::NoLoopRendered)?;
+    let loop_start_frame = resolve_export_loop_start_frame(active, rendered);
+    let loop_channels = rendered.channels.as_slice();
+    let sample_rate = rendered.sample_rate;
 
     if loop_channels.is_empty() || loop_channels[0].is_empty() || sample_rate == 0 {
         return Err(AppError::Encode("No audio data to export".to_string()));
@@ -613,9 +615,8 @@ fn prepare_loop_export<'a>(
         },
         ExportMode::TaggedWav => {
             let active_audio = active.ok_or(AppError::NoAudioLoaded)?;
-            let rendered_loop = rendered.ok_or(AppError::NoLoopRendered)?;
             let combined: Vec<Vec<f32>> =
-                build_intro_channels(active_audio, rendered_loop, loop_start_frame)
+                build_intro_channels(active_audio, rendered, loop_start_frame)
                     .into_iter()
                     .zip(loop_channels.iter())
                     .map(|(mut intro, loop_ch)| {
@@ -632,12 +633,7 @@ fn prepare_loop_export<'a>(
         ExportMode::SplitIntroLoop => {
             let intro_channels = if loop_start_frame > 0 {
                 let active_audio = active.ok_or(AppError::NoAudioLoaded)?;
-                let rendered_loop = rendered.ok_or(AppError::NoLoopRendered)?;
-                Some(build_intro_channels(
-                    active_audio,
-                    rendered_loop,
-                    loop_start_frame,
-                ))
+                Some(build_intro_channels(active_audio, rendered, loop_start_frame))
             } else {
                 None
             };
@@ -1076,7 +1072,10 @@ mod tests {
                 .expect("append mem loop metadata");
             assert_eq!(disk_bytes, mem_bytes, "tagged WAV parity for {tag}");
 
-            assert_eq!(meta.sample_period_ns, 1_000_000_000u32 / sr);
+            assert_eq!(
+                meta.sample_period_ns,
+                (1_000_000_000.0 / sr as f64).round() as u32
+            );
             assert_eq!(meta.midi_unity_note, 60);
             assert_eq!(meta.loop_type, 0);
             assert_eq!(meta.loop_start, start as u32);
@@ -1114,7 +1113,7 @@ mod tests {
         append_wav_loop_metadata_bytes(&mut odd_mem, 44_100, 10, 91)
             .expect("append odd mem metadata");
         assert_eq!(odd_disk, odd_mem);
-        assert_eq!(odd_meta.sample_period_ns, 1_000_000_000u32 / 44_100);
+        assert_eq!(odd_meta.sample_period_ns, 22_676); // round(1e9 / 44100), not truncation
         assert_eq!(odd_meta.loop_start, 10);
         assert_eq!(odd_meta.loop_end, 100);
         assert_eq!(
@@ -1349,6 +1348,42 @@ mod tests {
         let _ = std::fs::remove_file(loop_path);
         assert_eq!(disk_intro, mem_payloads_split[0]);
         assert_eq!(disk_split_loop, mem_payloads_split[1]);
+    }
+
+    #[test]
+    fn loop_export_requires_a_rendered_loop_instead_of_falling_back_to_full_track() {
+        let sr = 48_000u32;
+        let active = AudioData {
+            channels: vec![vec![0.1; sr as usize]],
+            sample_rate: sr,
+            duration: 1.0,
+            file_name: "track.wav".to_string(),
+            file_path: "track.wav".to_string(),
+            bit_depth: Some(16),
+            format_label: "WAV".to_string(),
+        };
+
+        for mode in [ExportMode::LoopOnly, ExportMode::TaggedWav, ExportMode::SplitIntroLoop] {
+            let err = export_loop_audio(
+                Path::new("unused.wav"),
+                Some(&active),
+                None,
+                WavFormat::Float32,
+                mode,
+            )
+            .expect_err("export without a rendered loop must fail");
+            assert!(matches!(err, AppError::NoLoopRendered));
+        }
+
+        let err = export_loop_bytes(
+            "track.wav",
+            Some(&active),
+            None,
+            WavFormat::Float32,
+            ExportMode::LoopOnly,
+        )
+        .expect_err("in-memory export without a render must fail");
+        assert!(matches!(err, AppError::NoLoopRendered));
     }
 
     #[test]

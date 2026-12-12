@@ -34,6 +34,7 @@ const backendMocks = vi.hoisted(() => {
     analyzeLoops: vi.fn(),
     cancelAnalysis: vi.fn(() => Promise.resolve()),
     updateLoopParams: vi.fn(),
+    previewSeamParams: vi.fn(),
     snapToZeroCrossing: vi.fn(),
     playLoop: vi.fn(),
     auditionSeam: vi.fn(),
@@ -82,6 +83,7 @@ vi.mock('./api/backend', async (importOriginal) => {
     analyzeLoops: backendMocks.analyzeLoops,
     cancelAnalysis: backendMocks.cancelAnalysis,
     updateLoopParams: backendMocks.updateLoopParams,
+    previewSeamParams: backendMocks.previewSeamParams,
     snapToZeroCrossing: backendMocks.snapToZeroCrossing,
     playLoop: backendMocks.playLoop,
     auditionSeam: backendMocks.auditionSeam,
@@ -192,6 +194,7 @@ beforeEach(() => {
   backendMocks.loadAudio.mockResolvedValue(SAMPLE_AUDIO)
   backendMocks.applyTrim.mockResolvedValue(SAMPLE_AUDIO)
   backendMocks.updateLoopParams.mockResolvedValue(SAMPLE_PREVIEW)
+  backendMocks.previewSeamParams.mockResolvedValue(SAMPLE_PREVIEW)
   backendMocks.analyzeLoops.mockResolvedValue(SAMPLE_ANALYSIS)
   backendMocks.pausePlayback.mockResolvedValue(IDLE_PLAYBACK)
   backendMocks.getPlaybackState.mockResolvedValue(IDLE_PLAYBACK)
@@ -246,6 +249,51 @@ describe('App behavioral contracts (happy-dom)', () => {
 
     fireEvent.click(plusOneStart)
     expect(within(seamRegion).queryByText('Cuts vocal')).toBeNull()
+  })
+
+  it('defers the full loop render until playback after preview-only boundary nudges', async () => {
+    backendMocks.pickAudioFile.mockResolvedValue(SAMPLE_AUDIO.filePath)
+    backendMocks.playLoop.mockResolvedValue({
+      playing: true,
+      mode: 'loop',
+      positionSec: 0,
+      loopOffsetSec: 0,
+      loopDurationSec: 20,
+      audioAvailable: true,
+      audioError: null,
+    })
+    renderApp()
+
+    fireEvent.click(screen.getByRole('button', { name: /Choose file/i }))
+    const trimDialog = await screen.findByRole('dialog', { name: 'Trim source file' })
+    fireEvent.click(within(trimDialog).getByRole('button', { name: 'Use full file' }))
+    await screen.findByRole('region', { name: 'Seam inspector' })
+
+    // The initial trim confirmation performed one full render.
+    expect(backendMocks.updateLoopParams).toHaveBeenCalledTimes(1)
+
+    const seamRegion = screen.getByRole('region', { name: 'Seam inspector' })
+    fireEvent.click(within(seamRegion).getByRole('button', { name: /Fine-tune/i }))
+    const startNudgeGroup = within(seamRegion).getByRole('group', { name: 'Fine-adjust start' })
+    fireEvent.click(within(startNudgeGroup).getByRole('button', { name: '+10' }))
+
+    // The debounced boundary sync stays preview-only (metrics, no render commit).
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 80))
+    })
+    expect(backendMocks.previewSeamParams).toHaveBeenCalledTimes(1)
+    expect(backendMocks.updateLoopParams).toHaveBeenCalledTimes(1)
+
+    // Playback must finish the stale render before starting.
+    fireEvent.click(screen.getByRole('button', { name: /Play/i }))
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(backendMocks.updateLoopParams).toHaveBeenCalledTimes(2)
+    expect(backendMocks.playLoop).toHaveBeenCalledTimes(1)
   })
 
   it('isolates Escape and Space when ConfirmDialog is stacked over TrimModal', async () => {

@@ -167,6 +167,23 @@ export async function updateLoopParams(
   })
 }
 
+// Lightweight seam-metrics-only sync used while dragging boundaries: the backend computes the
+// preview without committing a loop render, so dragging stays cheap. A full render is required
+// before playback starts (see useLoopSession's seam-sync-pending flag).
+export async function previewSeamParams(
+  startSec: number,
+  endSec: number,
+  crossfadeMs: number,
+  curve: CrossfadeCurve,
+): Promise<SeamPreviewData> {
+  return invoke<SeamPreviewData>('preview_seam_params', {
+    startSec,
+    endSec,
+    crossfadeMs,
+    curve,
+  })
+}
+
 export async function snapToZeroCrossing(timeSec: number, isEnd: boolean): Promise<number> {
   return invoke<number>('snap_to_zero_crossing', { timeSec, isEnd })
 }

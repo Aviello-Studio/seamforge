@@ -29,6 +29,8 @@ export interface WaveformCanvasProps {
   showBeats: boolean
   disabled?: boolean
   onChangeBounds: (nextStart: number, nextEnd: number) => void
+  /** Fired once when a bounds drag ends, so the caller can commit a full loop render. */
+  onCommitBounds?: () => void
   onSeek: (timeSec: number) => void
   onToggleBeats: () => void
 }
@@ -66,6 +68,7 @@ export function WaveformCanvas({
   showBeats,
   disabled = false,
   onChangeBounds,
+  onCommitBounds,
   onSeek,
   onToggleBeats,
 }: WaveformCanvasProps) {
@@ -530,8 +533,10 @@ export function WaveformCanvas({
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId)
     }
+    const wasBoundsDrag = drag.mode === 'start' || drag.mode === 'end' || drag.mode === 'move'
     dragRef.current = null
     setCursor('crosshair')
+    if (wasBoundsDrag) onCommitBounds?.()
   }
 
   const handlePanbarPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
