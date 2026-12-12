@@ -12,6 +12,9 @@ use super::atomics::{PlaybackAtomics, PlaybackMode};
 
 pub(crate) const ANTI_CLICK_SEC: f64 = 0.004;
 pub(super) const GARBAGE_QUEUE_CAPACITY: usize = 512;
+// Bounded spin budget before treating a full garbage ring as overflow. Spins are only
+// reached when the consumer thread is stalled, so this is the last-resort path.
+const OVERFLOW_SPIN_LIMIT: usize = 512;
 const VOLUME_TAPER_EXP: f32 = 1.6;
 const MIN_AUDITION_LEAD_SEC: f64 = 0.1;
 const MAX_AUDITION_DURATION_FRAC: f64 = 0.45;
@@ -56,6 +59,7 @@ enum RetiredBuffer {
 struct SpscGarbageRing {
     head: AtomicUsize,
     tail: AtomicUsize,
+    overflow: AtomicUsize,
     slots: [UnsafeCell<MaybeUninit<RetiredBuffer>>; GARBAGE_QUEUE_CAPACITY],
 }
 
@@ -65,8 +69,19 @@ impl SpscGarbageRing {
         Self {
             head: AtomicUsize::new(0),
             tail: AtomicUsize::new(0),
+            overflow: AtomicUsize::new(0),
             slots: std::array::from_fn(|_| UnsafeCell::new(MaybeUninit::uninit())),
         }
+    }
+
+    // Real-time safe: single lock-free atomic store, no allocation or blocking.
+    fn record_overflow(&self) {
+        self.overflow.fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    fn overflow_count(&self) -> usize {
+        self.overflow.load(Ordering::Relaxed)
     }
 
     fn try_push(&self, item: RetiredBuffer) -> Result<(), RetiredBuffer> {
@@ -115,9 +130,28 @@ unsafe impl Send for GarbageProducer {}
 
 impl GarbageProducer {
     fn retire(&self, item: RetiredBuffer) {
-        // Controller throttles unapplied commands to <= GARBAGE_QUEUE_CAPACITY / 2,
-        // so the pre-allocated ring has guaranteed free capacity in normal operation.
-        let _ = self.ring.try_push(item);
+        // The controller throttles unapplied commands to <= GARBAGE_QUEUE_CAPACITY / 2, so the
+        // ring normally has free capacity. If the consumer is stalled we spin briefly, then take
+        // the last resort: never free on the RT thread. Overflow is counted (observable via
+        // GarbageConsumer::overflow_count) and the Arc is intentionally leaked (bounded by the
+        // number of overflow events) instead of dropped inside the audio callback.
+        let mut pending = Some(item);
+        for _ in 0..OVERFLOW_SPIN_LIMIT {
+            let Some(buf) = pending.take() else {
+                return;
+            };
+            match self.ring.try_push(buf) {
+                Ok(()) => return,
+                Err(buf) => {
+                    pending = Some(buf);
+                    std::hint::spin_loop();
+                }
+            }
+        }
+        if let Some(buf) = pending {
+            self.ring.record_overflow();
+            std::mem::forget(buf);
+        }
     }
 
     fn retire_loop(&self, buf: Arc<RenderedLoop>) {
@@ -159,6 +193,11 @@ impl GarbageConsumer {
             count += 1;
         }
         count
+    }
+
+    #[cfg(test)]
+    pub(super) fn overflow_count(&self) -> usize {
+        self.ring.overflow_count()
     }
 }
 
@@ -358,7 +397,14 @@ impl AudioEngineState {
                 let target_offset_sec = match start_from_sec {
                     Some(pos) => source_sec_to_loop_offset(&buffer, pos),
                     None if self.mode == PlaybackMode::Loop => {
-                        let cur_sec = self.src_pos / buffer.sample_rate as f64;
+                        // Resume in the currently loaded loop: src_pos counts frames of the OLD
+                        // buffer, so elapsed time must be measured against its sample rate even
+                        // when the incoming buffer runs at a different rate.
+                        let old_sr = self
+                            .loop_buf
+                            .as_ref()
+                            .map_or(buffer.sample_rate, |old| old.sample_rate);
+                        let cur_sec = self.src_pos / old_sr.max(1) as f64;
                         if cur_sec.is_finite() && cur_sec < buffer.duration {
                             cur_sec.max(0.0)
                         } else {
@@ -939,6 +985,72 @@ pub(super) mod tests {
         assert_eq!(engine.src_pos, 0.0);
 
         garbage_rx.drain();
+    }
+
+    #[test]
+    fn play_loop_resume_maps_elapsed_time_through_the_old_buffers_sample_rate() {
+        let atomics = Arc::new(PlaybackAtomics::new());
+        let (garbage_tx, _garbage_rx) = garbage_queue();
+        let mut engine = AudioEngineState::new(48_000.0, 2, Arc::clone(&atomics), garbage_tx);
+
+        // Old loop: 48 kHz, 1.0 s, playhead parked at 0.5 s (frame 24_000).
+        let old_buf = Arc::new(RenderedLoop {
+            channels: vec![vec![0.0; 48_000]],
+            sample_rate: 48_000,
+            duration: 1.0,
+            source_start_sec: 0.0,
+            source_end_sec: 1.0,
+            fade_samples: 0,
+        });
+        engine.handle_command(CallbackCommand::PlayLoop {
+            buffer: Arc::clone(&old_buf),
+            start_from_sec: Some(0.0),
+        });
+        engine.src_pos = 24_000.0;
+
+        // Resume into a 44.1 kHz loop: 0.5 s elapsed must land on frame 22_050, not 22_676.
+        let new_buf = Arc::new(RenderedLoop {
+            channels: vec![vec![0.0; 44_100]],
+            sample_rate: 44_100,
+            duration: 1.0,
+            source_start_sec: 0.0,
+            source_end_sec: 1.0,
+            fade_samples: 0,
+        });
+        engine.handle_command(CallbackCommand::PlayLoop {
+            buffer: new_buf,
+            start_from_sec: None,
+        });
+        assert!(
+            (engine.src_pos - 22_050.0).abs() < 1.0,
+            "expected resume at 44.1 kHz frame 22_050, got {}",
+            engine.src_pos
+        );
+    }
+
+    #[test]
+    fn garbage_ring_overflow_never_frees_on_rt_thread_and_is_counted() {
+        let (producer, consumer) = garbage_queue();
+        let mut weak_refs = Vec::with_capacity(GARBAGE_QUEUE_CAPACITY + 8);
+
+        for _ in 0..(GARBAGE_QUEUE_CAPACITY + 8) {
+            let buf = make_test_loop(64);
+            weak_refs.push(Arc::downgrade(&buf));
+            producer.retire_loop(buf);
+        }
+
+        let drained = consumer.drain();
+        assert_eq!(drained, GARBAGE_QUEUE_CAPACITY);
+        assert_eq!(consumer.overflow_count(), 8);
+
+        // Drained items were freed off the RT thread; overflowed items were leaked, so their
+        // Arcs still hold strong_count == 1 and were never dropped on the producing thread.
+        for weak in weak_refs.iter().take(GARBAGE_QUEUE_CAPACITY) {
+            assert_eq!(weak.strong_count(), 0);
+        }
+        for weak in weak_refs.iter().skip(GARBAGE_QUEUE_CAPACITY) {
+            assert_eq!(weak.strong_count(), 1, "overflowed buffer must not be freed on RT thread");
+        }
     }
 
     #[test]
