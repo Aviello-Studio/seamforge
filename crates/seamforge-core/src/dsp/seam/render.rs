@@ -89,6 +89,11 @@ fn build_curve_weights(fade_samples: usize, curve: CrossfadeCurve) -> Vec<(f64, 
         .collect()
 }
 
+// Dual-band crossfade engages only when the sub-bass is phase-coherent AND loud enough
+// relative to the full band; otherwise a plain crossfade keeps the low end honest.
+const DUAL_BAND_CORR_MIN: f64 = 0.55;
+const DUAL_BAND_RMS_RATIO_MIN: f64 = 0.08;
+
 fn should_use_dual_band(
     tail_low: &[f32],
     head_low: &[f32],
@@ -99,7 +104,7 @@ fn should_use_dual_band(
     let full_stats = pearson_and_rms(tail_full, head_full);
     let low_rms = 0.5 * (low_stats.rms_a + low_stats.rms_b);
     let full_rms = (0.5 * (full_stats.rms_a + full_stats.rms_b)).max(1e-6);
-    low_stats.corr >= 0.55 && low_rms >= 0.08 * full_rms
+    low_stats.corr >= DUAL_BAND_CORR_MIN && low_rms >= DUAL_BAND_RMS_RATIO_MIN * full_rms
 }
 
 #[derive(Debug, Clone, Copy)]

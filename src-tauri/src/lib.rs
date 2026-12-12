@@ -662,6 +662,158 @@ mod tests {
         })
     }
 
+    fn sorted_keys(value: &serde_json::Value) -> Vec<String> {
+        let mut keys: Vec<String> = value
+            .as_object()
+            .expect("DTO must serialize as an object")
+            .keys()
+            .cloned()
+            .collect();
+        keys.sort();
+        keys
+    }
+
+    /// Guards the hand-mirrored frontend contract in src/api/types.ts: if a Rust field is
+    /// renamed or a serde attribute changes, this test fails and points at the TS interface
+    /// that has to be updated in lockstep.
+    #[test]
+    fn ipc_dto_serialization_matches_the_frontend_camel_case_contract() {
+        use crate::dsp::{AnalysisRegime, CandidateDiagnostics, LoopCandidate, SeamMetrics};
+        use crate::playback::PlaybackState;
+
+        let summary = AudioData {
+            channels: vec![vec![0.0f32; 8]],
+            sample_rate: 48_000,
+            duration: 8.0 / 48_000.0,
+            file_name: "t.wav".to_string(),
+            file_path: "t.wav".to_string(),
+            bit_depth: Some(16),
+            format_label: "WAV".to_string(),
+        }
+        .summary(4);
+        assert_eq!(
+            sorted_keys(&serde_json::to_value(&summary).unwrap()),
+            vec![
+                "bitDepth", "channels", "duration", "fileName", "filePath", "formatLabel",
+                "peaks", "sampleRate"
+            ]
+        );
+
+        let export = ExportResult {
+            files: vec!["loop.wav".to_string()],
+            loop_start_sample: 0,
+            loop_length_samples: 8,
+            sample_rate: 48_000,
+        };
+        assert_eq!(
+            sorted_keys(&serde_json::to_value(&export).unwrap()),
+            vec!["files", "loopLengthSamples", "loopStartSample", "sampleRate"]
+        );
+
+        let candidate = LoopCandidate {
+            id: 1,
+            start: 0.0,
+            end: 1.0,
+            loop_duration: 1.0,
+            confidence: 90,
+            crossfade_ms: 40.0,
+            curve: CrossfadeCurve::EqualPower,
+            bars: Some(4),
+            diagnostics: CandidateDiagnostics {
+                harmony: 0.5,
+                recurrence: 0.5,
+                rhythm: 0.5,
+                phase: 0.5,
+                timbre: 0.5,
+            },
+            seam_metrics: SeamMetrics::default(),
+            bar_phase: 0,
+        };
+        let candidate_value = serde_json::to_value(&candidate).unwrap();
+        assert_eq!(
+            sorted_keys(&candidate_value),
+            vec![
+                "barPhase", "bars", "confidence", "crossfadeMs", "curve", "diagnostics", "end",
+                "id", "loopDuration", "seamMetrics", "start"
+            ]
+        );
+        assert_eq!(
+            sorted_keys(candidate_value.get("diagnostics").unwrap()),
+            vec!["harmony", "phase", "recurrence", "rhythm", "timbre"]
+        );
+        assert_eq!(
+            sorted_keys(candidate_value.get("seamMetrics").unwrap()),
+            vec![
+                "barPhaseErr", "beatJitterMs", "energyJumpDb", "spectralDist", "subBassCorr",
+                "vocalCutRisk"
+            ]
+        );
+
+        let analysis = AnalysisResult {
+            bpm: 120.0,
+            beats_per_bar: 4,
+            beat_times: vec![0.5],
+            candidates: vec![candidate],
+            downbeat_offset: 0,
+            regime: AnalysisRegime::Metered,
+            meter_confidence: 0.9,
+            bpm_confidence: 0.9,
+            duration_sec: 1.0,
+            sample_rate: 48_000,
+        };
+        assert_eq!(
+            sorted_keys(&serde_json::to_value(&analysis).unwrap()),
+            vec![
+                "beatTimes", "beatsPerBar", "bpm", "bpmConfidence", "candidates",
+                "downbeatOffset", "durationSec", "meterConfidence", "regime", "sampleRate"
+            ]
+        );
+
+        let preview = SeamPreviewData {
+            tail: vec![0.0],
+            head: vec![0.0],
+            blended: vec![0.0],
+            crossfade_start_ratio: 0.2,
+            crossfade_end_ratio: 0.8,
+            phase_correlation: 0.9,
+            seam_continuity: 0.9,
+            loop_duration: 1.0,
+        };
+        assert_eq!(
+            sorted_keys(&serde_json::to_value(&preview).unwrap()),
+            vec![
+                "blended", "crossfadeEndRatio", "crossfadeStartRatio", "head", "loopDuration",
+                "phaseCorrelation", "seamContinuity", "tail"
+            ]
+        );
+
+        let playback = PlaybackState {
+            playing: false,
+            mode: crate::playback::PlaybackMode::Idle,
+            position_sec: 0.0,
+            loop_offset_sec: 0.0,
+            loop_duration_sec: 0.0,
+            audio_available: true,
+            audio_error: None,
+        };
+        assert_eq!(
+            sorted_keys(&serde_json::to_value(&playback).unwrap()),
+            vec![
+                "audioAvailable", "audioError", "loopDurationSec", "loopOffsetSec", "mode",
+                "playing", "positionSec"
+            ]
+        );
+
+        let progress = AnalysisProgressEvent {
+            progress: 0.5,
+            stage: "features".to_string(),
+        };
+        assert_eq!(
+            sorted_keys(&serde_json::to_value(&progress).unwrap()),
+            vec!["progress", "stage"]
+        );
+    }
+
     #[test]
     fn session_generation_rejects_stale_commits_after_trim_reload_or_clear() {
         let mut session = SessionState::default();
