@@ -146,13 +146,16 @@ function App() {
   } = session
 
   // Bounds drags and region selections commit a full render on pointer-up with the final
-  // bounds, so playback never starts from a render left stale by preview-only debounced syncs.
+  // bounds, so playback and export never use a render left stale by preview-only debounced syncs.
   const handleBoundsCommit = useCallback(
     (nextStart: number, nextEnd: number) => {
-      const fadeMs = clamp(crossfadeMs, MIN_CROSSFADE_MS, computeMaxCrossfadeMs(nextStart, nextEnd))
-      void syncSeamNow(nextStart, nextEnd, fadeMs, curve)
+      if (!audio) return
+      const s = clamp(nextStart, 0, Math.max(0, audio.duration - MIN_LOOP_GAP_SEC))
+      const e = clamp(nextEnd, s + MIN_LOOP_GAP_SEC, audio.duration)
+      const fadeMs = clamp(crossfadeMs, MIN_CROSSFADE_MS, computeMaxCrossfadeMs(s, e))
+      void syncSeamNow(s, e, fadeMs, curve)
     },
-    [crossfadeMs, curve, syncSeamNow],
+    [audio, crossfadeMs, curve, syncSeamNow],
   )
 
   const reportPlaybackError = useCallback(
@@ -372,16 +375,13 @@ function App() {
 
   const handleCancelTrim = async () => {
     // Best-effort teardown when dismissing the trim modal.
+    // Staging pending_audio preserves the active rendered_loop in SessionState, so cancelling
+    // leaves the previous track immediately playable and exportable without re-rendering.
     resetTransport()
     await pausePlayback().catch(() => undefined)
     await cancelTrim().catch(() => undefined)
     dispatch({ type: 'TRIM_CANCELLED' })
     setStatus(audio ? t.statusTrimCancelled : t.statusReady)
-    // Staging the dropped file cleared the backend's rendered loop; restore it for the
-    // remaining active audio so transport playback keeps working after cancelling the trim.
-    if (audio) {
-      void syncSeamNow(start, end, effectiveCrossfadeMs, curve)
-    }
   }
 
   const handleConfirmTrim = async (trimStart: number, trimEnd: number) => {
@@ -470,20 +470,27 @@ function App() {
     }
   }
 
+  const isLoopPlaying = isPlaying && playbackMode === 'loop'
+
   const handleChangeStart = (nextStart: number) => {
-    updateBounds(Math.min(nextStart, end - MIN_LOOP_GAP_SEC), end)
+    updateBounds(Math.min(nextStart, end - MIN_LOOP_GAP_SEC), end, isLoopPlaying)
   }
 
   const handleChangeEnd = (nextEnd: number) => {
-    updateBounds(start, Math.max(nextEnd, start + MIN_LOOP_GAP_SEC))
+    updateBounds(start, Math.max(nextEnd, start + MIN_LOOP_GAP_SEC), isLoopPlaying)
   }
 
   const handleSnapBoundary = async (which: 'start' | 'end') => {
     if (!audio) return
     try {
       const snapped = await snapToZeroCrossing(which === 'start' ? start : end, which === 'end')
-      if (which === 'start') handleChangeStart(snapped)
-      else handleChangeEnd(snapped)
+      const nextStart = which === 'start' ? Math.min(snapped, end - MIN_LOOP_GAP_SEC) : start
+      const nextEnd = which === 'end' ? Math.max(snapped, start + MIN_LOOP_GAP_SEC) : end
+      const s = clamp(nextStart, 0, Math.max(0, audio.duration - MIN_LOOP_GAP_SEC))
+      const e = clamp(nextEnd, s + MIN_LOOP_GAP_SEC, audio.duration)
+      const nextFade = clamp(crossfadeMs, MIN_CROSSFADE_MS, computeMaxCrossfadeMs(s, e))
+      dispatch({ type: 'BOUNDS_CHANGED', start: s, end: e, crossfadeMs: nextFade })
+      void syncSeamNow(s, e, nextFade, curve)
       flashStatus(t.statusSnappedZeroCrossing, 2200)
     } catch (error) {
       flashStatus(`${t.errorSnapPrefix}: ${parseBackendError(error).message}`, 4000)
@@ -494,6 +501,11 @@ function App() {
     const clamped = clamp(ms, MIN_CROSSFADE_MS, maxCrossfadeMs)
     dispatch({ type: 'CROSSFADE_CHANGED', crossfadeMs: clamped })
     scheduleSeamSync(start, end, clamped, curve)
+  }
+
+  const handleCommitCrossfade = (ms: number) => {
+    const clamped = clamp(ms, MIN_CROSSFADE_MS, maxCrossfadeMs)
+    void syncSeamNow(start, end, clamped, curve)
   }
 
   const handleChangeCurve = (nextCurve: CrossfadeCurve) => {
@@ -515,6 +527,11 @@ function App() {
       }
       setExporting(true)
       setStatus(t.statusExportWriting)
+      // Preview-only boundary/crossfade edits leave the committed render stale; flush before export.
+      if (isSeamRenderPending()) {
+        const synced = await syncSeamNow(start, end, effectiveCrossfadeMs, curve)
+        if (!synced) return
+      }
       const result = await exportLoop(outputPath, exportFormat, exportMode)
       if (result.files.length > 1) {
         const names = result.files.map(fileNameFromPath).join(' + ')
@@ -538,7 +555,21 @@ function App() {
     } finally {
       setExporting(false)
     }
-  }, [audio, exportFormat, exportMode, exporting, flashStatus, setStatus, t])
+  }, [
+    audio,
+    curve,
+    effectiveCrossfadeMs,
+    end,
+    exportFormat,
+    exportMode,
+    exporting,
+    flashStatus,
+    isSeamRenderPending,
+    setStatus,
+    start,
+    syncSeamNow,
+    t,
+  ])
 
   useShortcuts({
     blocked: Boolean(pendingAudio) || confirmAction !== null || showShortcuts,
@@ -550,6 +581,7 @@ function App() {
     auditionSeam: () => void handleAuditionSeam(),
     toggleMute: handleToggleMute,
     selectCandidate: (candidate) => void handleSelectCandidate(candidate),
+    openHelp: () => setShowShortcuts(true),
   })
 
   return (
@@ -608,6 +640,7 @@ function App() {
                 onChangeEnd={handleChangeEnd}
                 onSnapBoundary={(which) => void handleSnapBoundary(which)}
                 onChangeCrossfade={handleChangeCrossfade}
+                onCommitCrossfade={handleCommitCrossfade}
                 onChangeCurve={handleChangeCurve}
               />
             </div>

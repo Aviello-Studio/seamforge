@@ -18,7 +18,10 @@ export function ShortcutsDialog({ onClose }: ShortcutsDialogProps) {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.code === 'Escape') {
+      if (
+        event.code === 'Escape' ||
+        (event.key === '?' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat)
+      ) {
         event.preventDefault()
         event.stopPropagation()
         onClose()

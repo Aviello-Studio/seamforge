@@ -28,6 +28,8 @@ export interface SeamInspectorProps {
   onChangeEnd: (nextEnd: number) => void
   onSnapBoundary: (which: 'start' | 'end') => void
   onChangeCrossfade: (ms: number) => void
+  /** Fired when the user finishes adjusting the crossfade slider (pointer-up, key-up, blur). */
+  onCommitCrossfade?: (ms: number) => void
   onChangeCurve: (curve: CrossfadeCurve) => void
 }
 
@@ -225,13 +227,21 @@ export function SeamInspector({
   onChangeEnd,
   onSnapBoundary,
   onChangeCrossfade,
+  onCommitCrossfade,
   onChangeCurve,
 }: SeamInspectorProps) {
   const { t } = useI18n()
   const scopeWrapRef = useRef<HTMLDivElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const crossfadeDirtyRef = useRef(false)
   const size = useElementSize(scopeWrapRef)
   const [fineTuneOpen, setFineTuneOpen] = useState(defaultFineTuneOpen)
+
+  const commitCrossfadeIfDirty = (ms: number) => {
+    if (!crossfadeDirtyRef.current) return
+    crossfadeDirtyRef.current = false
+    onCommitCrossfade?.(ms)
+  }
 
   const maxMs = computeMaxCrossfadeMs(start, end)
   const clampedCrossfade = clamp(Math.round(crossfadeMs), MIN_CROSSFADE_MS, maxMs)
@@ -504,7 +514,13 @@ export function SeamInspector({
                 value={clampedCrossfade}
                 disabled={disabled}
                 style={{ '--range-progress': `${crossfadePct.toFixed(1)}%` } as React.CSSProperties}
-                onChange={(event) => onChangeCrossfade(Number(event.target.value))}
+                onChange={(event) => {
+                  crossfadeDirtyRef.current = true
+                  onChangeCrossfade(Number(event.target.value))
+                }}
+                onPointerUp={(event) => commitCrossfadeIfDirty(Number(event.currentTarget.value))}
+                onKeyUp={(event) => commitCrossfadeIfDirty(Number(event.currentTarget.value))}
+                onBlur={(event) => commitCrossfadeIfDirty(Number(event.currentTarget.value))}
               />
             </div>
 

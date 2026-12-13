@@ -136,10 +136,9 @@ impl SeamForgeEngine {
             format_label: meta.format_label,
         };
         let summary = data.summary(DEFAULT_WAVEFORM_BUCKETS);
+        // Parity with desktop SessionState: staging pending_audio leaves active_audio untouched,
+        // so rendered_loop stays valid if the user cancels trim; apply_trim/clear_audio clear it.
         self.pending_audio = Some(data);
-        // Parity with the desktop SessionState: a newly staged file invalidates the previously
-        // rendered loop so no stale render can be played or exported while trimming.
-        self.rendered_loop = None;
         self.pending_export_files.clear();
         Ok(summary)
     }
@@ -531,6 +530,27 @@ mod tests {
             engine.pending_export_files.is_empty(),
             "load_pcm must clear stale pending_export_files"
         );
+        assert!(
+            engine.rendered_loop.is_some(),
+            "staging a new file must preserve the active rendered_loop until apply_trim"
+        );
+        engine.cancel_trim();
+        assert!(engine.pending_audio.is_none());
+        assert!(
+            engine.rendered_loop.is_some(),
+            "cancelling trim must leave the active rendered_loop playable and exportable"
+        );
+        engine
+            .load_pcm(
+                &planar,
+                2,
+                sr,
+                "next.wav".to_string(),
+                "next.wav".to_string(),
+                "WAV".to_string(),
+                Some(24),
+            )
+            .expect("re-stage second track");
 
         // Verify clear_audio clears everything.
         engine.apply_trim(0.0, 1.0).expect("trim second track");

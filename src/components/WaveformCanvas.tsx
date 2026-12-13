@@ -495,6 +495,7 @@ export function WaveformCanvas({
     const mode = hitTestMode(x, y)
     if (!mode) return
 
+    const originTime = clamp(xToTimeAt(x, width), 0, duration)
     event.currentTarget.setPointerCapture(event.pointerId)
     dragRef.current = {
       mode,
@@ -502,7 +503,7 @@ export function WaveformCanvas({
       originX: x,
       originStart: start,
       originEnd: end,
-      originTime: xToTimeAt(x, width),
+      originTime,
       lastBounds: null,
     }
 
@@ -510,8 +511,9 @@ export function WaveformCanvas({
       setCursor('grabbing')
     } else if (mode === 'start' || mode === 'end') {
       setCursor('ew-resize')
-    } else if (mode === 'seek') {
-      onSeek(clamp(xToTimeAt(x, width), 0, duration))
+    } else if (mode === 'seek' && disabled) {
+      // While region selection is disabled (during analysis), seek immediately on press.
+      onSeek(originTime)
       drawOverlay()
     }
   }
@@ -545,24 +547,29 @@ export function WaveformCanvas({
       onChangeBounds(drag.originStart, nextEnd)
       drag.lastBounds = [drag.originStart, nextEnd]
     } else if (drag.mode === 'move') {
-      const deltaSec = ((x - drag.originX) / plotWidth) * viewDuration
+      const movePlotWidth = Math.max(1, width - PAD_X * 2)
+      const deltaSec = ((x - drag.originX) / movePlotWidth) * viewDuration
       const span = drag.originEnd - drag.originStart
       const nextStart = clamp(drag.originStart + deltaSec, 0, Math.max(0, duration - span))
       onChangeBounds(nextStart, nextStart + span)
       drag.lastBounds = [nextStart, nextStart + span]
     } else if (drag.mode === 'seek') {
+      const clampedTime = clamp(xToTimeAt(x, width), 0, duration)
       // Promote the plain seek click into a region-selection drag past the threshold.
       if (!disabled && Math.abs(x - drag.originX) > SELECT_THRESHOLD_PX) {
         drag.mode = 'select'
-        selectBandRef.current = { from: drag.originTime, to: xToTimeAt(x, width) }
-      }
-      if (drag.mode === 'seek') {
-        onSeek(clamp(xToTimeAt(x, width), 0, duration))
+        selectBandRef.current = { from: drag.originTime, to: clampedTime }
+        drawOverlay()
+      } else if (disabled) {
+        onSeek(clampedTime)
         drawOverlay()
       }
     } else if (drag.mode === 'select') {
       const band = selectBandRef.current
-      selectBandRef.current = { from: band?.from ?? drag.originTime, to: xToTimeAt(x, width) }
+      selectBandRef.current = {
+        from: band?.from ?? drag.originTime,
+        to: clamp(xToTimeAt(x, width), 0, duration),
+      }
       drawOverlay()
     }
   }
@@ -575,6 +582,7 @@ export function WaveformCanvas({
     }
     const finalMode = drag.mode
     const lastBounds = drag.lastBounds
+    const originTime = drag.originTime
     const band = selectBandRef.current
     selectBandRef.current = null
     dragRef.current = null
@@ -582,13 +590,37 @@ export function WaveformCanvas({
     drawOverlay()
 
     if (finalMode === 'select' && band) {
-      const selStart = Math.min(band.from, band.to)
-      const selEnd = Math.max(band.from, band.to)
+      const selStart = clamp(Math.min(band.from, band.to), 0, duration)
+      const selEnd = clamp(Math.max(band.from, band.to), 0, duration)
       if (selEnd - selStart >= MIN_LOOP_GAP_SEC) {
         onChangeBounds(selStart, selEnd)
         onCommitBounds?.(selStart, selEnd)
       }
+    } else if (finalMode === 'seek' && !disabled) {
+      // Plain click outside handles seeks on release so starting a region drag never jumps audio.
+      onSeek(originTime)
+      drawOverlay()
     } else if (finalMode !== 'seek' && lastBounds) {
+      onCommitBounds?.(lastBounds[0], lastBounds[1])
+    }
+  }
+
+  const cancelDrag = (event: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current
+    if (!drag || drag.pointerId !== event.pointerId) return
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId)
+    }
+    const finalMode = drag.mode
+    const lastBounds = drag.lastBounds
+    selectBandRef.current = null
+    dragRef.current = null
+    setCursor('crosshair')
+    drawOverlay()
+
+    // Aborted region selections discard the band without altering loop bounds. Handle drags
+    // already updated React state during pointerMove, so commit their last bounds to stay in sync.
+    if (finalMode !== 'select' && finalMode !== 'seek' && lastBounds) {
       onCommitBounds?.(lastBounds[0], lastBounds[1])
     }
   }
@@ -764,7 +796,7 @@ export function WaveformCanvas({
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={endDrag}
-          onPointerCancel={endDrag}
+          onPointerCancel={cancelDrag}
         >
           <canvas ref={baseCanvasRef} className="waveform-canvas" />
           <canvas ref={overlayCanvasRef} className="waveform-overlay" aria-hidden="true" />

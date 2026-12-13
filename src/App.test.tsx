@@ -598,4 +598,141 @@ describe('App behavioral contracts (happy-dom)', () => {
     expect(screen.queryByRole('alertdialog')).toBeNull()
     expect(document.activeElement).toBe(clearTrigger)
   })
+
+  it('flushes pending boundary/crossfade edits before export even within the 45 ms debounce window', async () => {
+    backendMocks.pickAudioFile.mockResolvedValue(SAMPLE_AUDIO.filePath)
+    backendMocks.pickSaveWavPath.mockResolvedValue('C:/tracks/out.wav')
+    backendMocks.exportLoop.mockResolvedValue({
+      files: ['C:/tracks/out.wav'],
+      loopStartSample: 0,
+      loopLengthSamples: 480000,
+      sampleRate: 48000,
+    })
+
+    const callOrder: string[] = []
+    backendMocks.updateLoopParams.mockImplementation(async () => {
+      callOrder.push('updateLoopParams')
+      return SAMPLE_PREVIEW
+    })
+    backendMocks.exportLoop.mockImplementation(async () => {
+      callOrder.push('exportLoop')
+      return {
+        files: ['C:/tracks/out.wav'],
+        loopStartSample: 0,
+        loopLengthSamples: 480000,
+        sampleRate: 48000,
+      }
+    })
+
+    renderApp()
+
+    fireEvent.click(screen.getByRole('button', { name: /Choose file/i }))
+    const trimDialog = await screen.findByRole('dialog', { name: 'Trim source file' })
+    fireEvent.click(within(trimDialog).getByRole('button', { name: 'Use full file' }))
+    await screen.findByRole('region', { name: 'Seam inspector' })
+
+    callOrder.length = 0
+    const seamRegion = screen.getByRole('region', { name: 'Seam inspector' })
+    fireEvent.click(within(seamRegion).getByRole('button', { name: /Fine-tune/i }))
+    const startNudgeGroup = within(seamRegion).getByRole('group', { name: 'Fine-adjust start' })
+    fireEvent.click(within(startNudgeGroup).getByRole('button', { name: '+10' }))
+
+    // Immediately trigger export before the 45 ms debounce timer fires.
+    fireEvent.keyDown(window, { key: 's', code: 'KeyS', ctrlKey: true })
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(callOrder).toEqual(['updateLoopParams', 'exportLoop'])
+    expect(backendMocks.updateLoopParams).toHaveBeenLastCalledWith(0.01, 20, 40, 'equalPower')
+  })
+
+  it('commits live loop updates when nudging during playback or releasing the crossfade slider', async () => {
+    backendMocks.pickAudioFile.mockResolvedValue(SAMPLE_AUDIO.filePath)
+    const playingLoop: PlaybackState = {
+      playing: true,
+      mode: 'loop',
+      positionSec: 0,
+      loopOffsetSec: 0,
+      loopDurationSec: 20,
+      audioAvailable: true,
+      audioError: null,
+    }
+    backendMocks.playLoop.mockResolvedValue(playingLoop)
+    backendMocks.getPlaybackState.mockResolvedValue(playingLoop)
+    renderApp()
+
+    fireEvent.click(screen.getByRole('button', { name: /Choose file/i }))
+    const trimDialog = await screen.findByRole('dialog', { name: 'Trim source file' })
+    fireEvent.click(within(trimDialog).getByRole('button', { name: 'Use full file' }))
+    await screen.findByRole('region', { name: 'Seam inspector' })
+
+    fireEvent.click(screen.getByRole('button', { name: /Play/i }))
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(backendMocks.updateLoopParams).toHaveBeenCalledTimes(1)
+
+    const seamRegion = screen.getByRole('region', { name: 'Seam inspector' })
+    fireEvent.click(within(seamRegion).getByRole('button', { name: /Fine-tune/i }))
+    const startNudgeGroup = within(seamRegion).getByRole('group', { name: 'Fine-adjust start' })
+    fireEvent.click(within(startNudgeGroup).getByRole('button', { name: '+10' }))
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 80))
+    })
+    expect(backendMocks.updateLoopParams).toHaveBeenCalledTimes(2)
+    expect(backendMocks.updateLoopParams).toHaveBeenLastCalledWith(0.01, 20, 40, 'equalPower')
+
+    // Dragging the crossfade slider previews during drag and commits on pointer-up.
+    const slider = within(seamRegion).getByRole('slider')
+    fireEvent.change(slider, { target: { value: '120' } })
+    fireEvent.pointerUp(slider)
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(backendMocks.updateLoopParams).toHaveBeenCalledTimes(3)
+    expect(backendMocks.updateLoopParams).toHaveBeenLastCalledWith(0.01, 20, 120, 'equalPower')
+  })
+
+  it('toggles the shortcuts help dialog with the ? key and clamps/cancels waveform region drags', async () => {
+    backendMocks.pickAudioFile.mockResolvedValue(SAMPLE_AUDIO.filePath)
+    const { container } = renderApp()
+
+    // ? opens the shortcuts dialog even before a file is loaded, and ? / Escape closes it.
+    fireEvent.keyDown(window, { key: '?', code: 'Slash', shiftKey: true })
+    expect(await screen.findByRole('dialog', { name: 'Keyboard shortcuts' })).toBeTruthy()
+    fireEvent.keyDown(window, { key: '?', code: 'Slash', shiftKey: true })
+    expect(screen.queryByRole('dialog', { name: 'Keyboard shortcuts' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /Choose file/i }))
+    const trimDialog = await screen.findByRole('dialog', { name: 'Trim source file' })
+    fireEvent.click(within(trimDialog).getByRole('button', { name: 'Use full file' }))
+    await screen.findByRole('region', { name: 'Seam inspector' })
+
+    const stage = container.querySelector('.waveform-stage') as HTMLDivElement
+    mockElementRect(stage, 424, 240)
+    stubPointerCapture(stage)
+
+    // Pointer-cancel mid-selection discards the band without committing a render.
+    const callsBefore = backendMocks.updateLoopParams.mock.calls.length
+    fireEvent.pointerDown(stage, { button: 0, pointerId: 2, clientX: 52, clientY: 80 })
+    fireEvent.pointerMove(stage, { pointerId: 2, clientX: 252, clientY: 80 })
+    fireEvent.pointerCancel(stage, { pointerId: 2, clientX: 252, clientY: 80 })
+    expect(backendMocks.updateLoopParams).toHaveBeenCalledTimes(callsBefore)
+
+    // Dragging beyond canvas edges clamps committed bounds to [0, duration] without seeking first.
+    fireEvent.pointerDown(stage, { button: 0, pointerId: 3, clientX: -40, clientY: 80 })
+    fireEvent.pointerMove(stage, { pointerId: 3, clientX: 500, clientY: 80 })
+    fireEvent.pointerUp(stage, { pointerId: 3, clientX: 500, clientY: 80 })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(backendMocks.seekPlayback).not.toHaveBeenCalled()
+    expect(backendMocks.updateLoopParams).toHaveBeenLastCalledWith(0, 20, 40, 'equalPower')
+  })
 })

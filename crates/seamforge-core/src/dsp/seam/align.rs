@@ -37,9 +37,16 @@ impl SeamContext<'_> {
 // coherence a longer one, and low coherence the longest fade within each material class.
 const FADE_CORR_HIGH: f64 = 0.85;
 const FADE_CORR_MED: f64 = 0.55;
+const FADE_CORR_HIGH_SPAN: f64 = 1.0 - FADE_CORR_HIGH;
+const FADE_CORR_MED_SPAN: f64 = FADE_CORR_HIGH - FADE_CORR_MED;
+const FADE_CORR_LOW_SPAN: f64 = FADE_CORR_MED + 1.0;
+
 // Ambient material uses wider bands because continuous passages tolerate long fades.
 const FADE_CORR_AMB_HIGH: f64 = 0.82;
 const FADE_CORR_AMB_MED: f64 = 0.45;
+const FADE_CORR_AMB_HIGH_SPAN: f64 = 1.0 - FADE_CORR_AMB_HIGH;
+const FADE_CORR_AMB_MED_SPAN: f64 = FADE_CORR_AMB_HIGH - FADE_CORR_AMB_MED;
+const FADE_CORR_AMB_LOW_SPAN: f64 = FADE_CORR_AMB_MED + 1.0;
 
 #[derive(Clone, Copy)]
 pub(super) struct AdaptiveFadeConfig {
@@ -54,26 +61,29 @@ impl AdaptiveFadeConfig {
         let period_sec = period_samples as f64 / sr;
         let raw_xf_ms = if self.is_percussive {
             if corr_in >= FADE_CORR_HIGH {
-                10.0 + (1.0 - corr_in) / 0.15 * 10.0
+                10.0 + (1.0 - corr_in) / FADE_CORR_HIGH_SPAN * 10.0
             } else if corr_in >= FADE_CORR_MED {
-                20.0 + (FADE_CORR_HIGH - corr_in) / 0.30 * 22.0
+                20.0 + (FADE_CORR_HIGH - corr_in) / FADE_CORR_MED_SPAN * 22.0
             } else {
-                42.0 + (FADE_CORR_MED - corr_in.clamp(-1.0, FADE_CORR_MED)) / 1.55 * 36.0
+                42.0 + (FADE_CORR_MED - corr_in.clamp(-1.0, FADE_CORR_MED)) / FADE_CORR_LOW_SPAN * 36.0
             }
         } else if self.is_long_ambient {
             if corr_in >= FADE_CORR_AMB_HIGH {
-                150.0 + (1.0 - corr_in) / 0.18 * 120.0
+                150.0 + (1.0 - corr_in) / FADE_CORR_AMB_HIGH_SPAN * 120.0
             } else if corr_in >= FADE_CORR_AMB_MED {
-                260.0 + (FADE_CORR_AMB_HIGH - corr_in) / 0.37 * 260.0
+                260.0 + (FADE_CORR_AMB_HIGH - corr_in) / FADE_CORR_AMB_MED_SPAN * 260.0
             } else {
-                480.0 + (FADE_CORR_AMB_MED - corr_in.clamp(-1.0, FADE_CORR_AMB_MED)) / 1.45 * 400.0
+                480.0
+                    + (FADE_CORR_AMB_MED - corr_in.clamp(-1.0, FADE_CORR_AMB_MED))
+                        / FADE_CORR_AMB_LOW_SPAN
+                        * 400.0
             }
         } else if corr_in >= FADE_CORR_HIGH {
-            18.0 + (1.0 - corr_in) / 0.15 * 22.0
+            18.0 + (1.0 - corr_in) / FADE_CORR_HIGH_SPAN * 22.0
         } else if corr_in >= FADE_CORR_MED {
-            40.0 + (FADE_CORR_HIGH - corr_in) / 0.30 * 50.0
+            40.0 + (FADE_CORR_HIGH - corr_in) / FADE_CORR_MED_SPAN * 50.0
         } else {
-            90.0 + (FADE_CORR_MED - corr_in.clamp(-1.0, FADE_CORR_MED)) / 1.55 * 80.0
+            90.0 + (FADE_CORR_MED - corr_in.clamp(-1.0, FADE_CORR_MED)) / FADE_CORR_LOW_SPAN * 80.0
         };
         let period_cap_factor = if self.is_long_ambient { 220.0 } else { 140.0 };
         let max_xf_ms = (period_sec * period_cap_factor).clamp(10.0, self.cap_ms);

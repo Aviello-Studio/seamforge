@@ -53,7 +53,12 @@ export interface PlaybackTransportOptions {
   loopDuration: number
   hasAudio: boolean
   isSeamRenderPending: () => boolean
-  syncSeamNow: (start: number, end: number, fadeMs: number, curve: CrossfadeCurve) => Promise<void>
+  syncSeamNow: (
+    start: number,
+    end: number,
+    fadeMs: number,
+    curve: CrossfadeCurve,
+  ) => Promise<boolean>
   /** Composes the localized status text for playback errors. */
   reportPlaybackError: (message: string) => void
   /** Composes the localized transient status for seam-audition errors. */
@@ -208,7 +213,13 @@ export function usePlaybackTransport(options: PlaybackTransportOptions): Playbac
       } else {
         // Preview-only boundary syncs leave the committed render stale; finish it before playing.
         if (opts.isSeamRenderPending()) {
-          await opts.syncSeamNow(opts.start, opts.end, opts.effectiveCrossfadeMs, opts.curve)
+          const synced = await opts.syncSeamNow(
+            opts.start,
+            opts.end,
+            opts.effectiveCrossfadeMs,
+            opts.curve,
+          )
+          if (!synced) return
         }
         const from =
           playheadRef.current >= opts.start && playheadRef.current < opts.end
@@ -227,7 +238,13 @@ export function usePlaybackTransport(options: PlaybackTransportOptions): Playbac
     try {
       // Preview-only boundary syncs leave the committed render stale; finish it before auditioning.
       if (opts.isSeamRenderPending()) {
-        await opts.syncSeamNow(opts.start, opts.end, opts.effectiveCrossfadeMs, opts.curve)
+        const synced = await opts.syncSeamNow(
+          opts.start,
+          opts.end,
+          opts.effectiveCrossfadeMs,
+          opts.curve,
+        )
+        if (!synced) return
       }
       applyPlaybackState(await auditionSeam(DEFAULT_AUDITION_LEAD_SEC))
       opts.onAuditionSuccess()

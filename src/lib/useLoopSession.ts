@@ -271,33 +271,37 @@ export function useLoopSession(onSeamError: (message: string) => void) {
   )
 
   // Full render + playback-buffer commit. Clears the stale-render flag on success.
+  // Returns true when this request committed cleanly (or outside Tauri), false if failed/superseded.
   const syncSeamNow = useCallback(
     async (
       nextStart: number,
       nextEnd: number,
       nextFadeMs: number,
       nextCurve: CrossfadeCurve,
-    ) => {
+    ): Promise<boolean> => {
       clearSeamTimer()
-      if (!isTauriRuntime()) return
+      if (!isTauriRuntime()) return true
       const reqId = seamSeq.next()
       try {
         const preview = await updateLoopParams(nextStart, nextEnd, nextFadeMs, nextCurve)
         if (seamSeq.isCurrent(reqId)) {
           seamRenderPendingRef.current = false
           dispatch({ type: 'SEAM_PREVIEW_UPDATED', preview })
+          return true
         }
+        return false
       } catch (error) {
         if (seamSeq.isCurrent(reqId)) {
           onSeamErrorRef.current(parseBackendError(error).message)
         }
+        return false
       }
     },
     [clearSeamTimer, seamSeq],
   )
 
   // Metrics-only sync for debounced boundary drags: avoids the full loop-render cost per tick.
-  // Leaves the committed render stale until a full sync runs (before playback or on drag end).
+  // Leaves the committed render stale until a full sync runs (before playback, export, or on drag end).
   const syncPreviewOnly = useCallback(
     async (
       nextStart: number,
@@ -324,14 +328,27 @@ export function useLoopSession(onSeamError: (message: string) => void) {
   )
 
   const scheduleSeamSync = useCallback(
-    (nextStart: number, nextEnd: number, nextFadeMs: number, nextCurve: CrossfadeCurve) => {
+    (
+      nextStart: number,
+      nextEnd: number,
+      nextFadeMs: number,
+      nextCurve: CrossfadeCurve,
+      commitFull = false,
+    ) => {
       clearSeamTimer()
+      // Mark render stale immediately (not after the debounce fires) so Play/Audition/Export
+      // pressed within the 45 ms debounce window still flush the updated loop parameters.
+      seamRenderPendingRef.current = true
       seamUpdateTimerRef.current = window.setTimeout(() => {
         seamUpdateTimerRef.current = null
-        void syncPreviewOnly(nextStart, nextEnd, nextFadeMs, nextCurve)
+        if (commitFull) {
+          void syncSeamNow(nextStart, nextEnd, nextFadeMs, nextCurve)
+        } else {
+          void syncPreviewOnly(nextStart, nextEnd, nextFadeMs, nextCurve)
+        }
       }, SEAM_DEBOUNCE_MS)
     },
-    [clearSeamTimer, syncPreviewOnly],
+    [clearSeamTimer, syncPreviewOnly, syncSeamNow],
   )
 
   const isSeamRenderPending = useCallback(() => seamRenderPendingRef.current, [])
@@ -353,13 +370,13 @@ export function useLoopSession(onSeamError: (message: string) => void) {
   const activeSeamMetrics = session.metricAnchor?.seamMetrics ?? null
 
   const updateBounds = useCallback(
-    (nextStart: number, nextEnd: number) => {
+    (nextStart: number, nextEnd: number, commitFull = false) => {
       if (!session.audio) return
       const s = clamp(nextStart, 0, Math.max(0, session.audio.duration - MIN_LOOP_GAP_SEC))
       const e = clamp(nextEnd, s + MIN_LOOP_GAP_SEC, session.audio.duration)
       const nextFade = clamp(session.crossfadeMs, MIN_CROSSFADE_MS, computeMaxCrossfadeMs(s, e))
       dispatch({ type: 'BOUNDS_CHANGED', start: s, end: e, crossfadeMs: nextFade })
-      scheduleSeamSync(s, e, nextFade, session.curve)
+      scheduleSeamSync(s, e, nextFade, session.curve, commitFull)
     },
     [scheduleSeamSync, session.audio, session.crossfadeMs, session.curve],
   )

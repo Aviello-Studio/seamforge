@@ -6,13 +6,13 @@ All notable changes to SeamForge are documented in this file.
 
 ### Added
 - **Region selection by drag:** dragging on the waveform outside the boundary handles selects a region (visual selection band) and commits it as the new loop on release; a plain click still moves the playhead.
-- **Shortcuts dialog:** a title-bar keyboard button opens the full list of global shortcuts with localized descriptions (6 languages); close with Escape or a backdrop click.
+- **Shortcuts dialog:** a title-bar keyboard button (and the `?` key) opens the full list of global shortcuts with localized descriptions (6 languages); close with `Escape`, `?`, or a backdrop click.
 
 ### Changed & Fixed
 - **Export:** exporting without a rendered loop now returns a `NoLoopRendered` error instead of silently exporting the whole track tagged as a loop (desktop and WASM).
-- **Boundary drag performance:** debounced syncs while dragging boundaries and the crossfade slider use a lightweight preview-only call (`preview_seam_params`) that computes seam metrics without a full loop render; the full render commits on pointer-up and is guaranteed to run before playback starts.
+- **Boundary drag performance:** debounced syncs while dragging boundaries and the crossfade slider use a lightweight preview-only call (`preview_seam_params`) that computes seam metrics without a full loop render; the full render commits on pointer-up, on live playback nudges/snaps, and is guaranteed to flush before playback, seam audition, or export.
 - **Audio engine (RT safety):** SPSC reclamation-ring overflow no longer frees `Arc` buffers inside the real-time callback — bounded spin, then a counted intentional leak; loop resume across a sample-rate change measures elapsed time against the old buffer's sample rate.
-- **Session:** loading a new file clears the previously rendered loop (desktop `SessionState` and the WASM engine); cancelling the trim dialog restores the loop of the remaining active audio so transport playback keeps working.
+- **Session:** staging a new file for trimming preserves the active track's rendered loop so cancelling the trim dialog leaves transport playback and export immediately usable (desktop `SessionState` and WASM); committing trim or clearing resets it.
 - **UI:** the trim modal can no longer be dismissed by clicking outside the dialog — stray clicks no longer discard trim edits; cancelling is explicit (close button or Escape).
 - **WAV tags:** the `smpl` sample period rounds to the nearest integer (44.1 kHz: 22676 ns instead of 22675 ns, keeping tempo accurate for smpl-aware players); the absence of dither for 24-bit is documented in code.
 - **Persistence & CI:** mute state persists in localStorage alongside volume; the WASM target check in CI now runs on all three OSes (previously Linux only); the `seamforge_e2e` crate version is aligned with the app version.

@@ -13,6 +13,7 @@ export interface ShortcutDeps {
   auditionSeam: () => void
   toggleMute: () => void
   selectCandidate: (candidate: LoopCandidate) => void
+  openHelp: () => void
 }
 
 // Global capture-phase keyboard handling. Deps are read through a ref so the listener binds
@@ -38,7 +39,22 @@ export function useShortcuts(deps: ShortcutDeps): void {
         d.exportLoop()
         return
       }
-      if (isTextEditableTarget(target) || !d.hasAudio) return
+      if (isTextEditableTarget(target)) return
+
+      if (
+        event.key === '?' &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        !event.repeat &&
+        target?.tagName !== 'SELECT'
+      ) {
+        event.preventDefault()
+        d.openHelp()
+        return
+      }
+
+      if (!d.hasAudio) return
 
       if (event.code === 'Space' && !event.ctrlKey && !event.metaKey && !event.altKey) {
         event.preventDefault()

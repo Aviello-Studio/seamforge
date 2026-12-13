@@ -103,10 +103,9 @@ impl SessionState {
         if self.generation != expected_gen {
             return Err(AppError::Cancelled);
         }
+        // Staging a new file leaves active_audio untouched, so rendered_loop stays paired with
+        // active_audio until commit_trimmed_audio or clear replaces it.
         self.pending_audio = Some(decoded);
-        // A newly staged file invalidates the previously rendered loop so no stale render can
-        // be played or exported while the trim dialog is open.
-        self.rendered_loop = None;
         self.generation = self.generation.wrapping_add(1);
         Ok(self.generation)
     }
@@ -812,6 +811,106 @@ mod tests {
             sorted_keys(&serde_json::to_value(&progress).unwrap()),
             vec!["progress", "stage"]
         );
+
+        let err = AppError::NoLoopRendered;
+        let err_val = serde_json::to_value(&err).unwrap();
+        assert_eq!(sorted_keys(&err_val), vec!["kind", "message"]);
+        assert_eq!(err_val.get("kind").unwrap(), "noLoopRendered");
+
+        assert_eq!(
+            serde_json::to_value(CrossfadeCurve::ConstantGain).unwrap(),
+            "constantGain"
+        );
+        assert_eq!(
+            serde_json::to_value(CrossfadeCurve::EqualPower).unwrap(),
+            "equalPower"
+        );
+        assert_eq!(
+            serde_json::to_value(ExportMode::LoopOnly).unwrap(),
+            "loopOnly"
+        );
+        assert_eq!(
+            serde_json::to_value(ExportMode::TaggedWav).unwrap(),
+            "taggedWav"
+        );
+        assert_eq!(
+            serde_json::to_value(ExportMode::SplitIntroLoop).unwrap(),
+            "splitIntroLoop"
+        );
+        assert_eq!(serde_json::to_value(WavFormat::Pcm16).unwrap(), "pcm16");
+        assert_eq!(serde_json::to_value(WavFormat::Pcm24).unwrap(), "pcm24");
+        assert_eq!(serde_json::to_value(WavFormat::Float32).unwrap(), "float32");
+        assert_eq!(
+            serde_json::to_value(crate::dsp::AnalysisMode::Auto).unwrap(),
+            "auto"
+        );
+        assert_eq!(
+            serde_json::to_value(crate::dsp::AnalysisMode::Rhythmic).unwrap(),
+            "rhythmic"
+        );
+        assert_eq!(
+            serde_json::to_value(crate::dsp::AnalysisMode::Vocal).unwrap(),
+            "vocal"
+        );
+        assert_eq!(
+            serde_json::to_value(crate::dsp::AnalysisMode::Ambient).unwrap(),
+            "ambient"
+        );
+        assert_eq!(
+            serde_json::to_value(AnalysisRegime::Metered).unwrap(),
+            "metered"
+        );
+        assert_eq!(
+            serde_json::to_value(AnalysisRegime::ElasticRubato).unwrap(),
+            "elasticRubato"
+        );
+        assert_eq!(
+            serde_json::to_value(AnalysisRegime::BeatlessContinuous).unwrap(),
+            "beatlessContinuous"
+        );
+        assert_eq!(
+            serde_json::to_value(crate::playback::PlaybackMode::Idle).unwrap(),
+            "idle"
+        );
+        assert_eq!(
+            serde_json::to_value(crate::playback::PlaybackMode::Loop).unwrap(),
+            "loop"
+        );
+        assert_eq!(
+            serde_json::to_value(crate::playback::PlaybackMode::Trim).unwrap(),
+            "trim"
+        );
+    }
+
+    #[test]
+    fn staging_pending_audio_and_cancelling_trim_preserves_active_rendered_loop() {
+        let mut session = SessionState::default();
+        let track_a = sample_audio("track_a", 0.25);
+        let gen1 = session
+            .commit_pending_audio(0, Arc::clone(&track_a))
+            .expect("stage track_a");
+        let gen2 = session
+            .commit_trimmed_audio(gen1, Arc::clone(&track_a))
+            .expect("commit track_a");
+        let (_, active_gen, seq) = session.next_render_snapshot().expect("render snapshot");
+        let loop_a = sample_loop(0.25);
+        session
+            .commit_rendered_loop(active_gen, seq, Arc::clone(&loop_a))
+            .expect("commit loop_a");
+
+        // Staging track_b while track_a is active must keep loop_a intact if the user cancels.
+        let track_b = sample_audio("track_b", 0.75);
+        session
+            .commit_pending_audio(gen2, Arc::clone(&track_b))
+            .expect("stage track_b");
+        assert!(session.rendered_loop.is_some());
+
+        session.cancel_trim();
+        assert!(session.pending_audio.is_none());
+        let preserved = session
+            .rendered_loop()
+            .expect("rendered loop for track_a must survive trim cancel");
+        assert_eq!(preserved.channels[0][0], 0.25);
     }
 
     #[test]
