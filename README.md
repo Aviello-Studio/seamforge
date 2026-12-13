@@ -82,38 +82,40 @@ Pre-built **Windows / macOS / Linux** binaries are published on [GitHub Releases
 | `S` | Audition seam (jump 2.5 s before loop end) |
 | `M` | Mute / Unmute monitoring audio |
 | `1–8` | Switch between ranked loop candidates |
-| `Ctrl+O` | Open audio or video file |
-| `Ctrl+S` | Export seamless WAV |
+| `Ctrl+O` (`Cmd+O`) | Open audio or video file |
+| `Ctrl+S` (`Cmd+S`) | Export seamless WAV |
+| `?` | Open / close keyboard shortcuts dialog |
 | Drag on waveform | Select a new loop region (plain click seeks) |
 | `Mouse Wheel` | Zoom waveform in / out |
 | `Shift + Wheel` | Scroll waveform horizontally while zoomed |
 
-All shortcuts are listed in-app via the keyboard button in the title bar.
+All shortcuts are also listed in-app via the keyboard button in the title bar or by pressing `?`.
 
 ## Project structure
 
 ```text
 crates/seamforge-core/
-└── src/                # Shared pure-Rust MIR DSP engine, WAV/RIFF loop-tag encoder, typed errors
+└── src/                # Pure-Rust model, MIR DSP engine, WAV/RIFF loop-tag encoder, shared Session, typed errors
 
 src-tauri/src/
-├── decode/             # Symphonia + Opus, Windows Media Foundation, macOS afconvert & ffmpeg decode
+├── decode/             # Symphonia + Opus, Windows Media Foundation, macOS afconvert, ffmpeg & subprocess guards
 ├── playback/           # Dedicated real-time audio thread (cpal), lock-free state, gapless loop
-├── platform_decode.rs  # Subprocess timeout runner & RAII temp-file guard
+├── runtime.rs          # AppState, cancellation slots, decode worker tracking & graceful shutdown
+├── commands.rs         # Thin Tauri v2 IPC command handlers
 ├── audio_io.rs         # Desktop audio I/O re-exports & decode roundtrip verification
-├── lib.rs              # Tauri v2 IPC commands, session lifecycle, cancellation, graceful shutdown
+├── lib.rs              # Tauri builder, window lifecycle & cross-file Rust/TS contract guard
 └── main.rs             # Desktop entry point
 
 src-wasm/
 ├── Cargo.toml          # WebAssembly target (wasm-bindgen + seamforge-core with rustfft wasm_simd)
-└── src/                # Web Worker WASM bindings & in-memory loop export over seamforge-core
+└── src/                # Web Worker WASM bindings over shared seamforge-core::session
 
 src/
 ├── api/                # Typed Tauri IPC bridge, structured error parser & native file dialogs
 ├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, TrimModal, TitleBar (+ DOM tests)
 ├── lib/
 │   ├── i18n/           # Modular 6-language catalogs (en, ru, zh, ja, es, de) + parity tests
-│   └── ...             # Session/theme hooks, analysis helpers, Canvas/DOM utilities & unit tests
+│   └── ...             # Session, transport, shortcuts & status hooks, analysis helpers, Canvas/DOM utilities & tests
 └── styles/             # Modular CSS layers (tokens, primitives, per-panel, modals)
 
 e2e/

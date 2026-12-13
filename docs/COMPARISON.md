@@ -16,5 +16,5 @@ Qualitative and measured reference for how SeamForge relates to the tools people
 
 - **Footprint numbers** (`8.37 MB` / `3.50 MB`) describe the v0.8.4 portable Windows artifact; bundle size changes with dependencies and toolchain. The footprint chart in [comparison-chart.svg](comparison-chart.svg) visualizes the same measurements.
 - **REAPER licensing** figures follow the official REAPER site at the time of writing; licenses and prices change — verify before citing.
-- **Audacity and PyMusicLooper are general-purpose tools**, not loop-dedicated engines; the comparison is directional rather than a benchmark.
+- **REAPER and Audacity are general-purpose audio tools** rather than loop-dedicated engines; PyMusicLooper is a loop-dedicated CLI/TUI tool. The comparison is directional rather than a benchmark.
 - SeamForge's algorithm choices (why pure Rust, what fails in chroma-only matchers, how each genre is handled) are documented in [MIR_ARCHITECTURE.md](MIR_ARCHITECTURE.md).

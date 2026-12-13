@@ -157,7 +157,7 @@ src/
 ├── lib/
 │   ├── i18n/           # Modulare 6-Sprachen-Kataloge (en, ru, zh, ja, es, de) + Paritätstests
 │   └── ...             # Session-/Theme-Hooks, Analyse-, Canvas-/DOM-Hilfsfunktionen & Unit-Tests
-└── styles/             # Modulare CSS-Schichten (tokens, primitives, workspace, modals)
+└── styles/             # Modulare CSS-Schichten (tokens, primitives, per-panel, modals)
 
 e2e/
 ├── src/

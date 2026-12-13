@@ -68,6 +68,20 @@ jobs:
           node-version: 22
           cache: npm
 
+      - name: Verify release tag matches package versions
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          PKG_VER=$(node -p "require('./package.json').version")
+          TAURI_VER=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          CARGO_VER=$(grep -E '^version = "' Cargo.toml | head -n1 | sed -E 's/version = "([^"]+)"/\1/')
+          echo "tag=$TAG_VER package.json=$PKG_VER tauri.conf.json=$TAURI_VER Cargo.toml=$CARGO_VER"
+          if [ "$TAG_VER" != "$PKG_VER" ] || [ "$TAG_VER" != "$TAURI_VER" ] || [ "$TAG_VER" != "$CARGO_VER" ]; then
+            echo "::error::Version mismatch across tag ($TAG_VER), package.json ($PKG_VER), tauri.conf.json ($TAURI_VER), and Cargo.toml ($CARGO_VER)"
+            exit 1
+          fi
+
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 

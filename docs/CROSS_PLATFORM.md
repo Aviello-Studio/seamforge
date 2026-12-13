@@ -6,9 +6,9 @@ SeamForge builds natively for **Windows**, **macOS**, and **Linux** using Tauri 
 
 | Platform | WebView | Audio Playback (`cpal`) | Native Decode Pipeline | Release Artifacts |
 | :--- | :--- | :--- | :--- | :--- |
-| **Windows 10/11 (x64)** | WebView2 (preinstalled) | WASAPI | `symphonia` + `symphonia-opus` → Windows Media Foundation → optional `ffmpeg` | `SeamForge.exe`, `SeamForge-portable.zip` |
-| **macOS 11+ (Apple Silicon & Intel)** | WKWebView (built-in) | CoreAudio | `symphonia` + `symphonia-opus` → CoreAudio `afconvert` → optional `ffmpeg` | `SeamForge-macos-<arch>.dmg`, `SeamForge-macos-<arch>.app.tar.gz` |
-| **Linux (x64 & arm64)** | WebKitGTK 4.1 | ALSA (works with PipeWire via `pipewire-alsa` and PulseAudio via ALSA bridge) | `symphonia` + `symphonia-opus` → optional `ffmpeg` | `SeamForge-linux-<arch>.AppImage`, `SeamForge-linux-<arch>.deb`, `SeamForge-linux-<arch>.tar.gz` |
+| **Windows 10/11 (x64)** | WebView2 (preinstalled) | WASAPI | `symphonia` + `symphonia-opus` → Windows Media Foundation → optional `ffmpeg` | `SeamForge.exe`, `SeamForge-portable.zip` (CI release) |
+| **macOS 11+ (Apple Silicon; Intel builds from source)** | WKWebView (built-in) | CoreAudio | `symphonia` + `symphonia-opus` → CoreAudio `afconvert` → optional `ffmpeg` | `SeamForge-macos-arm64.dmg`, `SeamForge-macos-arm64.app.tar.gz` (CI release) |
+| **Linux (x64; arm64 builds from source)** | WebKitGTK 4.1 | ALSA (works with PipeWire via `pipewire-alsa` and PulseAudio via ALSA bridge) | `symphonia` + `symphonia-opus` → optional `ffmpeg` | `SeamForge-linux-x64.AppImage`, `SeamForge-linux-x64.deb`, `SeamForge-linux-x64.tar.gz` (CI release) |
 
 ### Decoding & Playback Notes
 
@@ -148,8 +148,10 @@ Artifacts are written to `release/`:
 
 - **Continuous Integration (`.github/workflows/ci.yml`):** Runs in parallel on `windows-latest`, `macos-latest`, and `ubuntu-22.04`:
   - `npm run check` (`tsc --noEmit`, `vitest run`, `cargo test --workspace`, `vite build`)
+  - `cargo fmt --all -- --check`
   - `cargo clippy --workspace --all-targets -- -D warnings`
   - `cargo clippy -p seamforge_e2e --all-targets --features live-seamforge -- -D warnings`
   - `cargo test -p seamforge_e2e --release --features live-seamforge` (full live E2E genre, vocal, meter, and WAV export suite)
-  - On Linux: `cargo check -p seamforge-wasm --target wasm32-unknown-unknown` with `RUSTFLAGS="-D warnings -C target-feature=+simd128"`
+  - On all 3 OSes: `cargo clippy -p seamforge-wasm --target wasm32-unknown-unknown -- -D warnings` (inherits `-C target-feature=+simd128` from `.cargo/config.toml`)
+  - Dedicated `audit` job on `ubuntu-22.04` running `cargo audit`
 - **Multi-OS Releases (`.github/workflows/release.yml`):** Triggered automatically on `v*` tag pushes or manually via `workflow_dispatch`. Builds Windows portable artifacts (`scripts/package-portable.ps1`) and macOS/Linux bundles (`scripts/package-unix.sh`), verifies every required platform asset (`SeamForge.exe`, `.zip`, `.dmg`, `.app.tar.gz`, `.AppImage`, `.deb`, `.tar.gz`), and publishes them to GitHub Releases on tag pushes.

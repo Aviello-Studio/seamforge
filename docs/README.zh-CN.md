@@ -157,7 +157,7 @@ src/
 ├── lib/
 │   ├── i18n/           # 模块化 6 语言词典（en, ru, zh, ja, es, de）+ 键值一致性测试
 │   └── ...             # 会话/主题 Hook、分析辅助函数、Canvas/DOM 工具与单元测试
-└── styles/             # 模块化 CSS 分层（tokens, primitives, workspace, modals）
+└── styles/             # 模块化 CSS 分层（tokens, primitives, per-panel, modals）
 
 e2e/
 ├── src/

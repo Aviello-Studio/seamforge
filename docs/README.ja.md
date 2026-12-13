@@ -157,7 +157,7 @@ src/
 ├── lib/
 │   ├── i18n/           # 6言語の分割翻訳カタログ（en, ru, zh, ja, es, de）+ キー整合性テスト
 │   └── ...             # セッション/テーマフック、解析ヘルパー、Canvas/DOM ユーティリティ & ユニットテスト
-└── styles/             # モジュール分割 CSS レイヤー（tokens, primitives, workspace, modals）
+└── styles/             # モジュール分割 CSS レイヤー（tokens, primitives, per-panel, modals）
 
 e2e/
 ├── src/

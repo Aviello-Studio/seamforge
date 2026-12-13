@@ -18,11 +18,12 @@ All notable changes to SeamForge are documented in this file.
 - **Persistence & CI:** mute state persists in localStorage alongside volume; the WASM target check in CI now runs on all three OSes (previously Linux only); the `seamforge_e2e` crate version is aligned with the app version.
 
 ### Changed (internal architecture)
-- **Frontend:** `App.tsx` slimmed down (944 → 718 lines): playback state, playhead refs, backend polling, volume persistence, and trim-preview seek plumbing moved into `usePlaybackTransport`; global keyboard handling into `useShortcuts`; three hand-rolled stale-operation counters replaced by a shared `requestSeq` utility.
-- **Backend-TS contract:** every IPC operation now fails loudly outside the Tauri runtime instead of silently no-oping; a drift-guard test verifies the camelCase key sets of Rust DTOs against the hand-mirrored `src/api/types.ts` contract.
+- **Core & workspace:** unified `[workspace.package]` and `[workspace.dependencies]` in root `Cargo.toml`; eliminated module cycles (`audio_io <-> dsp` in `seamforge-core` via `model.rs` + `dsp/{types,math}.rs`; `audio_io <-> decode` in `src-tauri`); extracted shared `seamforge_core::session::Session` (private fields, desktop + WASM parity including `preview_seam_params`); decoupled `e2e` from `src-tauri` so live DSP/export tests build directly against `seamforge-core`.
+- **Desktop backend:** split `src-tauri/src/lib.rs` into `runtime.rs`, `commands.rs`, and `lib.rs`, and moved `platform_decode.rs` into `decode/subprocess.rs`; added `cargo fmt --check`, `wasm32` Clippy, and release tag/version parity checks in CI.
+- **Backend-TS contract:** every IPC operation now fails loudly outside the Tauri runtime instead of silently no-oping; a cross-file Rust contract guard reads `src/api/types.ts` and `src/api/backend.ts` directly to verify every DTO field set, wire enum union, and registered Tauri command.
+- **Frontend:** slimmed `App.tsx` by extracting `usePlaybackTransport`, `useShortcuts`, `useStatusBanner`, and `requestSeq`; moved shared platform/curve/handle helpers out of UI components into `src/lib/{dom,analysis,canvas}.ts`; aligned audition lead fraction (`0.45`) with the playback engine.
 - **Styles:** `workspace.css` (1516 lines) split into `chrome/layout/waveform/seam/sidebar/transport.css` with a verified lossless slicing that preserves cascade order.
-- **DSP:** adaptive-fade and dual-band crossfade thresholds extracted into named constants (`FADE_CORR_*`, `DUAL_BAND_*`) with unchanged values.
-- **Rust:** a shared `lock_or_recover` helper replaces the repeated mutex-poison idiom; dead playback re-exports made internal.
+- **DSP:** adaptive-fade and dual-band crossfade thresholds and span denominators extracted into named constants (`FADE_CORR_*`, `DUAL_BAND_*`) with unchanged values.
 
 ## [0.8.4] - 2026-12-09
 

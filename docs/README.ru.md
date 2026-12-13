@@ -157,7 +157,7 @@ src/
 ├── lib/
 │   ├── i18n/           # Модульные словари 6 локалей (en, ru, zh, ja, es, de) + проверка полноты ключей
 │   └── ...             # Хуки сессии и темы, утилиты анализа, Canvas/DOM и unit-тесты
-└── styles/             # Модульные CSS-слои (tokens, primitives, workspace, modals)
+└── styles/             # Модульные CSS-слои (tokens, primitives, per-panel, modals)
 
 e2e/
 ├── src/
