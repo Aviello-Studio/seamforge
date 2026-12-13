@@ -1,4 +1,4 @@
-use super::{BeatFeature, max_in_range, mean_square, slice_median, smoothstep};
+use super::types::{BeatFeature, max_in_range, mean_square, slice_median, smoothstep};
 use crate::dsp::features::chroma_cosine;
 use crate::dsp::math::quantile_in_place;
 

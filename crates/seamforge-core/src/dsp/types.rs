@@ -1,5 +1,10 @@
 use serde::{Deserialize, Serialize};
 
+pub(crate) const NUM_BANDS: usize = 24;
+pub(crate) const NUM_MELS: usize = 40;
+pub(crate) const NUM_MFCC: usize = 16;
+pub(crate) const NUM_CONTRAST: usize = 6;
+
 pub(crate) const SILENCE_FLOOR_DB: f32 = -65.0;
 pub(crate) const VOCAL_TRACK_MASK_THRESH: f32 = 0.25;
 pub(crate) const LONG_TRACK_SEC: f64 = 60.0;

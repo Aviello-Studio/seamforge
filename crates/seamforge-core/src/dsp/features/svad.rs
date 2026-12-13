@@ -2,7 +2,7 @@ use std::f64::consts::PI;
 
 use rustfft::FftPlanner;
 
-use super::{FrameIntermediate, RealFftWorker, StftGrid};
+use super::stft::{FormantInvariants, FrameIntermediate, RealFftWorker, StftGrid};
 use crate::dsp::math::{parabolic_offset, quantile_in_place};
 
 const ANC_HZ: [f64; 7] = [320.0, 470.0, 690.0, 1015.0, 1490.0, 2190.0, 3200.0];
@@ -21,13 +21,6 @@ pub(super) struct HnrPeak {
     #[cfg(test)]
     pub c_hnr: f32,
     pub f0_hz: f32,
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-pub(super) struct FormantInvariants {
-    pub e_freq: [f64; 7],
-    pub h_idx: [f64; 8],
-    pub b_voc: [f64; 6],
 }
 
 #[inline]
