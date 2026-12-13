@@ -1,8 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { Keyboard, X } from 'lucide-react'
-import { useModalFocusTrap } from '../lib/dom'
+import { formatShortcutTooltip, isMacPlatform, useModalFocusTrap } from '../lib/dom'
 import { useI18n } from '../lib/i18n'
-import { formatShortcutTooltip, isMacPlatform } from './TitleBar'
 
 export interface ShortcutsDialogProps {
   onClose: () => void

@@ -3,8 +3,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Pause, Play, Scissors, X } from 'lucide-react'
 import type { AudioSummary } from '../api/types'
 import {
+  drawBoundaryHandle,
   drawPeakBars,
-  drawRoundedRect,
   drawTimecodeBadges,
   prepareCanvas2d,
 } from '../lib/canvas'
@@ -209,30 +209,17 @@ export function TrimModal({
       inactiveFill: CANVAS_THEME.waveInactive,
     })
 
-    const drawHandle = (x: number) => {
-      const crispX = Math.round(x) + 0.5
-      ctx.strokeStyle = CANVAS_THEME.accent
-      ctx.lineWidth = 2
-      ctx.beginPath()
-      ctx.moveTo(crispX, 0)
-      ctx.lineTo(crispX, height)
-      ctx.stroke()
-
-      const gripW = 9
-      const gripH = 26
-      const gripX = clamp(x - gripW / 2, 0.5, width - gripW - 0.5)
-      const gripY = (height - gripH) / 2
-      drawRoundedRect(ctx, gripX, gripY, gripW, gripH, 4)
-      ctx.fillStyle = CANVAS_THEME.accent
-      ctx.fill()
-
-      ctx.strokeStyle = CANVAS_THEME.accentInk
-      ctx.lineWidth = 1.2
-      ctx.beginPath()
-      ctx.moveTo(gripX + gripW / 2, gripY + 6)
-      ctx.lineTo(gripX + gripW / 2, gripY + gripH - 6)
-      ctx.stroke()
-    }
+    const drawHandle = (x: number) =>
+      drawBoundaryHandle(ctx, {
+        x,
+        width,
+        lineBottom: height,
+        lineWidth: 2,
+        pillY: (height - 26) / 2,
+        pillHeight: 26,
+        pillRadius: 4,
+        gripInsetY: 6,
+      })
 
     drawHandle(startX)
     drawHandle(endX)

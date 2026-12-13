@@ -38,10 +38,13 @@ function readSavedMuted(): boolean {
   }
 }
 
+// Matches Rust playback::engine::MAX_AUDITION_DURATION_FRAC (0.45).
+const MAX_AUDITION_DURATION_FRAC = 0.45
+
 export function defaultAuditionPoint(loopStart: number, loopEnd: number): number {
   return Math.max(
     loopStart,
-    loopEnd - Math.min(DEFAULT_AUDITION_LEAD_SEC, (loopEnd - loopStart) * 0.35),
+    loopEnd - Math.min(DEFAULT_AUDITION_LEAD_SEC, (loopEnd - loopStart) * MAX_AUDITION_DURATION_FRAC),
   )
 }
 

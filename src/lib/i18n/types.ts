@@ -3,16 +3,15 @@ export type Locale = 'en' | 'ru' | 'zh' | 'ja' | 'es' | 'de'
 export interface LocaleOption {
   code: Locale
   label: string
-  nativeName: string
 }
 
 export const LOCALES: readonly LocaleOption[] = [
-  { code: 'en', label: 'EN', nativeName: 'English' },
-  { code: 'ru', label: 'RU', nativeName: 'Русский' },
-  { code: 'zh', label: '中文', nativeName: '简体中文' },
-  { code: 'ja', label: '日本語', nativeName: '日本語' },
-  { code: 'es', label: 'ES', nativeName: 'Español' },
-  { code: 'de', label: 'DE', nativeName: 'Deutsch' },
+  { code: 'en', label: 'EN' },
+  { code: 'ru', label: 'RU' },
+  { code: 'zh', label: '中文' },
+  { code: 'ja', label: '日本語' },
+  { code: 'es', label: 'ES' },
+  { code: 'de', label: 'DE' },
 ] as const
 
 export interface TranslationMap {

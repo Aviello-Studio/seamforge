@@ -4,8 +4,8 @@ import { Crosshair, Grid3x3, Maximize2, ZoomIn, ZoomOut } from 'lucide-react'
 import type { AnalysisRegime } from '../api/types'
 import { isBarlineBeat, MIN_LOOP_GAP_SEC, shouldRenderBeatGrid } from '../lib/analysis'
 import {
+  drawBoundaryHandle,
   drawPeakBars,
-  drawRoundedRect,
   drawTimecodeBadges,
   prepareCanvas2d,
 } from '../lib/canvas'
@@ -360,30 +360,17 @@ export function WaveformCanvas({
       }
     }
 
-    const drawBoundaryLine = (x: number) => {
-      if (x < -12 || x > width + 12) return
-      const crispX = Math.round(x) + 0.5
-      ctx.strokeStyle = CANVAS_THEME.accent
-      ctx.lineWidth = 1.5
-      ctx.beginPath()
-      ctx.moveTo(crispX, 0)
-      ctx.lineTo(crispX, waveBottom)
-      ctx.stroke()
-
-      const pillW = 9
-      const pillH = 16
-      const pillX = clamp(x - pillW / 2, 0.5, width - pillW - 0.5)
-      drawRoundedRect(ctx, pillX, 3, pillW, pillH, 3)
-      ctx.fillStyle = CANVAS_THEME.accent
-      ctx.fill()
-
-      ctx.strokeStyle = CANVAS_THEME.accentInk
-      ctx.lineWidth = 1.2
-      ctx.beginPath()
-      ctx.moveTo(pillX + pillW / 2, 6.5)
-      ctx.lineTo(pillX + pillW / 2, 15.5)
-      ctx.stroke()
-    }
+    const drawBoundaryLine = (x: number) =>
+      drawBoundaryHandle(ctx, {
+        x,
+        width,
+        lineBottom: waveBottom,
+        lineWidth: 1.5,
+        pillY: 3,
+        pillHeight: 16,
+        pillRadius: 3,
+        gripInsetY: 3.5,
+      })
 
     drawBoundaryLine(startX)
     drawBoundaryLine(endX)

@@ -45,6 +45,7 @@ import { interpolate, useI18n } from './lib/i18n'
 import { useLoopSession } from './lib/useLoopSession'
 import { defaultAuditionPoint, usePlaybackTransport } from './lib/usePlaybackTransport'
 import { useShortcuts } from './lib/useShortcuts'
+import { useStatusBanner } from './lib/useStatusBanner'
 
 type ConfirmAction =
   | { type: 'clear' }
@@ -68,38 +69,7 @@ function App() {
   const [exportMode, setExportMode] = useState<ExportMode>('loopOnly')
   const [exportFormat, setExportFormat] = useState<WavFormat>('pcm24')
   const [exporting, setExporting] = useState(false)
-  const [statusText, setStatusText] = useState('')
-
-  const statusTimerRef = useRef<number | null>(null)
-
-  const clearStatusTimer = useCallback(() => {
-    if (statusTimerRef.current !== null) {
-      window.clearTimeout(statusTimerRef.current)
-      statusTimerRef.current = null
-    }
-  }, [])
-
-  const setStatus = useCallback(
-    (text: string) => {
-      clearStatusTimer()
-      setStatusText(text)
-    },
-    [clearStatusTimer],
-  )
-
-  const flashStatus = useCallback(
-    (text: string, durationMs = 3500) => {
-      clearStatusTimer()
-      setStatusText(text)
-      if (durationMs > 0) {
-        statusTimerRef.current = window.setTimeout(() => {
-          statusTimerRef.current = null
-          setStatusText('')
-        }, durationMs)
-      }
-    },
-    [clearStatusTimer],
-  )
+  const { statusText, setStatus, flashStatus } = useStatusBanner()
 
   const handleSeamSyncError = useCallback(
     (message: string) => {
@@ -229,12 +199,6 @@ function App() {
     },
     [bumpSeekSeq, dispatch, invalidateSeamSync, playheadRef, syncSeamNow],
   )
-
-  useEffect(() => {
-    return () => {
-      clearStatusTimer()
-    }
-  }, [clearStatusTimer])
 
   useEffect(() => {
     let active = true

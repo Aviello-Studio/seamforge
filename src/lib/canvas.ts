@@ -158,3 +158,40 @@ export function drawTimecodeBadges(ctx: CanvasRenderingContext2D, opts: Timecode
   if (showStart) drawBadge(startBadgeX, startW, startLabel)
   if (showEnd) drawBadge(endBadgeX, endW, endLabel)
 }
+
+export interface BoundaryHandleOptions {
+  x: number
+  width: number
+  lineBottom: number
+  lineWidth: number
+  pillY: number
+  pillHeight: number
+  pillRadius: number
+  gripInsetY: number
+}
+
+export function drawBoundaryHandle(ctx: CanvasRenderingContext2D, opts: BoundaryHandleOptions) {
+  const { x, width, lineBottom, lineWidth, pillY, pillHeight, pillRadius, gripInsetY } = opts
+  if (x < -12 || x > width + 12) return
+
+  const crispX = Math.round(x) + 0.5
+  ctx.strokeStyle = CANVAS_THEME.accent
+  ctx.lineWidth = lineWidth
+  ctx.beginPath()
+  ctx.moveTo(crispX, 0)
+  ctx.lineTo(crispX, lineBottom)
+  ctx.stroke()
+
+  const pillW = 9
+  const pillX = clamp(x - pillW / 2, 0.5, width - pillW - 0.5)
+  drawRoundedRect(ctx, pillX, pillY, pillW, pillHeight, pillRadius)
+  ctx.fillStyle = CANVAS_THEME.accent
+  ctx.fill()
+
+  ctx.strokeStyle = CANVAS_THEME.accentInk
+  ctx.lineWidth = 1.2
+  ctx.beginPath()
+  ctx.moveTo(pillX + pillW / 2, pillY + gripInsetY)
+  ctx.lineTo(pillX + pillW / 2, pillY + pillHeight - gripInsetY)
+  ctx.stroke()
+}

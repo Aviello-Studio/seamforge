@@ -8,6 +8,7 @@ import {
   toggleMaximizeWindow,
 } from '../api/backend'
 import type { AudioSummary } from '../api/types'
+import { formatShortcutTooltip, isMacPlatform } from '../lib/dom'
 import {
   formatChannelLabel,
   formatSampleRateLocalized,
@@ -22,18 +23,6 @@ export interface TitleBarProps {
   onClearFile: () => void
   onShowHelp: () => void
   disabled?: boolean
-}
-
-export function isMacPlatform(): boolean {
-  if (typeof navigator === 'undefined') return false
-  const nav = navigator as Navigator & { userAgentData?: { platform?: string } }
-  const platform = nav.userAgentData?.platform || navigator.platform || navigator.userAgent || ''
-  return /mac|darwin/i.test(platform)
-}
-
-export function formatShortcutTooltip(label: string, isMac: boolean): string {
-  if (!isMac) return label
-  return label.replace(/\bCtrl\+/g, 'Cmd+')
 }
 
 export function TitleBar({

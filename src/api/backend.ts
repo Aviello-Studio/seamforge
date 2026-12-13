@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { open, save } from '@tauri-apps/plugin-dialog'
+import { DEFAULT_AUDITION_LEAD_SEC } from '../lib/analysis'
 import type {
   AnalysisConfig,
   AnalysisProgressEvent,
@@ -70,9 +71,9 @@ export function parseBackendError(err: unknown): ParsedBackendError {
   return { kind: null, message: String(err) }
 }
 
-export const AUDIO_EXTENSIONS = ['wav', 'flac', 'mp3', 'ogg', 'm4a', 'aac', 'aiff', 'aif', 'opus', 'wma']
-export const VIDEO_EXTENSIONS = ['mp4', 'mov', 'mkv', 'webm', 'avi', 'wmv', 'm4v', '3gp', 'mpeg', 'mpg']
-export const MEDIA_EXTENSIONS = [...AUDIO_EXTENSIONS, ...VIDEO_EXTENSIONS]
+const AUDIO_EXTENSIONS = ['wav', 'flac', 'mp3', 'ogg', 'm4a', 'aac', 'aiff', 'aif', 'opus', 'wma']
+const VIDEO_EXTENSIONS = ['mp4', 'mov', 'mkv', 'webm', 'avi', 'wmv', 'm4v', '3gp', 'mpeg', 'mpg']
+const MEDIA_EXTENSIONS = [...AUDIO_EXTENSIONS, ...VIDEO_EXTENSIONS]
 export const SUPPORTED_MEDIA_HINT =
   'WAV, FLAC, MP3, OGG, M4A, AAC, AIFF, Opus, WMA · MP4, MOV, MKV, WebM, AVI, WMV, M4V, 3GP, MPEG'
 
@@ -209,7 +210,7 @@ export async function playLoop(startFromSec?: number | null): Promise<PlaybackSt
   return invoke<PlaybackState>('play_loop', { startFromSec: startFromSec ?? null })
 }
 
-export async function auditionSeam(leadSeconds = 2.5): Promise<PlaybackState> {
+export async function auditionSeam(leadSeconds = DEFAULT_AUDITION_LEAD_SEC): Promise<PlaybackState> {
   requireTauriRuntime('seam audition')
   return invoke<PlaybackState>('audition_seam', { leadSeconds })
 }

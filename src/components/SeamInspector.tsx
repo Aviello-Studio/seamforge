@@ -3,10 +3,12 @@ import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, ChevronDown, Magnet, SlidersHorizontal } from 'lucide-react'
 import type { CrossfadeCurve, SeamMetrics, SeamPreviewData } from '../api/types'
 import {
+  computeCrossfadeGuideGain,
   computeMaxCrossfadeMs,
   hasVocalCutRisk,
   MIN_CROSSFADE_MS,
   MIN_LOOP_GAP_SEC,
+  toPercent,
 } from '../lib/analysis'
 import { drawRoundedRect, prepareCanvas2d } from '../lib/canvas'
 import { useElementSize } from '../lib/dom'
@@ -35,26 +37,6 @@ export interface SeamInspectorProps {
 
 const NUDGE_STEPS_MS = [-10, -1, 1, 10] as const
 
-// Matches Rust CrossfadeCurve weights: EqualPower uses quarter-sine/cosine;
-// ConstantGain uses a Hann raised-cosine S-curve so outgoing + incoming sum to 1.
-export function computeCrossfadeGuideGain(
-  u: number,
-  curve: CrossfadeCurve,
-  incoming: boolean,
-): number {
-  const clamped = clamp(u, 0, 1)
-  if (curve === 'equalPower') {
-    return incoming ? Math.sin(clamped * Math.PI * 0.5) : Math.cos(clamped * Math.PI * 0.5)
-  }
-  return incoming ? 0.5 - 0.5 * Math.cos(clamped * Math.PI) : 0.5 + 0.5 * Math.cos(clamped * Math.PI)
-}
-
-function normalizePercent(value: number): number {
-  if (!Number.isFinite(value)) return Number.NaN
-  const scaled = Math.abs(value) <= 1.001 ? value * 100 : value
-  return clamp(scaled, 0, 100)
-}
-
 function formatSeamQuality(
   preview: SeamPreviewData | null,
   t: TranslationMap,
@@ -62,13 +44,13 @@ function formatSeamQuality(
   if (!preview) {
     return { label: '', score: '—', tone: '' }
   }
-  const align = normalizePercent(preview.phaseCorrelation)
-  const smooth = normalizePercent(preview.seamContinuity)
-  if (!Number.isFinite(align) && !Number.isFinite(smooth)) {
+  const hasAlign = Number.isFinite(preview.phaseCorrelation)
+  const hasSmooth = Number.isFinite(preview.seamContinuity)
+  if (!hasAlign && !hasSmooth) {
     return { label: '', score: '—', tone: '' }
   }
-  const alignPct = Math.round(Number.isFinite(align) ? align : smooth)
-  const smoothPct = Math.round(Number.isFinite(smooth) ? smooth : align)
+  const alignPct = toPercent(hasAlign ? preview.phaseCorrelation : preview.seamContinuity)
+  const smoothPct = toPercent(hasSmooth ? preview.seamContinuity : preview.phaseCorrelation)
   const combined = Math.round(clamp(alignPct * 0.45 + smoothPct * 0.55, 0, 100))
   const tone = combined >= 82 ? 'is-good' : combined >= 60 ? 'is-mid' : 'is-bad'
   const label =
