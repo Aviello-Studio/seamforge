@@ -2,17 +2,13 @@ import type React from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Crosshair, Grid3x3, Maximize2, ZoomIn, ZoomOut } from 'lucide-react'
 import type { AnalysisRegime } from '../api/types'
-import { isBarlineBeat, MIN_LOOP_GAP_SEC, shouldRenderBeatGrid } from '../lib/analysis'
-import {
-  drawBoundaryHandle,
-  drawPeakBars,
-  drawTimecodeBadges,
-  prepareCanvas2d,
-} from '../lib/canvas'
+import { shouldRenderBeatGrid } from '../lib/analysis'
+import { prepareCanvas2d } from '../lib/canvas'
 import { useElementSize, usePlayheadSync } from '../lib/dom'
-import { clamp, formatTime } from '../lib/format'
+import { clamp } from '../lib/format'
 import { useI18n } from '../lib/i18n'
-import { CANVAS_THEME } from '../lib/theme'
+import { type SelectBand, useWaveformDrag } from '../lib/useWaveformDrag'
+import { drawWaveformBase, drawWaveformOverlay, PAD_X } from '../lib/waveformDraw'
 
 export interface WaveformCanvasProps {
   peaks: [number, number][]
@@ -35,27 +31,8 @@ export interface WaveformCanvasProps {
   onToggleBeats: () => void
 }
 
-const TOP_BAR_H = 22
-const RULER_H = 20
-const PAD_X = 12
 const MIN_ZOOM = 1
 const MAX_ZOOM = 64
-const HANDLE_HIT_PX = 10
-// Movement beyond this pixel threshold turns a plain seek click into a region selection drag.
-const SELECT_THRESHOLD_PX = 4
-const RULER_STEPS = [0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300]
-
-type DragMode = 'start' | 'end' | 'move' | 'seek' | 'select' | null
-
-interface DragState {
-  mode: DragMode
-  pointerId: number
-  originX: number
-  originStart: number
-  originEnd: number
-  originTime: number
-  lastBounds: [number, number] | null
-}
 
 export function WaveformCanvas({
   peaks,
@@ -82,17 +59,11 @@ export function WaveformCanvas({
   const baseCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const panbarRef = useRef<HTMLDivElement | null>(null)
+  const selectBandRef = useRef<SelectBand | null>(null)
 
   const size = useElementSize(stageRef)
   const [zoom, setZoom] = useState(1)
   const [viewStart, setViewStart] = useState(0)
-  const [cursor, setCursor] = useState<string>('crosshair')
-
-  const dragRef = useRef<DragState | null>(null)
-  const selectBandRef = useRef<{ from: number; to: number } | null>(null)
-  const panDragRef = useRef<{ pointerId: number; originX: number; originViewStart: number } | null>(
-    null,
-  )
 
   const safeDuration = Math.max(0.001, duration)
   const viewDuration = safeDuration / zoom
@@ -185,204 +156,23 @@ export function WaveformCanvas({
     const ctx = prepareCanvas2d(baseCanvasRef.current, size.width, size.height)
     if (!ctx) return
 
-    const { width, height } = size
-    const plotLeft = PAD_X
-    const plotRight = Math.max(plotLeft + 1, width - PAD_X)
-    const waveTop = TOP_BAR_H
-    const waveBottom = Math.max(waveTop + 24, height - RULER_H)
-    const waveMidY = (waveTop + waveBottom) / 2
-    const waveHalfH = Math.max(8, (waveBottom - waveTop) * 0.39)
-
-    const wellGrad = ctx.createLinearGradient(0, waveTop, 0, waveBottom)
-    wellGrad.addColorStop(0, CANVAS_THEME.bgInset)
-    wellGrad.addColorStop(0.5, CANVAS_THEME.bgWellMid)
-    wellGrad.addColorStop(1, CANVAS_THEME.bgInset)
-    ctx.fillStyle = wellGrad
-    ctx.fillRect(0, 0, width, height)
-
-    ctx.fillStyle = CANVAS_THEME.bgTopBar
-    ctx.fillRect(0, 0, width, TOP_BAR_H)
-    ctx.strokeStyle = CANVAS_THEME.chromeBorder
-    ctx.lineWidth = 1
-    ctx.beginPath()
-    ctx.moveTo(0, TOP_BAR_H - 0.5)
-    ctx.lineTo(width, TOP_BAR_H - 0.5)
-    ctx.stroke()
-
-    ctx.fillStyle = CANVAS_THEME.bgRuler
-    ctx.fillRect(0, waveBottom, width, height - waveBottom)
-    ctx.strokeStyle = CANVAS_THEME.chromeBorder
-    ctx.beginPath()
-    ctx.moveTo(0, waveBottom + 0.5)
-    ctx.lineTo(width, waveBottom + 0.5)
-    ctx.stroke()
-
-    ctx.strokeStyle = CANVAS_THEME.gridSubtle
-    ctx.beginPath()
-    ctx.moveTo(plotLeft, waveMidY - waveHalfH * 0.5)
-    ctx.lineTo(plotRight, waveMidY - waveHalfH * 0.5)
-    ctx.moveTo(plotLeft, waveMidY + waveHalfH * 0.5)
-    ctx.lineTo(plotRight, waveMidY + waveHalfH * 0.5)
-    ctx.stroke()
-
-    ctx.strokeStyle = CANVAS_THEME.zeroLine
-    ctx.beginPath()
-    ctx.moveTo(plotLeft, waveMidY)
-    ctx.lineTo(plotRight, waveMidY)
-    ctx.stroke()
-
-    const viewEnd = clampedViewStart + viewDuration
-    const startX = timeToX(start)
-    const endX = timeToX(end)
-    const barStride = Math.max(1, beatsPerBar ?? 4)
-
-    if (showBeats && hasBeatGrid) {
-      for (let i = 0; i < beatTimes.length; i += 1) {
-        const bt = beatTimes[i]
-        if (bt < clampedViewStart || bt > viewEnd) continue
-        const x = Math.round(timeToX(bt)) + 0.5
-        if (x < plotLeft || x > plotRight) continue
-        ctx.strokeStyle = isBarlineBeat(i, barStride, downbeatOffset)
-          ? CANVAS_THEME.barline
-          : CANVAS_THEME.beatLine
-        ctx.lineWidth = 1
-        ctx.beginPath()
-        ctx.moveTo(x, waveTop)
-        ctx.lineTo(x, waveBottom)
-        ctx.stroke()
-      }
-    }
-
-    ctx.fillStyle = CANVAS_THEME.dimShade
-    if (startX > plotLeft) {
-      ctx.fillRect(plotLeft, waveTop, Math.min(plotRight, startX) - plotLeft, waveBottom - waveTop)
-    }
-    if (endX < plotRight) {
-      const left = Math.max(plotLeft, endX)
-      ctx.fillRect(left, waveTop, plotRight - left, waveBottom - waveTop)
-    }
-
-    const fadeSec = crossfadeMs / 1000
-    if (fadeSec > 0 && end > start) {
-      const drawFadeZone = (t0: number, t1: number, color0: string, color1: string) => {
-        const x0 = clamp(timeToX(t0), plotLeft, plotRight)
-        const x1 = clamp(timeToX(t1), plotLeft, plotRight)
-        if (x1 <= x0) return
-        const zoneW = Math.max(1.5, x1 - x0)
-        const grad = ctx.createLinearGradient(x0, 0, x0 + zoneW, 0)
-        grad.addColorStop(0, color0)
-        grad.addColorStop(1, color1)
-        ctx.fillStyle = grad
-        ctx.fillRect(x0, waveTop, zoneW, waveBottom - waveTop)
-      }
-
-      drawFadeZone(
-        start,
-        Math.min(end, start + fadeSec),
-        CANVAS_THEME.headFadeStrong,
-        CANVAS_THEME.headFadeSoft,
-      )
-      drawFadeZone(
-        Math.max(start, end - fadeSec),
-        end,
-        CANVAS_THEME.tailFadeSoft,
-        CANVAS_THEME.tailFadeStrong,
-      )
-    }
-
-    const activeWaveGrad = ctx.createLinearGradient(0, waveTop, 0, waveBottom)
-    activeWaveGrad.addColorStop(0, CANVAS_THEME.waveActiveEdge)
-    activeWaveGrad.addColorStop(0.5, CANVAS_THEME.waveActiveMid)
-    activeWaveGrad.addColorStop(1, CANVAS_THEME.waveActiveEdge)
-
-    if (duration > 0) {
-      drawPeakBars(ctx, {
-        peaks,
-        plotLeft,
-        plotWidth: Math.max(1, plotRight - plotLeft),
-        midY: waveMidY,
-        halfH: waveHalfH,
-        totalDuration: safeDuration,
-        viewStart: clampedViewStart,
-        viewDuration,
-        activeStart: start,
-        activeEnd: end,
-        activeFill: activeWaveGrad,
-        inactiveFill: CANVAS_THEME.waveInactive,
-      })
-    }
-
-    if (duration > 0 && plotRight - plotLeft > 60) {
-      const targetTickCount = Math.max(3, Math.floor((plotRight - plotLeft) / 104))
-      const rawStep = viewDuration / targetTickCount
-      const stepSec = RULER_STEPS.find((s) => s >= rawStep) ?? 300
-      const firstTick = Math.ceil(clampedViewStart / stepSec) * stepSec
-
-      ctx.font = `400 10px ${CANVAS_THEME.fontMono}`
-      ctx.textBaseline = 'middle'
-      ctx.fillStyle = CANVAS_THEME.textMuted
-      ctx.strokeStyle = CANVAS_THEME.rulerTick
-      ctx.lineWidth = 1
-
-      for (let tickSec = firstTick; tickSec <= viewEnd + 1e-6; tickSec += stepSec) {
-        const x = Math.round(timeToX(tickSec)) + 0.5
-        if (x < plotLeft || x > plotRight) continue
-        ctx.beginPath()
-        ctx.moveTo(x, waveBottom)
-        ctx.lineTo(x, waveBottom + 4)
-        ctx.stroke()
-
-        const mins = Math.floor(tickSec / 60)
-        const secs = tickSec - mins * 60
-        const label =
-          stepSec < 1
-            ? `${mins}:${secs.toFixed(1).padStart(4, '0')}`
-            : `${mins}:${Math.round(secs).toString().padStart(2, '0')}`
-        ctx.textAlign = x > plotRight - 28 ? 'right' : x < plotLeft + 24 ? 'left' : 'center'
-        ctx.fillText(label, x, waveBottom + RULER_H / 2 + 1)
-      }
-    }
-
-    const barLeft = clamp(startX, plotLeft, plotRight)
-    const barRight = clamp(endX, plotLeft, plotRight)
-    if (barRight > barLeft) {
-      ctx.fillStyle = CANVAS_THEME.accentTopBarFill
-      ctx.fillRect(barLeft, 1, barRight - barLeft, TOP_BAR_H - 2)
-      ctx.fillStyle = CANVAS_THEME.accentTopBarLine
-      ctx.fillRect(barLeft, TOP_BAR_H - 2, barRight - barLeft, 1.5)
-
-      if (barRight - barLeft >= 74) {
-        ctx.font = `600 10px ${CANVAS_THEME.fontMono}`
-        ctx.fillStyle = CANVAS_THEME.accentLabel
-        ctx.textAlign = 'center'
-        ctx.textBaseline = 'middle'
-        ctx.fillText(formatTime(Math.max(0, end - start)), (barLeft + barRight) / 2, TOP_BAR_H / 2)
-      }
-    }
-
-    const drawBoundaryLine = (x: number) =>
-      drawBoundaryHandle(ctx, {
-        x,
-        width,
-        lineBottom: waveBottom,
-        lineWidth: 1.5,
-        pillY: 3,
-        pillHeight: 16,
-        pillRadius: 3,
-        gripInsetY: 3.5,
-      })
-
-    drawBoundaryLine(startX)
-    drawBoundaryLine(endX)
-
-    drawTimecodeBadges(ctx, {
-      width,
-      badgeY: TOP_BAR_H + 6,
-      offsetX: 7,
-      startSec: start,
-      endSec: end,
-      startX,
-      endX,
+    drawWaveformBase(ctx, {
+      width: size.width,
+      height: size.height,
+      peaks,
+      duration,
+      safeDuration,
+      start,
+      end,
+      crossfadeMs,
+      beatTimes,
+      beatsPerBar,
+      downbeatOffset,
+      showBeats,
+      hasBeatGrid,
+      viewStart: clampedViewStart,
+      viewDuration,
+      timeToX,
     })
   }, [
     beatTimes,
@@ -406,280 +196,50 @@ export function WaveformCanvas({
     const ctx = prepareCanvas2d(overlayCanvasRef.current, size.width, size.height)
     if (!ctx) return
 
-    ctx.clearRect(0, 0, size.width, size.height)
-
-    const band = selectBandRef.current
-    if (band) {
-      const bandLeft = timeToX(Math.min(band.from, band.to))
-      const bandRight = timeToX(Math.max(band.from, band.to))
-      const bandBottom = Math.max(TOP_BAR_H, size.height - RULER_H)
-      ctx.fillStyle = CANVAS_THEME.accentTopBarFill
-      ctx.fillRect(bandLeft, TOP_BAR_H, Math.max(1, bandRight - bandLeft), bandBottom - TOP_BAR_H)
-      ctx.strokeStyle = CANVAS_THEME.accent
-      ctx.lineWidth = 1
-      ctx.beginPath()
-      ctx.moveTo(Math.round(bandLeft) + 0.5, TOP_BAR_H)
-      ctx.lineTo(Math.round(bandLeft) + 0.5, bandBottom)
-      ctx.moveTo(Math.round(bandRight) + 0.5, TOP_BAR_H)
-      ctx.lineTo(Math.round(bandRight) + 0.5, bandBottom)
-      ctx.stroke()
-    }
-
-    const current = playheadRef.current
-    const viewEnd = clampedViewStart + viewDuration
-    if (!Number.isFinite(current) || current < clampedViewStart || current > viewEnd) return
-
-    const x = timeToX(current)
-    const crispX = Math.round(x) + 0.5
-
-    ctx.save()
-    ctx.shadowColor = CANVAS_THEME.playheadShadow
-    ctx.shadowBlur = 4
-    ctx.strokeStyle = CANVAS_THEME.playhead
-    ctx.lineWidth = 1.5
-    ctx.beginPath()
-    ctx.moveTo(crispX, 0)
-    ctx.lineTo(crispX, Math.max(TOP_BAR_H, size.height - RULER_H))
-    ctx.stroke()
-
-    ctx.fillStyle = CANVAS_THEME.playhead
-    ctx.beginPath()
-    ctx.moveTo(x - 5, 0)
-    ctx.lineTo(x + 5, 0)
-    ctx.lineTo(x, 6)
-    ctx.closePath()
-    ctx.fill()
-    ctx.restore()
+    drawWaveformOverlay(ctx, {
+      width: size.width,
+      height: size.height,
+      viewStart: clampedViewStart,
+      viewDuration,
+      selectBand: selectBandRef.current,
+      playheadSec: playheadRef.current,
+      timeToX,
+    })
   }, [clampedViewStart, playheadRef, size.height, size.width, timeToX, viewDuration])
 
   usePlayheadSync(isPlaying, drawOverlay, playheadRef)
 
-  const hitTestMode = (x: number, y: number): DragMode => {
-    const startX = timeToX(start)
-    const endX = timeToX(end)
-
-    if (!disabled) {
-      const distStart = Math.abs(x - startX)
-      const distEnd = Math.abs(x - endX)
-      const hitsStart = distStart <= HANDLE_HIT_PX
-      const hitsEnd = distEnd <= HANDLE_HIT_PX
-
-      if (hitsStart && hitsEnd) return distStart <= distEnd ? 'start' : 'end'
-      if (hitsStart) return 'start'
-      if (hitsEnd) return 'end'
-      if (y <= TOP_BAR_H && x >= startX && x <= endX) return 'move'
-    }
-
-    return 'seek'
-  }
-
-  const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || duration <= 0) return
-    const rect = event.currentTarget.getBoundingClientRect()
-    const width = rect.width > 0 ? rect.width : size.width
-    const x = event.clientX - rect.left
-    const y = event.clientY - rect.top
-    const mode = hitTestMode(x, y)
-    if (!mode) return
-
-    const originTime = clamp(xToTimeAt(x, width), 0, duration)
-    event.currentTarget.setPointerCapture(event.pointerId)
-    dragRef.current = {
-      mode,
-      pointerId: event.pointerId,
-      originX: x,
-      originStart: start,
-      originEnd: end,
-      originTime,
-      lastBounds: null,
-    }
-
-    if (mode === 'move') {
-      setCursor('grabbing')
-    } else if (mode === 'start' || mode === 'end') {
-      setCursor('ew-resize')
-    } else if (mode === 'seek' && disabled) {
-      // While region selection is disabled (during analysis), seek immediately on press.
-      onSeek(originTime)
-      drawOverlay()
-    }
-  }
-
-  const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (duration <= 0) return
-    const rect = event.currentTarget.getBoundingClientRect()
-    const width = rect.width > 0 ? rect.width : size.width
-    const x = event.clientX - rect.left
-    const y = event.clientY - rect.top
-
-    const drag = dragRef.current
-    if (!drag) {
-      const hoverMode = hitTestMode(x, y)
-      setCursor(
-        hoverMode === 'start' || hoverMode === 'end'
-          ? 'ew-resize'
-          : hoverMode === 'move'
-            ? 'grab'
-            : 'crosshair',
-      )
-      return
-    }
-
-    if (drag.mode === 'start') {
-      const nextStart = clamp(xToTimeAt(x, width), 0, Math.max(0, drag.originEnd - MIN_LOOP_GAP_SEC))
-      onChangeBounds(nextStart, drag.originEnd)
-      drag.lastBounds = [nextStart, drag.originEnd]
-    } else if (drag.mode === 'end') {
-      const nextEnd = clamp(xToTimeAt(x, width), drag.originStart + MIN_LOOP_GAP_SEC, duration)
-      onChangeBounds(drag.originStart, nextEnd)
-      drag.lastBounds = [drag.originStart, nextEnd]
-    } else if (drag.mode === 'move') {
-      const movePlotWidth = Math.max(1, width - PAD_X * 2)
-      const deltaSec = ((x - drag.originX) / movePlotWidth) * viewDuration
-      const span = drag.originEnd - drag.originStart
-      const nextStart = clamp(drag.originStart + deltaSec, 0, Math.max(0, duration - span))
-      onChangeBounds(nextStart, nextStart + span)
-      drag.lastBounds = [nextStart, nextStart + span]
-    } else if (drag.mode === 'seek') {
-      const clampedTime = clamp(xToTimeAt(x, width), 0, duration)
-      // Promote the plain seek click into a region-selection drag past the threshold.
-      if (!disabled && Math.abs(x - drag.originX) > SELECT_THRESHOLD_PX) {
-        drag.mode = 'select'
-        selectBandRef.current = { from: drag.originTime, to: clampedTime }
-        drawOverlay()
-      } else if (disabled) {
-        onSeek(clampedTime)
-        drawOverlay()
-      }
-    } else if (drag.mode === 'select') {
-      const band = selectBandRef.current
-      selectBandRef.current = {
-        from: band?.from ?? drag.originTime,
-        to: clamp(xToTimeAt(x, width), 0, duration),
-      }
-      drawOverlay()
-    }
-  }
-
-  const endDrag = (event: React.PointerEvent<HTMLDivElement>) => {
-    const drag = dragRef.current
-    if (!drag || drag.pointerId !== event.pointerId) return
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId)
-    }
-    const finalMode = drag.mode
-    const lastBounds = drag.lastBounds
-    const originTime = drag.originTime
-    const band = selectBandRef.current
-    selectBandRef.current = null
-    dragRef.current = null
-    setCursor('crosshair')
-    drawOverlay()
-
-    if (finalMode === 'select' && band) {
-      const selStart = clamp(Math.min(band.from, band.to), 0, duration)
-      const selEnd = clamp(Math.max(band.from, band.to), 0, duration)
-      if (selEnd - selStart >= MIN_LOOP_GAP_SEC) {
-        onChangeBounds(selStart, selEnd)
-        onCommitBounds?.(selStart, selEnd)
-      }
-    } else if (finalMode === 'seek' && !disabled) {
-      // Plain click outside handles seeks on release so starting a region drag never jumps audio.
-      onSeek(originTime)
-      drawOverlay()
-    } else if (finalMode !== 'seek' && lastBounds) {
-      onCommitBounds?.(lastBounds[0], lastBounds[1])
-    }
-  }
-
-  const cancelDrag = (event: React.PointerEvent<HTMLDivElement>) => {
-    const drag = dragRef.current
-    if (!drag || drag.pointerId !== event.pointerId) return
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId)
-    }
-    const finalMode = drag.mode
-    const lastBounds = drag.lastBounds
-    selectBandRef.current = null
-    dragRef.current = null
-    setCursor('crosshair')
-    drawOverlay()
-
-    // Aborted region selections discard the band without altering loop bounds. Handle drags
-    // already updated React state during pointerMove, so commit their last bounds to stay in sync.
-    if (finalMode !== 'select' && finalMode !== 'seek' && lastBounds) {
-      onCommitBounds?.(lastBounds[0], lastBounds[1])
-    }
-  }
-
-  const handlePanbarPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || zoom <= 1) return
-    const bar = panbarRef.current
-    if (!bar) return
-    const rect = bar.getBoundingClientRect()
-    if (rect.width <= 0) return
-
-    event.currentTarget.setPointerCapture(event.pointerId)
-    const clickRatio = clamp((event.clientX - rect.left) / rect.width, 0, 1)
-    const thumbLeftRatio = clampedViewStart / safeDuration
-    const thumbWidthRatio = viewDuration / safeDuration
-
-    let startView = clampedViewStart
-    if (clickRatio < thumbLeftRatio || clickRatio > thumbLeftRatio + thumbWidthRatio) {
-      startView = clamp(clickRatio * safeDuration - viewDuration / 2, 0, maxViewStart)
-      setViewStart(startView)
-    }
-
-    panDragRef.current = {
-      pointerId: event.pointerId,
-      originX: event.clientX,
-      originViewStart: startView,
-    }
-  }
-
-  const handlePanbarPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
-    const drag = panDragRef.current
-    const bar = panbarRef.current
-    if (!drag || !bar) return
-    const rect = bar.getBoundingClientRect()
-    if (rect.width <= 0) return
-
-    const deltaRatio = (event.clientX - drag.originX) / rect.width
-    setViewStart(clamp(drag.originViewStart + deltaRatio * safeDuration, 0, maxViewStart))
-  }
-
-  const endPanDrag = (event: React.PointerEvent<HTMLDivElement>) => {
-    const drag = panDragRef.current
-    if (!drag || drag.pointerId !== event.pointerId) return
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId)
-    }
-    panDragRef.current = null
-  }
-
-  const handlePanbarKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (zoom <= 1) return
-    const step = viewDuration * (event.shiftKey ? 0.5 : 0.15)
-    if (event.key === 'ArrowLeft') {
-      event.preventDefault()
-      setViewStart((prev) => clamp(prev - step, 0, maxViewStart))
-    } else if (event.key === 'ArrowRight') {
-      event.preventDefault()
-      setViewStart((prev) => clamp(prev + step, 0, maxViewStart))
-    } else if (event.key === 'PageUp') {
-      event.preventDefault()
-      setViewStart((prev) => clamp(prev - viewDuration * 0.8, 0, maxViewStart))
-    } else if (event.key === 'PageDown') {
-      event.preventDefault()
-      setViewStart((prev) => clamp(prev + viewDuration * 0.8, 0, maxViewStart))
-    } else if (event.key === 'Home') {
-      event.preventDefault()
-      setViewStart(0)
-    } else if (event.key === 'End') {
-      event.preventDefault()
-      setViewStart(maxViewStart)
-    }
-  }
+  const {
+    cursor,
+    handlePointerDown,
+    handlePointerMove,
+    endDrag,
+    cancelDrag,
+    handlePanbarPointerDown,
+    handlePanbarPointerMove,
+    endPanDrag,
+    handlePanbarKeyDown,
+  } = useWaveformDrag({
+    duration,
+    safeDuration,
+    start,
+    end,
+    zoom,
+    clampedViewStart,
+    viewDuration,
+    maxViewStart,
+    stageWidth: size.width,
+    disabled,
+    panbarRef,
+    selectBandRef,
+    timeToX,
+    xToTimeAt,
+    drawOverlay,
+    setViewStart,
+    onChangeBounds,
+    onCommitBounds,
+    onSeek,
+  })
 
   const thumbLeftPct = (clampedViewStart / safeDuration) * 100
   const thumbWidthPct = clamp((viewDuration / safeDuration) * 100, 4, 100)

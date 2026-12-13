@@ -1,30 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   analyzeLoops,
-  applyTrim,
   cancelAnalysis,
-  cancelTrim,
-  clearAudio,
-  exportLoop,
-  isSupportedAudioPath,
-  isVideoPath,
-  loadAudio,
   onAnalysisProgress,
-  onFileDrop,
   parseBackendError,
-  pausePlayback,
-  pickAudioFile,
-  pickSaveWavPath,
   playLoop,
   snapToZeroCrossing,
 } from './api/backend'
-import type {
-  AnalysisMode,
-  CrossfadeCurve,
-  ExportMode,
-  LoopCandidate,
-  WavFormat,
-} from './api/types'
+import type { AnalysisMode, CrossfadeCurve, LoopCandidate } from './api/types'
 import { CandidateSidebar } from './components/CandidateSidebar'
 import { ConfirmDialog } from './components/ConfirmDialog'
 import { EmptyDropzone } from './components/EmptyDropzone'
@@ -36,39 +19,24 @@ import { TrimModal } from './components/TrimModal'
 import { WaveformCanvas } from './components/WaveformCanvas'
 import {
   computeMaxCrossfadeMs,
-  DEFAULT_CROSSFADE_MS,
   MIN_CROSSFADE_MS,
   MIN_LOOP_GAP_SEC,
 } from './lib/analysis'
-import { clamp, defaultExportFileName } from './lib/format'
+import { clamp } from './lib/format'
 import { interpolate, useI18n } from './lib/i18n'
 import { useLoopSession } from './lib/useLoopSession'
 import { defaultAuditionPoint, usePlaybackTransport } from './lib/usePlaybackTransport'
+import { useProjectFiles } from './lib/useProjectFiles'
 import { useShortcuts } from './lib/useShortcuts'
 import { useStatusBanner } from './lib/useStatusBanner'
-
-type ConfirmAction =
-  | { type: 'clear' }
-  | { type: 'replace'; path: string; fileName: string }
-
-function fileNameFromPath(path: string): string {
-  const parts = path.split(/[\\/]/)
-  return parts[parts.length - 1] || path
-}
 
 function App() {
   const { t } = useI18n()
   const tRef = useRef(t)
   tRef.current = t
 
-  const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null)
-  const [isDragging, setIsDragging] = useState(false)
   const [showBeats, setShowBeats] = useState(true)
   const [showShortcuts, setShowShortcuts] = useState(false)
-
-  const [exportMode, setExportMode] = useState<ExportMode>('loopOnly')
-  const [exportFormat, setExportFormat] = useState<WavFormat>('pcm24')
-  const [exporting, setExporting] = useState(false)
   const { statusText, setStatus, flashStatus } = useStatusBanner()
 
   const handleSeamSyncError = useCallback(
@@ -186,6 +154,42 @@ function App() {
     handleTrimPausePreview,
   } = transport
 
+  const {
+    confirmAction,
+    setConfirmAction,
+    isDragging,
+    exportMode,
+    setExportMode,
+    exportFormat,
+    setExportFormat,
+    exporting,
+    handleOpenFile,
+    handleConfirmAction,
+    handleCancelTrim,
+    handleConfirmTrim,
+    handleExport,
+  } = useProjectFiles({
+    audio,
+    pendingAudio,
+    isLoadingFile,
+    analyzing,
+    start,
+    end,
+    effectiveCrossfadeMs,
+    curve,
+    dispatch,
+    playheadRef,
+    loopOffsetRef,
+    nextAnalysisRunId,
+    invalidateSeamSync,
+    isSeamRenderPending,
+    syncSeamNow,
+    bumpSeekSeq,
+    resetTransport,
+    setStatus,
+    flashStatus,
+  })
+
   const applyCandidate = useCallback(
     async (candidate: LoopCandidate) => {
       invalidateSeamSync()
@@ -197,7 +201,7 @@ function App() {
       loopOffsetRef.current = Math.max(0, auditionPoint - candidate.start)
       return auditionPoint
     },
-    [bumpSeekSeq, dispatch, invalidateSeamSync, playheadRef, syncSeamNow],
+    [bumpSeekSeq, dispatch, invalidateSeamSync, loopOffsetRef, playheadRef, syncSeamNow],
   )
 
   useEffect(() => {
@@ -219,151 +223,6 @@ function App() {
       unlisten?.()
     }
   }, [dispatch])
-
-  const openPath = useCallback(
-    async (path: string) => {
-      if (!isSupportedAudioPath(path)) {
-        dispatch({ type: 'LOAD_ERROR_SET', error: t.errorUnsupportedFormat })
-        return
-      }
-      // Best-effort cleanup of prior analysis and playback before opening a new file.
-      if (analyzing) {
-        nextAnalysisRunId()
-        dispatch({ type: 'ANALYSIS_STOPPED' })
-        await cancelAnalysis().catch(() => undefined)
-      }
-      await pausePlayback().catch(() => undefined)
-      resetTransport()
-      dispatch({ type: 'FILE_LOAD_STARTED' })
-      setStatus(isVideoPath(path) ? t.statusExtractingVideo : t.statusDecodingAudio)
-      try {
-        const summary = await loadAudio(path)
-        bumpSeekSeq()
-        playheadRef.current = 0
-        dispatch({ type: 'FILE_LOAD_SUCCEEDED', summary })
-        setStatus(interpolate(t.statusOpenedHint, { fileName: summary.fileName }))
-      } catch (error) {
-        const parsed = parseBackendError(error)
-        const message = parsed.message || t.errorDecodeFailed
-        dispatch({ type: 'FILE_LOAD_FAILED', error: message })
-        setStatus(`${t.errorLoadPrefix}: ${message}`)
-      }
-    },
-    [analyzing, bumpSeekSeq, dispatch, nextAnalysisRunId, playheadRef, resetTransport, setStatus, t],
-  )
-
-  const handleOpenFile = useCallback(async () => {
-    if (isLoadingFile) return
-    try {
-      const path = await pickAudioFile({
-        title: t.dialogOpenTitle,
-        allMediaFilter: t.dialogFilterAllMedia,
-        audioFilter: t.dialogFilterAudio,
-        videoFilter: t.dialogFilterVideo,
-      })
-      if (path) await openPath(path)
-    } catch (error) {
-      dispatch({
-        type: 'LOAD_ERROR_SET',
-        error: `${t.errorOpenDialogPrefix}: ${parseBackendError(error).message}`,
-      })
-    }
-  }, [dispatch, isLoadingFile, openPath, t])
-
-  const handleClearProject = async () => {
-    nextAnalysisRunId()
-    invalidateSeamSync()
-    resetTransport()
-    let clearError: string | null = null
-    try {
-      await clearAudio()
-    } catch (error) {
-      clearError = parseBackendError(error).message
-    }
-    playheadRef.current = 0
-    loopOffsetRef.current = 0
-    dispatch({ type: 'PROJECT_CLEARED' })
-    setStatus(clearError || t.statusReady)
-  }
-
-  const handleConfirmAction = async () => {
-    const action = confirmAction
-    if (!action) return
-    setConfirmAction(null)
-    if (action.type === 'clear') {
-      await handleClearProject()
-    } else {
-      await openPath(action.path)
-    }
-  }
-
-  const fileDropHandlerRef = useRef<(paths: string[]) => void>(() => undefined)
-  fileDropHandlerRef.current = (paths: string[]) => {
-    setIsDragging(false)
-    if (isLoadingFile) return
-    const first = paths[0]
-    if (!first) return
-    if (!isSupportedAudioPath(first)) {
-      const message = t.errorUnsupportedFormat
-      if (!audio) dispatch({ type: 'LOAD_ERROR_SET', error: message })
-      setStatus(message)
-      return
-    }
-    if (audio || pendingAudio) {
-      setConfirmAction({
-        type: 'replace',
-        path: first,
-        fileName: fileNameFromPath(first),
-      })
-    } else {
-      void openPath(first)
-    }
-  }
-
-  useEffect(() => {
-    let active = true
-    let unlisten: (() => void) | undefined
-    void onFileDrop({
-      onEnter: () => setIsDragging(true),
-      onLeave: () => setIsDragging(false),
-      onDrop: (paths) => fileDropHandlerRef.current(paths),
-    }).then((fn) => {
-      if (!active) fn()
-      else unlisten = fn
-    }).catch(() => undefined)
-    return () => {
-      active = false
-      unlisten?.()
-    }
-  }, [])
-
-  const handleCancelTrim = async () => {
-    // Best-effort teardown when dismissing the trim modal.
-    // Staging pending_audio preserves the active rendered_loop in SessionState, so cancelling
-    // leaves the previous track immediately playable and exportable without re-rendering.
-    resetTransport()
-    await pausePlayback().catch(() => undefined)
-    await cancelTrim().catch(() => undefined)
-    dispatch({ type: 'TRIM_CANCELLED' })
-    setStatus(audio ? t.statusTrimCancelled : t.statusReady)
-  }
-
-  const handleConfirmTrim = async (trimStart: number, trimEnd: number) => {
-    // Best-effort pause of trim preview before applying the trim.
-    resetTransport()
-    await pausePlayback().catch(() => undefined)
-    try {
-      const trimmed = await applyTrim(trimStart, trimEnd)
-      invalidateSeamSync()
-      dispatch({ type: 'TRIM_APPLIED', audio: trimmed })
-      playheadRef.current = 0
-      loopOffsetRef.current = 0
-      setStatus('')
-      await syncSeamNow(0, trimmed.duration, DEFAULT_CROSSFADE_MS, 'equalPower')
-    } catch (error) {
-      setStatus(`${t.errorTrimPrefix}: ${parseBackendError(error).message}`)
-    }
-  }
 
   const handleSelectCandidate = useCallback(
     async (candidate: LoopCandidate) => {
@@ -477,63 +336,6 @@ function App() {
     dispatch({ type: 'CURVE_CHANGED', curve: nextCurve })
     void syncSeamNow(start, end, effectiveCrossfadeMs, nextCurve)
   }
-
-  const handleExport = useCallback(async () => {
-    if (!audio || exporting) return
-    try {
-      const outputPath = await pickSaveWavPath(defaultExportFileName(audio.fileName), {
-        title: t.dialogSaveTitle,
-        wavFilter: t.dialogFilterWav,
-      })
-      if (!outputPath) {
-        setStatus(t.statusExportCancelled)
-        return
-      }
-      setExporting(true)
-      setStatus(t.statusExportWriting)
-      // Preview-only boundary/crossfade edits leave the committed render stale; flush before export.
-      if (isSeamRenderPending()) {
-        const synced = await syncSeamNow(start, end, effectiveCrossfadeMs, curve)
-        if (!synced) return
-      }
-      const result = await exportLoop(outputPath, exportFormat, exportMode)
-      if (result.files.length > 1) {
-        const names = result.files.map(fileNameFromPath).join(' + ')
-        flashStatus(interpolate(t.statusExportSavedSplit, { files: names }), 5500)
-      } else if (exportMode === 'taggedWav') {
-        const savedName = fileNameFromPath(result.files[0] ?? outputPath)
-        flashStatus(
-          interpolate(t.statusExportSavedTagged, {
-            fileName: savedName,
-            loopStart: result.loopStartSample,
-            loopLength: result.loopLengthSamples,
-          }),
-          5500,
-        )
-      } else {
-        const savedName = fileNameFromPath(result.files[0] ?? outputPath)
-        flashStatus(interpolate(t.statusExportSaved, { fileName: savedName }), 4500)
-      }
-    } catch (error) {
-      setStatus(`${t.errorExportPrefix}: ${parseBackendError(error).message}`)
-    } finally {
-      setExporting(false)
-    }
-  }, [
-    audio,
-    curve,
-    effectiveCrossfadeMs,
-    end,
-    exportFormat,
-    exportMode,
-    exporting,
-    flashStatus,
-    isSeamRenderPending,
-    setStatus,
-    start,
-    syncSeamNow,
-    t,
-  ])
 
   useShortcuts({
     blocked: Boolean(pendingAudio) || confirmAction !== null || showShortcuts,
