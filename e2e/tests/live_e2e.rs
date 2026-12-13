@@ -2,20 +2,19 @@
 
 use std::sync::atomic::AtomicBool;
 
+use seamforge_core::audio_io::{ExportMode, WavFormat, export_loop_audio, export_wav, trim_audio};
+use seamforge_core::dsp::{
+    AnalysisConfig, AnalysisMode, AnalysisRegime, CrossfadeCurve, compute_seam_preview,
+    find_musical_loops_with_config, render_seamless_loop, snap_to_zero_crossing,
+};
+use seamforge_core::error::AppError;
 use seamforge_e2e::evaluators::{AuditExpectation, AuditProfile, audit_wav_file};
 use seamforge_e2e::fixtures::{FixtureSpec, WavEncoding, generate_fixture};
 use seamforge_e2e::harness::{
     LiveWorkflowReport, RunOptions, bpm_matches, format_diagnostic_report,
-    is_unpulsed_swell_fixture, regime_matches, run_fixture_workflow,
+    is_unpulsed_swell_fixture, load_wav_audio_data as decode_audio_file, regime_matches,
+    run_fixture_workflow,
 };
-use seamforge_lib::audio_io::{
-    ExportMode, WavFormat, decode_audio_file, export_loop_audio, export_wav, trim_audio,
-};
-use seamforge_lib::dsp::{
-    AnalysisConfig, AnalysisMode, AnalysisRegime, CrossfadeCurve, compute_seam_preview,
-    find_musical_loops_with_config, render_seamless_loop, snap_to_zero_crossing,
-};
-use seamforge_lib::error::AppError;
 
 fn check_variant(
     spec: FixtureSpec,

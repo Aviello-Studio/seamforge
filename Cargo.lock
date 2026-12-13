@@ -3129,7 +3129,7 @@ dependencies = [
  "hound",
  "rayon",
  "rustfft",
- "seamforge",
+ "seamforge-core",
  "serde",
  "serde_json",
 ]

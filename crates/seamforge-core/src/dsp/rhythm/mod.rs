@@ -6,10 +6,8 @@ use self::meter::detect_meter_dbn;
 use crate::dsp::features::{
     ExtractedFeatures, FrameFeatures, NUM_BANDS, NUM_CONTRAST, NUM_MFCC, PreconditionedAudio,
 };
-use crate::dsp::{
-    AnalysisMode, AnalysisRegime, SILENCE_FLOOR_DB, check_cancelled, parabolic_offset,
-    quantile_in_place,
-};
+use crate::dsp::math::{check_cancelled, parabolic_offset, quantile_in_place};
+use crate::dsp::types::{AnalysisMode, AnalysisRegime, SILENCE_FLOOR_DB};
 use crate::error::AppError;
 use crate::par::prelude::*;
 

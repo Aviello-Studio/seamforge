@@ -12,8 +12,8 @@ use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 
-use crate::audio_io::{AudioData, finite_or_zero, path_metadata};
-use crate::error::AppError;
+use seamforge_core::error::AppError;
+use seamforge_core::model::{AudioData, finite_or_zero, path_metadata};
 
 const MAX_PREALLOC_FRAMES: u64 = 10_000_000;
 

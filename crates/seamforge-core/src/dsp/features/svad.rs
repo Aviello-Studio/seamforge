@@ -3,7 +3,7 @@ use std::f64::consts::PI;
 use rustfft::FftPlanner;
 
 use super::{FrameIntermediate, RealFftWorker, StftGrid};
-use crate::dsp::{parabolic_offset, quantile_in_place};
+use crate::dsp::math::{parabolic_offset, quantile_in_place};
 
 const ANC_HZ: [f64; 7] = [320.0, 470.0, 690.0, 1015.0, 1490.0, 2190.0, 3200.0];
 const VOC_BANDS: [(f64, f64); 6] = [

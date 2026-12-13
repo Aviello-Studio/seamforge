@@ -12,6 +12,22 @@ default-members = [
     "e2e",
 ]
 
+[workspace.package]
+version = "0.8.4"
+edition = "2024"
+rust-version = "1.90"
+authors = ["Aviello Studio"]
+license = "MIT"
+repository = "https://github.com/Aviello-Studio/seamforge"
+
+[workspace.dependencies]
+hound = "3.5"
+rayon = "1.12"
+rustfft = "6.4"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+
 [profile.dev.package.rustfft]
 opt-level = 3
 

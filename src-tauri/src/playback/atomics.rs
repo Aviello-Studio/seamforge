@@ -5,7 +5,7 @@ use std::thread;
 use cpal::ErrorKind;
 use serde::Serialize;
 
-pub(crate) const DEFAULT_VOLUME: f32 = 0.85;
+const DEFAULT_VOLUME: f32 = 0.85;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -331,18 +331,14 @@ impl PlaybackAtomics {
 mod tests {
     use super::*;
     use crate::error::AppError;
-    use crate::playback::engine::perceptual_gain;
     use std::sync::Arc;
 
     #[test]
-    fn volume_clamps_and_scales_perceptually() {
+    fn volume_clamps_and_handles_non_finite_values() {
         let atomics = PlaybackAtomics::new();
         assert!((atomics.set_volume(1.5) - 1.0).abs() < 1e-6);
         assert!((atomics.set_volume(-0.2) - 0.0).abs() < 1e-6);
         assert!((atomics.set_volume(f32::NAN) - DEFAULT_VOLUME).abs() < 1e-6);
-        assert!((perceptual_gain(0.0) - 0.0).abs() < 1e-6);
-        assert!((perceptual_gain(1.0) - 1.0).abs() < 1e-6);
-        assert!(perceptual_gain(0.5) < 0.5 && perceptual_gain(0.5) > 0.2);
     }
 
     #[test]

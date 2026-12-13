@@ -5,12 +5,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use cpal::{FromSample, SizedSample};
 
-use crate::audio_io::AudioData;
-use crate::dsp::RenderedLoop;
+use seamforge_core::dsp::RenderedLoop;
+use seamforge_core::model::AudioData;
 
 use super::atomics::{PlaybackAtomics, PlaybackMode};
 
-pub(crate) const ANTI_CLICK_SEC: f64 = 0.004;
+const ANTI_CLICK_SEC: f64 = 0.004;
 pub(super) const GARBAGE_QUEUE_CAPACITY: usize = 512;
 // Bounded spin budget before treating a full garbage ring as overflow. Spins are only
 // reached when the consumer thread is stalled, so this is the last-resort path.
@@ -1049,8 +1049,19 @@ pub(super) mod tests {
             assert_eq!(weak.strong_count(), 0);
         }
         for weak in weak_refs.iter().skip(GARBAGE_QUEUE_CAPACITY) {
-            assert_eq!(weak.strong_count(), 1, "overflowed buffer must not be freed on RT thread");
+            assert_eq!(
+                weak.strong_count(),
+                1,
+                "overflowed buffer must not be freed on RT thread"
+            );
         }
+    }
+
+    #[test]
+    fn perceptual_gain_taper_curves_smoothly_between_endpoints() {
+        assert!((perceptual_gain(0.0) - 0.0).abs() < 1e-6);
+        assert!((perceptual_gain(1.0) - 1.0).abs() < 1e-6);
+        assert!(perceptual_gain(0.5) < 0.5 && perceptual_gain(0.5) > 0.2);
     }
 
     #[test]

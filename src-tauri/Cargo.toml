@@ -1,12 +1,13 @@
 [package]
 name = "seamforge"
-version = "0.8.4"
 description = "Precision desktop studio for seamless musical audio loops"
-authors = ["Aviello Studio"]
-license = "MIT"
-repository = "https://github.com/Aviello-Studio/seamforge"
-edition = "2024"
-rust-version = "1.90"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
 
 [lib]
 name = "seamforge_lib"
@@ -19,13 +20,13 @@ tauri-build = { version = "~2.7", features = [] }
 seamforge-core = { path = "../crates/seamforge-core" }
 tauri = { version = "~2.12", features = [] }
 tauri-plugin-dialog = "~2.8"
-serde = { version = "1.0", features = ["derive"] }
+serde.workspace = true
 symphonia = { version = "0.6", features = ["all"] }
 symphonia-opus = "0.1"
 cpal = { version = "0.18", features = ["realtime"] }
 
 [dev-dependencies]
-serde_json = "1.0"
+serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [

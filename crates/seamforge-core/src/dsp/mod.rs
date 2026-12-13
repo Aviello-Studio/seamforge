@@ -1,181 +1,30 @@
 mod biquad;
 mod candidates;
 mod features;
+mod math;
 mod rhythm;
 mod seam;
+mod types;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use rustfft::FftPlanner;
-use serde::{Deserialize, Serialize};
 
-use crate::audio_io::AudioData;
 use crate::error::AppError;
+use crate::model::AudioData;
 use crate::par::prelude::*;
+
+use self::math::check_cancelled;
+use self::types::LONG_TRACK_SEC;
 
 pub use seam::{
     compute_seam_preview, render_loop_and_preview, render_seamless_loop, snap_to_zero_crossing,
 };
-
-pub(crate) const SILENCE_FLOOR_DB: f32 = -65.0;
-pub(crate) const VOCAL_TRACK_MASK_THRESH: f32 = 0.25;
-pub(crate) const LONG_TRACK_SEC: f64 = 60.0;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AnalysisStage {
-    Preparing,
-    Features,
-    Hpss,
-    ChromaVocal,
-    Tempo,
-    Candidates,
-    SeamAlign,
-    Ranking,
-    Rendering,
-    Done,
-}
-
-impl AnalysisStage {
-    pub const fn as_key(self) -> &'static str {
-        match self {
-            Self::Preparing => "preparing",
-            Self::Features => "features",
-            Self::Hpss => "hpss",
-            Self::ChromaVocal => "chromaVocal",
-            Self::Tempo => "tempo",
-            Self::Candidates => "candidates",
-            Self::SeamAlign => "seamAlign",
-            Self::Ranking => "ranking",
-            Self::Rendering => "rendering",
-            Self::Done => "done",
-        }
-    }
-}
-
-pub const ANALYSIS_STAGE_KEYS: &[&str] = &[
-    AnalysisStage::Preparing.as_key(),
-    AnalysisStage::Features.as_key(),
-    AnalysisStage::Hpss.as_key(),
-    AnalysisStage::ChromaVocal.as_key(),
-    AnalysisStage::Tempo.as_key(),
-    AnalysisStage::Candidates.as_key(),
-    AnalysisStage::SeamAlign.as_key(),
-    AnalysisStage::Ranking.as_key(),
-    AnalysisStage::Rendering.as_key(),
-    AnalysisStage::Done.as_key(),
-];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum CrossfadeCurve {
-    ConstantGain,
-    EqualPower,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum AnalysisRegime {
-    #[default]
-    Metered,
-    ElasticRubato,
-    BeatlessContinuous,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum AnalysisMode {
-    #[default]
-    Auto,
-    Rhythmic,
-    Vocal,
-    Ambient,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AnalysisConfig {
-    #[serde(default)]
-    pub mode: AnalysisMode,
-    #[serde(default)]
-    pub max_crossfade_ms: Option<u32>,
-    #[serde(default)]
-    pub min_loop_sec: Option<f64>,
-}
-
-#[derive(Debug, Clone)]
-pub struct RenderedLoop {
-    pub channels: Vec<Vec<f32>>,
-    pub sample_rate: u32,
-    pub duration: f64,
-    pub source_start_sec: f64,
-    pub source_end_sec: f64,
-    pub fade_samples: usize,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SeamPreviewData {
-    pub tail: Vec<f32>,
-    pub head: Vec<f32>,
-    pub blended: Vec<f32>,
-    pub crossfade_start_ratio: f64,
-    pub crossfade_end_ratio: f64,
-    pub phase_correlation: f64,
-    pub seam_continuity: f64,
-    pub loop_duration: f64,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CandidateDiagnostics {
-    pub harmony: f64,
-    pub recurrence: f64,
-    pub rhythm: f64,
-    pub phase: f64,
-    pub timbre: f64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SeamMetrics {
-    pub sub_bass_corr: f32,
-    pub energy_jump_db: f32,
-    pub spectral_dist: f32,
-    pub vocal_cut_risk: f32,
-    pub beat_jitter_ms: f32,
-    pub bar_phase_err: u32,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LoopCandidate {
-    pub id: u32,
-    pub start: f64,
-    pub end: f64,
-    pub loop_duration: f64,
-    pub confidence: u8,
-    pub crossfade_ms: f64,
-    pub curve: CrossfadeCurve,
-    pub bars: Option<u32>,
-    pub diagnostics: CandidateDiagnostics,
-    pub seam_metrics: SeamMetrics,
-    pub bar_phase: u32,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AnalysisResult {
-    pub bpm: f64,
-    pub beats_per_bar: u32,
-    pub beat_times: Vec<f64>,
-    pub candidates: Vec<LoopCandidate>,
-    pub downbeat_offset: usize,
-    pub regime: AnalysisRegime,
-    pub meter_confidence: f32,
-    pub bpm_confidence: f32,
-    pub duration_sec: f64,
-    pub sample_rate: u32,
-}
+pub use types::{
+    ANALYSIS_STAGE_KEYS, AnalysisConfig, AnalysisMode, AnalysisRegime, AnalysisResult,
+    AnalysisStage, CandidateDiagnostics, CrossfadeCurve, LoopCandidate, RenderedLoop, SeamMetrics,
+    SeamPreviewData,
+};
 
 pub fn find_musical_loops(
     data: &AudioData,
@@ -359,59 +208,6 @@ fn to_loop_candidate(id: u32, cand: seam::EvaluatedCandidate) -> LoopCandidate {
         seam_metrics: cand.seam_metrics,
         bar_phase: cand.bar_phase,
     }
-}
-
-pub(crate) fn check_cancelled(cancel: &AtomicBool) -> Result<(), AppError> {
-    if cancel.load(Ordering::Relaxed) {
-        Err(AppError::Cancelled)
-    } else {
-        Ok(())
-    }
-}
-
-#[inline]
-pub(crate) fn parabolic_offset(y_prev: f64, y_curr: f64, y_next: f64, eps: f64) -> f64 {
-    let denom = y_prev - 2.0 * y_curr + y_next;
-    if denom < -eps {
-        (0.5 * (y_prev - y_next) / denom).clamp(-0.5, 0.5)
-    } else {
-        0.0
-    }
-}
-
-pub(crate) trait FloatOrd: Copy {
-    fn total_cmp_val(self, other: Self) -> std::cmp::Ordering;
-}
-
-impl FloatOrd for f32 {
-    #[inline]
-    fn total_cmp_val(self, other: Self) -> std::cmp::Ordering {
-        self.total_cmp(&other)
-    }
-}
-
-impl FloatOrd for f64 {
-    #[inline]
-    fn total_cmp_val(self, other: Self) -> std::cmp::Ordering {
-        self.total_cmp(&other)
-    }
-}
-
-/// Partitions `vals` in O(n) to return the `q`-quantile (`q` in `[0.0, 1.0]`).
-#[inline]
-pub(crate) fn quantile_in_place<T: FloatOrd>(vals: &mut [T], q: f64) -> Option<T> {
-    if vals.is_empty() {
-        return None;
-    }
-    let q_clamped = q.clamp(0.0, 1.0);
-    let idx = if (q_clamped - 0.5).abs() < 1e-12 {
-        vals.len() / 2
-    } else {
-        (((vals.len() - 1) as f64) * q_clamped + 1e-12).floor() as usize
-    };
-    let target = idx.min(vals.len() - 1);
-    let (_, &mut val, _) = vals.select_nth_unstable_by(target, |a, b| a.total_cmp_val(*b));
-    Some(val)
 }
 
 fn build_fallback_result(

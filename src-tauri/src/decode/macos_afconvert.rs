@@ -9,11 +9,12 @@ use std::process::Command;
 use std::sync::atomic::AtomicBool;
 
 #[cfg(target_os = "macos")]
-use crate::audio_io::AudioData;
+use seamforge_core::error::AppError;
 #[cfg(target_os = "macos")]
-use crate::error::AppError;
+use seamforge_core::model::AudioData;
+
 #[cfg(target_os = "macos")]
-use crate::platform_decode::{
+use super::subprocess::{
     DECODE_SUBPROCESS_TIMEOUT, TempDecodedWav, next_temp_wav_path, run_command_with_timeout,
 };
 

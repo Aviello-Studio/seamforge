@@ -6,13 +6,14 @@ use super::align::{
     refine_vocal_sub_wrap, select_crossfade_curve, shift_quiet_pocket_stage5b,
 };
 use super::render::compute_overlap_continuity;
-use crate::audio_io::AudioData;
 use crate::dsp::candidates::RawCandidate;
 use crate::dsp::features::{ExtractedFeatures, NUM_MELS};
-use crate::dsp::{
+use crate::dsp::math::quantile_in_place;
+use crate::dsp::types::{
     AnalysisRegime, CandidateDiagnostics, CrossfadeCurve, LONG_TRACK_SEC, SeamMetrics,
-    VOCAL_TRACK_MASK_THRESH, quantile_in_place,
+    VOCAL_TRACK_MASK_THRESH,
 };
+use crate::model::AudioData;
 
 pub(crate) struct EvaluatedCandidate {
     pub start: f64,

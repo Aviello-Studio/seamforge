@@ -7,16 +7,16 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crate::audio_io::AudioData;
-use crate::dsp::RenderedLoop;
+use seamforge_core::dsp::RenderedLoop;
+use seamforge_core::model::AudioData;
 
 pub use self::atomics::{PlaybackMode, PlaybackState};
 
 use self::atomics::PlaybackAtomics;
 use self::device::create_output_stream;
 use self::engine::{
-    CallbackCommand, GARBAGE_QUEUE_CAPACITY, LoopTiming, SequencedCommand,
-    compute_audition_offset, loop_offset_to_source_sec,
+    CallbackCommand, GARBAGE_QUEUE_CAPACITY, LoopTiming, SequencedCommand, compute_audition_offset,
+    loop_offset_to_source_sec,
 };
 
 const SHUTDOWN_JOIN_TIMEOUT: Duration = Duration::from_millis(350);

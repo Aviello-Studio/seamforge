@@ -3,9 +3,10 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
 
-use crate::audio_io::AudioData;
-use crate::error::AppError;
-use crate::platform_decode::{
+use seamforge_core::error::AppError;
+use seamforge_core::model::AudioData;
+
+use super::subprocess::{
     DECODE_SUBPROCESS_TIMEOUT, TempDecodedWav, next_temp_wav_path, run_command_with_timeout,
 };
 

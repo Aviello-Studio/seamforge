@@ -77,22 +77,11 @@ pub(crate) mod seq {
         }
 
         #[inline]
-        pub fn try_for_each<F, E>(mut self, mut op: F) -> Result<(), E>
-        where
-            F: FnMut(I::Item) -> Result<(), E>,
-        {
-            self.0.try_for_each(&mut op)
-        }
-
-        #[inline]
-        pub fn for_each<F>(self, mut f: F)
+        pub fn for_each<F>(self, f: F)
         where
             F: FnMut(I::Item),
         {
-            let Ok(()) = self.try_for_each(|item| {
-                f(item);
-                Ok::<(), std::convert::Infallible>(())
-            });
+            self.0.for_each(f);
         }
 
         #[inline]
@@ -203,20 +192,7 @@ mod tests {
     }
 
     #[test]
-    fn seq_try_for_each_short_circuits_and_mut_combinators_preserve_order() {
-        let arr = [10i32, 20, 30, 40, 50];
-        let mut visited = 0usize;
-        let res = arr.par_iter().try_for_each(|&v| {
-            visited += 1;
-            if v == 30 {
-                Err(AppError::Cancelled)
-            } else {
-                Ok(())
-            }
-        });
-        assert!(matches!(res, Err(AppError::Cancelled)));
-        assert_eq!(visited, 3);
-
+    fn seq_mut_combinators_preserve_order() {
         let mut values: Vec<i32> = (0..4)
             .into_par_iter()
             .flat_map_iter(|i| [i * 2, i * 2 + 1])

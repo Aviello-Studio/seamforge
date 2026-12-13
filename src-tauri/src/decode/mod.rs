@@ -1,5 +1,6 @@
 mod ffmpeg;
 mod macos_afconvert;
+pub(crate) mod subprocess;
 mod symphonia;
 #[cfg(windows)]
 mod windows_mf;
@@ -7,8 +8,8 @@ mod windows_mf;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::audio_io::{AudioData, path_metadata};
-use crate::error::AppError;
+use seamforge_core::error::AppError;
+use seamforge_core::model::{AudioData, path_metadata};
 
 fn decode_temp_wav_as(
     tmp_wav: &Path,
@@ -90,8 +91,8 @@ pub(crate) fn decode_audio_file_cancellable(
 
 #[cfg(test)]
 mod tests {
+    use super::subprocess::{TempDecodedWav, next_temp_wav_path};
     use super::*;
-    use crate::platform_decode::{TempDecodedWav, next_temp_wav_path};
 
     #[test]
     fn decode_audio_file_reports_all_attempted_decoders_on_invalid_file() {

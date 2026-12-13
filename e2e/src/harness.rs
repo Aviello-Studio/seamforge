@@ -1,12 +1,12 @@
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use seamforge_lib::audio_io::{AudioData, WavFormat, decode_audio_file, export_wav, trim_audio};
-use seamforge_lib::dsp::{
+use seamforge_core::audio_io::{AudioData, WavFormat, export_wav, path_metadata, trim_audio};
+use seamforge_core::dsp::{
     AnalysisConfig, AnalysisMode, AnalysisRegime, AnalysisResult, CrossfadeCurve, LoopCandidate,
-    RenderedLoop, SeamPreviewData, compute_seam_preview, find_musical_loops_with_config,
-    render_seamless_loop, snap_to_zero_crossing,
+    RenderedLoop, SeamPreviewData, find_musical_loops_with_config, render_loop_and_preview,
+    snap_to_zero_crossing,
 };
 
 use crate::evaluators::{
@@ -14,6 +14,7 @@ use crate::evaluators::{
 };
 use crate::fixtures::{
     ExpectedRegime, FixtureMetadata, FixtureSpec, GeneratedFixture, WavEncoding, generate_fixture,
+    read_wav,
 };
 
 static NEXT_EXPORT_ID: AtomicU64 = AtomicU64::new(1);
@@ -205,12 +206,27 @@ pub fn bpm_matches(actual_bpm: f64, meta: &FixtureMetadata) -> bool {
     false
 }
 
+pub fn load_wav_audio_data(path: &Path) -> Result<AudioData, String> {
+    let decoded =
+        read_wav(path).map_err(|e| format!("read_wav failed for {}: {e}", path.display()))?;
+    let (file_name, file_path, format_label) = path_metadata(path, "fixture.wav", "WAV");
+    Ok(AudioData {
+        channels: decoded.channels,
+        sample_rate: decoded.sample_rate,
+        duration: decoded.duration_sec,
+        file_name,
+        file_path,
+        bit_depth: Some(u32::from(decoded.bits_per_sample)),
+        format_label,
+    })
+}
+
 pub fn decode_and_maybe_trim(
     fx: &GeneratedFixture,
     trim_range: Option<(f64, f64)>,
 ) -> Result<(AudioData, f64), String> {
-    let decoded = decode_audio_file(fx.wav.path())
-        .map_err(|e| format!("decode_audio_file failed for {}: {e}", fx.meta.id))?;
+    let decoded = load_wav_audio_data(fx.wav.path())
+        .map_err(|e| format!("load_wav_audio_data failed for {}: {e}", fx.meta.id))?;
     if let Some((t0, t1)) = trim_range {
         let trimmed = trim_audio(&decoded, t0, t1)
             .map_err(|e| format!("trim_audio({t0}, {t1}) failed for {}: {e}", fx.meta.id))?;
@@ -267,7 +283,7 @@ pub fn run_generated_fixture_workflow(
     let effective_crossfade_ms = opts.override_crossfade_ms.unwrap_or(cand.crossfade_ms);
     let effective_curve = opts.override_curve.unwrap_or(cand.curve);
 
-    let preview = compute_seam_preview(
+    let (rendered, preview) = render_loop_and_preview(
         &audio.channels,
         audio.sample_rate,
         effective_start,
@@ -275,17 +291,7 @@ pub fn run_generated_fixture_workflow(
         effective_crossfade_ms,
         effective_curve,
     )
-    .map_err(|e| format!("compute_seam_preview failed for {}: {e}", fx.meta.id))?;
-
-    let rendered = render_seamless_loop(
-        &audio.channels,
-        audio.sample_rate,
-        effective_start,
-        effective_end,
-        effective_crossfade_ms,
-        effective_curve,
-    )
-    .map_err(|e| format!("render_seamless_loop failed for {}: {e}", fx.meta.id))?;
+    .map_err(|e| format!("render_loop_and_preview failed for {}: {e}", fx.meta.id))?;
 
     let exp = build_audit_expectation(spec, &fx.meta, rendered.fade_samples, opts);
     let memory_audit = audit_rendered_loop_wav(&rendered.channels, rendered.sample_rate, &exp);

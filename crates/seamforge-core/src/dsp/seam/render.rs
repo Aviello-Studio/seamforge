@@ -1,7 +1,7 @@
 use std::f64::consts::{FRAC_PI_2, PI};
 
 use super::filters::{DUAL_BAND_CROSSOVER_HZ, extract_low_band_with_preroll, sanitize_f32};
-use crate::dsp::{CrossfadeCurve, RenderedLoop, SeamPreviewData};
+use crate::dsp::types::{CrossfadeCurve, RenderedLoop, SeamPreviewData};
 use crate::error::AppError;
 
 pub(super) const SEAM_PREVIEW_POINTS: usize = 240;

@@ -10,11 +10,11 @@ use super::render::{
     CrossfadeSpan, FadeWeights, blend_channel_crossfade_with, compute_overlap_continuity,
     pearson_and_rms,
 };
-use crate::audio_io::AudioData;
-use crate::dsp::CrossfadeCurve;
 use crate::dsp::biquad::Biquad;
 use crate::dsp::candidates::RawCandidate;
 use crate::dsp::features::ExtractedFeatures;
+use crate::dsp::types::CrossfadeCurve;
+use crate::model::AudioData;
 
 pub(super) struct SeamContext<'a> {
     pub data: &'a AudioData,
@@ -65,7 +65,8 @@ impl AdaptiveFadeConfig {
             } else if corr_in >= FADE_CORR_MED {
                 20.0 + (FADE_CORR_HIGH - corr_in) / FADE_CORR_MED_SPAN * 22.0
             } else {
-                42.0 + (FADE_CORR_MED - corr_in.clamp(-1.0, FADE_CORR_MED)) / FADE_CORR_LOW_SPAN * 36.0
+                42.0 + (FADE_CORR_MED - corr_in.clamp(-1.0, FADE_CORR_MED)) / FADE_CORR_LOW_SPAN
+                    * 36.0
             }
         } else if self.is_long_ambient {
             if corr_in >= FADE_CORR_AMB_HIGH {

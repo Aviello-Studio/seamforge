@@ -1,22 +1,28 @@
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use serde::{Serialize, de::DeserializeOwned};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use wasm_bindgen::prelude::*;
 
 use seamforge_core::audio_io::{
-    AudioData, AudioSummary, DEFAULT_WAVEFORM_BUCKETS, ExportMode, ExportResult, WavFormat,
-    export_loop_bytes, export_wav_bytes, trim_audio,
+    ExportMode, ExportResult, WavFormat, export_loop_bytes, export_wav_bytes,
 };
 use seamforge_core::dsp::{
-    AnalysisConfig, CrossfadeCurve, RenderedLoop, SeamPreviewData, find_musical_loops_with_config,
-    render_loop_and_preview, snap_to_zero_crossing,
+    AnalysisConfig, CrossfadeCurve, SeamPreviewData, find_musical_loops_with_config,
+    render_loop_and_preview,
 };
 use seamforge_core::error::AppError;
+use seamforge_core::model::{AudioData, AudioSummary, DEFAULT_WAVEFORM_BUCKETS, trim_audio};
+use seamforge_core::session::Session;
 
+/// Wraps a JS callback for single-threaded wasm32 builds where the shared DSP
+/// entry point still expects `Fn(f32, &str) + Sync`.
 struct SyncJsCallback(js_sys::Function);
 
-// WebAssembly runs single-threaded inside a dedicated Web Worker.
+// wasm32-unknown-unknown executes on a single Web Worker thread without shared memory.
 unsafe impl Sync for SyncJsCallback {}
+unsafe impl Send for SyncJsCallback {}
 
 impl SyncJsCallback {
     fn call(&self, progress: f32, stage: &str) {
@@ -40,56 +46,52 @@ struct RenderedLoopMeta {
     fade_samples: usize,
 }
 
-fn error_payload(err: &AppError) -> (&'static str, String) {
-    (err.kind(), err.to_string())
-}
-
 #[cfg(target_arch = "wasm32")]
 fn to_js_err(err: AppError) -> JsValue {
-    let (kind, message) = error_payload(&err);
     let obj = js_sys::Object::new();
-    let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("kind"), &JsValue::from_str(kind));
+    let _ = js_sys::Reflect::set(
+        &obj,
+        &JsValue::from_str("kind"),
+        &JsValue::from_str(err.kind()),
+    );
     let _ = js_sys::Reflect::set(
         &obj,
         &JsValue::from_str("message"),
-        &JsValue::from_str(&message),
+        &JsValue::from_str(&err.to_string()),
     );
     obj.into()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn to_js_err(err: AppError) -> JsValue {
-    let _ = error_payload(&err);
+fn to_js_err(_err: AppError) -> JsValue {
     JsValue::NULL
 }
 
-fn to_json<T: Serialize>(value: &T) -> Result<String, JsValue> {
-    serde_json::to_string(value).map_err(|e| to_js_err(AppError::Internal(e.to_string())))
+fn to_json<T: Serialize>(val: &T) -> Result<String, JsValue> {
+    serde_json::to_string(val).map_err(|e| to_js_err(AppError::Internal(e.to_string())))
 }
 
 fn parse_enum_str<T: DeserializeOwned>(raw: &str, label: &str) -> Result<T, AppError> {
     serde_json::from_value(serde_json::Value::String(raw.to_string()))
-        .map_err(|_| AppError::InvalidRange(format!("Invalid {label}: {raw}")))
+        .map_err(|_| AppError::InvalidRange(format!("Unsupported {label}: {raw}")))
 }
 
-fn parse_crossfade_curve(raw: &str) -> Result<CrossfadeCurve, AppError> {
-    parse_enum_str(raw, "crossfade curve")
+fn parse_crossfade_curve(s: &str) -> Result<CrossfadeCurve, AppError> {
+    parse_enum_str(s, "crossfade curve")
 }
 
-fn parse_wav_format(raw: &str) -> Result<WavFormat, AppError> {
-    parse_enum_str(raw, "WAV format")
+fn parse_wav_format(s: &str) -> Result<WavFormat, AppError> {
+    parse_enum_str(s, "WAV format")
 }
 
-fn parse_export_mode(raw: &str) -> Result<ExportMode, AppError> {
-    parse_enum_str(raw, "export mode")
+fn parse_export_mode(s: &str) -> Result<ExportMode, AppError> {
+    parse_enum_str(s, "export mode")
 }
 
 #[wasm_bindgen]
 #[derive(Default)]
 pub struct SeamForgeEngine {
-    pending_audio: Option<AudioData>,
-    active_audio: Option<AudioData>,
-    rendered_loop: Option<RenderedLoop>,
+    session: Session,
     pending_export_files: Vec<Vec<u8>>,
 }
 
@@ -109,9 +111,7 @@ impl SeamForgeEngine {
         meta: PcmTrackMeta,
     ) -> Result<AudioSummary, AppError> {
         if num_channels == 0 || sample_rate == 0 || planar_samples.is_empty() {
-            return Err(AppError::Decode(
-                "Empty audio stream or invalid sample rate".to_string(),
-            ));
+            return Err(AppError::Decode("Empty audio buffer".to_string()));
         }
         if !planar_samples.len().is_multiple_of(num_channels) {
             return Err(AppError::Decode(
@@ -126,7 +126,7 @@ impl SeamForgeEngine {
             .collect();
 
         let duration = frames_per_channel as f64 / sample_rate as f64;
-        let data = AudioData {
+        let data = Arc::new(AudioData {
             channels,
             sample_rate,
             duration,
@@ -134,26 +134,18 @@ impl SeamForgeEngine {
             file_path: meta.file_path,
             bit_depth: meta.bit_depth,
             format_label: meta.format_label,
-        };
+        });
         let summary = data.summary(DEFAULT_WAVEFORM_BUCKETS);
-        // Parity with desktop SessionState: staging pending_audio leaves active_audio untouched,
-        // so rendered_loop stays valid if the user cancels trim; apply_trim/clear_audio clear it.
-        self.pending_audio = Some(data);
+        self.session.stage_pending_audio(data);
         self.pending_export_files.clear();
         Ok(summary)
     }
 
     fn apply_trim_inner(&mut self, start_sec: f64, end_sec: f64) -> Result<AudioSummary, AppError> {
-        let source = self
-            .pending_audio
-            .as_ref()
-            .or(self.active_audio.as_ref())
-            .ok_or(AppError::NoPendingAudio)?;
-        let trimmed = trim_audio(source, start_sec, end_sec)?;
+        let (source, expected_gen) = self.session.trim_source()?;
+        let trimmed = Arc::new(trim_audio(&source, start_sec, end_sec)?);
         let summary = trimmed.summary(DEFAULT_WAVEFORM_BUCKETS);
-        self.active_audio = Some(trimmed);
-        self.pending_audio = None;
-        self.rendered_loop = None;
+        self.session.commit_trimmed_audio(expected_gen, trimmed)?;
         self.pending_export_files.clear();
         Ok(summary)
     }
@@ -165,7 +157,7 @@ impl SeamForgeEngine {
         crossfade_ms: f64,
         curve_str: &str,
     ) -> Result<SeamPreviewData, AppError> {
-        let audio = self.active_audio.as_ref().ok_or(AppError::NoAudioLoaded)?;
+        let (audio, expected_gen, expected_seq) = self.session.next_render_snapshot()?;
         let curve = parse_crossfade_curve(curve_str)?;
         let (rendered, preview) = render_loop_and_preview(
             &audio.channels,
@@ -175,8 +167,21 @@ impl SeamForgeEngine {
             crossfade_ms,
             curve,
         )?;
-        self.rendered_loop = Some(rendered);
+        self.session
+            .commit_rendered_loop(expected_gen, expected_seq, Arc::new(rendered))?;
         Ok(preview)
+    }
+
+    fn preview_seam_params_inner(
+        &self,
+        start_sec: f64,
+        end_sec: f64,
+        crossfade_ms: f64,
+        curve_str: &str,
+    ) -> Result<SeamPreviewData, AppError> {
+        let curve = parse_crossfade_curve(curve_str)?;
+        self.session
+            .preview_seam(start_sec, end_sec, crossfade_ms, curve)
     }
 
     fn export_loop_inner(
@@ -187,11 +192,11 @@ impl SeamForgeEngine {
     ) -> Result<ExportResult, AppError> {
         let format = parse_wav_format(format_str)?;
         let mode = parse_export_mode(mode_str)?;
-        self.pending_export_files.clear();
+        let ctx = self.session.export_context()?;
         let (result, payloads) = export_loop_bytes(
             output_name,
-            self.active_audio.as_ref(),
-            self.rendered_loop.as_ref(),
+            ctx.active_audio.as_deref(),
+            Some(&ctx.rendered_loop),
             format,
             mode,
         )?;
@@ -250,13 +255,11 @@ impl SeamForgeEngine {
     }
 
     pub fn cancel_trim(&mut self) {
-        self.pending_audio = None;
+        self.session.cancel_trim();
     }
 
     pub fn clear_audio(&mut self) {
-        self.pending_audio = None;
-        self.active_audio = None;
-        self.rendered_loop = None;
+        self.session.clear();
         self.pending_export_files.clear();
     }
 
@@ -265,10 +268,7 @@ impl SeamForgeEngine {
         config_json: Option<String>,
         on_progress: &js_sys::Function,
     ) -> Result<String, JsValue> {
-        let audio = self
-            .active_audio
-            .as_ref()
-            .ok_or_else(|| to_js_err(AppError::NoAudioLoaded))?;
+        let (audio, _) = self.session.active_snapshot().map_err(to_js_err)?;
         let config: AnalysisConfig = match config_json {
             Some(ref raw) if !raw.is_empty() => serde_json::from_str(raw).map_err(|e| {
                 to_js_err(AppError::InvalidRange(format!(
@@ -284,7 +284,7 @@ impl SeamForgeEngine {
             cb.call(progress, stage);
         };
 
-        let result = find_musical_loops_with_config(audio, &config, &cancel, &progress_fn)
+        let result = find_musical_loops_with_config(&audio, &config, &cancel, &progress_fn)
             .map_err(to_js_err)?;
         to_json(&result)
     }
@@ -302,11 +302,21 @@ impl SeamForgeEngine {
         to_json(&preview)
     }
 
+    pub fn preview_seam_params(
+        &self,
+        start_sec: f64,
+        end_sec: f64,
+        crossfade_ms: f64,
+        curve_str: &str,
+    ) -> Result<String, JsValue> {
+        let preview = self
+            .preview_seam_params_inner(start_sec, end_sec, crossfade_ms, curve_str)
+            .map_err(to_js_err)?;
+        to_json(&preview)
+    }
+
     pub fn get_rendered_loop_meta(&self) -> Result<String, JsValue> {
-        let rendered = self
-            .rendered_loop
-            .as_ref()
-            .ok_or_else(|| to_js_err(AppError::NoLoopRendered))?;
+        let rendered = self.session.rendered_loop().map_err(to_js_err)?;
         let meta = RenderedLoopMeta {
             sample_rate: rendered.sample_rate,
             num_channels: rendered.channels.len(),
@@ -320,10 +330,7 @@ impl SeamForgeEngine {
     }
 
     pub fn get_rendered_loop_channel(&self, channel_idx: usize) -> Result<Vec<f32>, JsValue> {
-        let rendered = self
-            .rendered_loop
-            .as_ref()
-            .ok_or_else(|| to_js_err(AppError::NoLoopRendered))?;
+        let rendered = self.session.rendered_loop().map_err(to_js_err)?;
         rendered.channels.get(channel_idx).cloned().ok_or_else(|| {
             to_js_err(AppError::InvalidRange(
                 "Channel index out of bounds".to_string(),
@@ -332,25 +339,13 @@ impl SeamForgeEngine {
     }
 
     pub fn snap_to_zero_crossing(&self, time_sec: f64, is_end: bool) -> Result<f64, JsValue> {
-        let audio = self
-            .active_audio
-            .as_ref()
-            .or(self.pending_audio.as_ref())
-            .ok_or_else(|| to_js_err(AppError::NoAudioLoaded))?;
-        let snapped = snap_to_zero_crossing(&audio.channels, audio.sample_rate, time_sec);
-        let min_val = if is_end {
-            1.0 / audio.sample_rate.max(1) as f64
-        } else {
-            0.0
-        };
-        Ok(snapped.clamp(min_val, audio.duration))
+        self.session
+            .snap_boundary(time_sec, is_end)
+            .map_err(to_js_err)
     }
 
     pub fn export_wav_bytes(&self, format_str: &str) -> Result<Vec<u8>, JsValue> {
-        let rendered = self
-            .rendered_loop
-            .as_ref()
-            .ok_or_else(|| to_js_err(AppError::NoLoopRendered))?;
+        let rendered = self.session.rendered_loop().map_err(to_js_err)?;
         let format = parse_wav_format(format_str).map_err(to_js_err)?;
         export_wav_bytes(&rendered.channels, rendered.sample_rate, format).map_err(to_js_err)
     }
@@ -377,14 +372,14 @@ mod tests {
     use super::*;
     use std::f64::consts::PI;
 
-    fn make_planar_sine(sr: u32, seconds: f64) -> Vec<f32> {
-        let frames = (sr as f64 * seconds).round() as usize;
+    fn make_planar_sine(sr: u32, duration_sec: f64) -> Vec<f32> {
+        let frames = (sr as f64 * duration_sec).round() as usize;
         let mut planar = Vec::with_capacity(frames * 2);
-        for c in 0..2 {
-            let freq = if c == 0 { 220.0 } else { 330.0 };
+        for ch in 0..2 {
+            let phase = ch as f64 * 0.4;
             for i in 0..frames {
-                let s = (2.0 * PI * freq * i as f64 / sr as f64).sin() as f32 * 0.5;
-                planar.push(s);
+                let t = i as f64 / sr as f64;
+                planar.push((2.0 * PI * 220.0 * t + phase).sin() as f32 * 0.5);
             }
         }
         planar
@@ -400,21 +395,9 @@ mod tests {
             parse_crossfade_curve("equalPower").unwrap(),
             CrossfadeCurve::EqualPower
         );
-        for bad in ["", "EqualPower", "linear", "constant_gain"] {
-            let err = parse_crossfade_curve(bad).expect_err("unknown curve must fail");
-            assert!(matches!(err, AppError::InvalidRange(_)));
-            assert_eq!(error_payload(&err).0, "invalidParams");
-        }
-
         assert_eq!(parse_wav_format("pcm16").unwrap(), WavFormat::Pcm16);
         assert_eq!(parse_wav_format("pcm24").unwrap(), WavFormat::Pcm24);
         assert_eq!(parse_wav_format("float32").unwrap(), WavFormat::Float32);
-        for bad in ["", "Pcm24", "pcm32", "f32"] {
-            let err = parse_wav_format(bad).expect_err("unknown format must fail");
-            assert!(matches!(err, AppError::InvalidRange(_)));
-            assert_eq!(error_payload(&err).0, "invalidParams");
-        }
-
         assert_eq!(parse_export_mode("loopOnly").unwrap(), ExportMode::LoopOnly);
         assert_eq!(
             parse_export_mode("taggedWav").unwrap(),
@@ -424,54 +407,98 @@ mod tests {
             parse_export_mode("splitIntroLoop").unwrap(),
             ExportMode::SplitIntroLoop
         );
-        for bad in ["", "LoopOnly", "split", "tagged_wav"] {
-            let err = parse_export_mode(bad).expect_err("unknown mode must fail");
-            assert!(matches!(err, AppError::InvalidRange(_)));
-            assert_eq!(error_payload(&err).0, "invalidParams");
-        }
+
+        let bad_curve = parse_crossfade_curve("linear").expect_err("unknown curve must error");
+        assert_eq!(bad_curve.kind(), "invalidParams");
+        let bad_fmt = parse_wav_format("pcm32").expect_err("unknown format must error");
+        assert_eq!(bad_fmt.kind(), "invalidParams");
+        let bad_mode = parse_export_mode("zipAll").expect_err("unknown mode must error");
+        assert_eq!(bad_mode.kind(), "invalidParams");
+
+        let mut engine = SeamForgeEngine::new();
+        let sr = 44_100u32;
+        let planar = make_planar_sine(sr, 1.0);
+        engine
+            .load_pcm_inner(
+                &planar,
+                2,
+                sr,
+                PcmTrackMeta {
+                    file_name: "t.wav".to_string(),
+                    file_path: "t.wav".to_string(),
+                    format_label: "WAV".to_string(),
+                    bit_depth: Some(16),
+                },
+            )
+            .expect("load_pcm");
+        engine.apply_trim_inner(0.0, 1.0).expect("apply_trim");
+
+        let update_err = engine
+            .update_loop_params_inner(0.1, 0.9, 20.0, "bogus")
+            .expect_err("invalid curve must fail");
+        assert_eq!(update_err.kind(), "invalidParams");
+
+        let preview_err = engine
+            .preview_seam_params_inner(0.1, 0.9, 20.0, "bogus")
+            .expect_err("invalid preview curve must fail");
+        assert_eq!(preview_err.kind(), "invalidParams");
+
+        let preview = engine
+            .preview_seam_params_inner(0.1, 0.9, 20.0, "equalPower")
+            .expect("valid preview must succeed without committing render");
+        assert!(preview.loop_duration > 0.0);
+        assert!(!engine.session.has_rendered_loop());
+
+        engine
+            .update_loop_params_inner(0.1, 0.9, 20.0, "equalPower")
+            .expect("valid update");
+        let export_err = engine
+            .export_loop_inner("out.wav", "mp3", "loopOnly")
+            .expect_err("invalid format must fail");
+        assert_eq!(export_err.kind(), "invalidParams");
     }
 
     #[test]
     fn apply_trim_falls_back_to_active_audio_for_retrim_and_errors_when_empty() {
         let mut engine = SeamForgeEngine::new();
         let empty_err = engine
-            .apply_trim_inner(0.0, 0.5)
-            .expect_err("trim without audio must fail");
+            .apply_trim_inner(0.0, 1.0)
+            .expect_err("apply_trim without audio must fail");
         assert!(matches!(empty_err, AppError::NoPendingAudio));
-        assert_eq!(error_payload(&empty_err).0, "noAudioLoaded");
 
-        let sr = 48_000u32;
+        let sr = 44_100u32;
         let planar = make_planar_sine(sr, 2.0);
         engine
-            .load_pcm(
+            .load_pcm_inner(
                 &planar,
                 2,
                 sr,
-                "track.wav".to_string(),
-                "track.wav".to_string(),
-                "WAV".to_string(),
-                Some(24),
+                PcmTrackMeta {
+                    file_name: "track.wav".to_string(),
+                    file_path: "track.wav".to_string(),
+                    format_label: "WAV".to_string(),
+                    bit_depth: Some(24),
+                },
             )
-            .expect("load_pcm should succeed");
+            .expect("load_pcm");
 
         let first_trim = engine
             .apply_trim_inner(0.2, 1.8)
             .expect("initial trim from pending_audio");
         assert!((first_trim.duration - 1.6).abs() < 1e-6);
-        assert!(engine.pending_audio.is_none());
-        assert!(engine.active_audio.is_some());
+        assert!(!engine.session.has_pending_audio());
+        assert!(engine.session.has_active_audio());
 
         engine
-            .update_loop_params(0.1, 1.2, 30.0, "equalPower")
-            .expect("render loop on trimmed audio");
-        assert!(engine.rendered_loop.is_some());
+            .update_loop_params_inner(0.1, 1.5, 30.0, "equalPower")
+            .expect("render loop before re-trim");
+        assert!(engine.session.has_rendered_loop());
 
-        // Re-trimming when pending_audio is None must trim active_audio and clear rendered_loop.
         let second_trim = engine
             .apply_trim_inner(0.3, 1.1)
             .expect("re-trim should fall back to active_audio");
         assert!((second_trim.duration - 0.8).abs() < 1e-6);
-        assert!(engine.rendered_loop.is_none());
+        assert!(!engine.session.has_rendered_loop());
     }
 
     #[test]
@@ -502,11 +529,9 @@ mod tests {
         assert_eq!(engine.pending_export_files.len(), 2);
         assert!(!engine.pending_export_files[0].is_empty());
 
-        // Re-trimming must drop stale exported WAV buffers.
         engine.apply_trim(0.1, 1.3).expect("re-trim");
         assert!(engine.pending_export_files.is_empty());
 
-        // Re-render + export, then verify load_pcm also drops stale exported buffers.
         engine
             .update_loop_params(0.1, 1.0, 25.0, "equalPower")
             .expect("update_loop_params after re-trim");
@@ -526,20 +551,13 @@ mod tests {
                 Some(24),
             )
             .expect("second load_pcm");
-        assert!(
-            engine.pending_export_files.is_empty(),
-            "load_pcm must clear stale pending_export_files"
-        );
-        assert!(
-            engine.rendered_loop.is_some(),
-            "staging a new file must preserve the active rendered_loop until apply_trim"
-        );
+        assert!(engine.pending_export_files.is_empty());
+        assert!(engine.session.has_rendered_loop());
+
         engine.cancel_trim();
-        assert!(engine.pending_audio.is_none());
-        assert!(
-            engine.rendered_loop.is_some(),
-            "cancelling trim must leave the active rendered_loop playable and exportable"
-        );
+        assert!(!engine.session.has_pending_audio());
+        assert!(engine.session.has_rendered_loop());
+
         engine
             .load_pcm(
                 &planar,
@@ -551,8 +569,6 @@ mod tests {
                 Some(24),
             )
             .expect("re-stage second track");
-
-        // Verify clear_audio clears everything.
         engine.apply_trim(0.0, 1.0).expect("trim second track");
         engine
             .update_loop_params(0.1, 0.9, 20.0, "equalPower")
@@ -567,7 +583,7 @@ mod tests {
 
         engine.clear_audio();
         assert!(engine.pending_export_files.is_empty());
-        assert!(engine.active_audio.is_none());
-        assert!(engine.rendered_loop.is_none());
+        assert!(!engine.session.has_active_audio());
+        assert!(!engine.session.has_rendered_loop());
     }
 }

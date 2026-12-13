@@ -8,8 +8,9 @@ use rustfft::{Fft, FftPlanner, num_complex::Complex};
 use self::svad::{
     AcfFftWorker, FormantInvariants, compute_svad, compute_vocal_masks, extract_formant_invariants,
 };
-use super::{AnalysisStage, SILENCE_FLOOR_DB, check_cancelled, parabolic_offset};
 use crate::dsp::biquad::Biquad;
+use crate::dsp::math::{check_cancelled, parabolic_offset};
+use crate::dsp::types::{AnalysisStage, SILENCE_FLOOR_DB};
 use crate::error::AppError;
 use crate::par::prelude::*;
 

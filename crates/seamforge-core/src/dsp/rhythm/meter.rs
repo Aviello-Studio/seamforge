@@ -1,6 +1,6 @@
 use super::{BeatFeature, max_in_range, mean_square, slice_median, smoothstep};
 use crate::dsp::features::chroma_cosine;
-use crate::dsp::quantile_in_place;
+use crate::dsp::math::quantile_in_place;
 
 const CANDIDATE_METERS: [usize; 10] = [2, 3, 4, 5, 6, 7, 8, 9, 11, 12];
 const PHASE_SLIP_PENALTY: f64 = 7.0;

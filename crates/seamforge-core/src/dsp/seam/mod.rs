@@ -19,11 +19,11 @@ mod tests {
     use super::render::SEAM_PREVIEW_POINTS;
     use super::score::compute_beat_jitter_ms;
     use super::*;
-    use crate::audio_io::AudioData;
     use crate::dsp::biquad::Biquad;
     use crate::dsp::candidates::RawCandidate;
     use crate::dsp::features::ExtractedFeatures;
     use crate::dsp::{AnalysisRegime, CrossfadeCurve};
+    use crate::model::AudioData;
 
     fn score_single_candidate(
         data: &AudioData,

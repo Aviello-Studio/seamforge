@@ -3,15 +3,11 @@ use std::f64::consts::{PI, TAU};
 use rustfft::{FftPlanner, num_complex::Complex};
 
 use crate::dsp::biquad::Biquad;
+pub(super) use crate::model::finite_or_zero as sanitize_f32;
 
 pub(super) const DUAL_BAND_CROSSOVER_HZ: f64 = 150.0;
 pub(super) const SUB_BASS_LOW_HZ: f64 = 20.0;
 pub(super) const SUB_BASS_HIGH_HZ: f64 = 120.0;
-
-#[inline]
-pub(super) fn sanitize_f32(v: f32) -> f32 {
-    if v.is_finite() { v } else { 0.0 }
-}
 
 fn preroll_bounds(
     ch_len: usize,

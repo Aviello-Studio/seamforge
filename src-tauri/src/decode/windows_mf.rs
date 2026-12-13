@@ -14,8 +14,8 @@ use windows::Win32::Media::MediaFoundation::{
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows::core::{GUID, PCWSTR};
 
-use crate::audio_io::{AudioData, finite_or_zero, path_metadata};
-use crate::error::AppError;
+use seamforge_core::error::AppError;
+use seamforge_core::model::{AudioData, finite_or_zero, path_metadata};
 
 #[derive(Clone, Copy)]
 enum MfSampleEncoding {
@@ -325,9 +325,9 @@ pub(super) fn decode_with_media_foundation(
 
 #[cfg(test)]
 mod tests {
+    use super::super::subprocess::{TempDecodedWav, next_temp_wav_path};
     use super::*;
-    use crate::audio_io::{WavFormat, export_wav};
-    use crate::platform_decode::{TempDecodedWav, next_temp_wav_path};
+    use seamforge_core::audio_io::{WavFormat, export_wav};
     use std::f64::consts::PI;
 
     #[test]

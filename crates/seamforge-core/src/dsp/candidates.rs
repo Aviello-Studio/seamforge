@@ -1,10 +1,10 @@
 use crate::dsp::features::{
     ExtractedFeatures, FrameFeatures, NUM_BANDS, NUM_CONTRAST, NUM_MFCC, chroma_cosine,
 };
+use crate::dsp::math::quantile_in_place;
 use crate::dsp::rhythm::{BeatFeature, RhythmAnalysis};
-use crate::dsp::{
+use crate::dsp::types::{
     AnalysisMode, AnalysisRegime, LONG_TRACK_SEC, SILENCE_FLOOR_DB, VOCAL_TRACK_MASK_THRESH,
-    quantile_in_place,
 };
 use crate::par::prelude::*;
 
