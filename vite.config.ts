@@ -10,7 +10,7 @@ export default defineConfig({
     host: '127.0.0.1',
   },
   build: {
-    target: 'es2022',
+    target: 'esnext',
   },
   test: {
     environment: 'happy-dom',

@@ -189,7 +189,7 @@ export function useModalFocusTrap(
 export function isMacPlatform(): boolean {
   if (typeof navigator === 'undefined') return false
   const nav = navigator as Navigator & { userAgentData?: { platform?: string } }
-  const platform = nav.userAgentData?.platform || navigator.platform || navigator.userAgent || ''
+  const platform = nav.userAgentData?.platform || navigator.userAgent || ''
   return /mac|darwin/i.test(platform)
 }
 
