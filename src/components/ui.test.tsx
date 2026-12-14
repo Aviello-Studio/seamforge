@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AudioSummary, ExportMode, LoopCandidate, WavFormat } from '../api/types'
 import { computeCrossfadeGuideGain } from '../lib/analysis'
+import { isMacPlatform } from '../lib/dom'
 import { I18nProvider } from '../lib/i18n'
 import { CandidateSidebar } from './CandidateSidebar'
 import { ConfirmDialog } from './ConfirmDialog'
@@ -88,11 +89,12 @@ describe('ShortcutsDialog SSR smoke', () => {
       </I18nProvider>,
     )
 
+    const mod = isMacPlatform() ? 'Cmd' : 'Ctrl'
     expect(html).toContain('Keyboard shortcuts')
     expect(html).toContain('Play / Pause the loop')
     expect(html).toContain('Select ranked loop candidate')
-    expect(html).toContain('Ctrl+O')
-    expect(html).toContain('Ctrl+S')
+    expect(html).toContain(`${mod}+O`)
+    expect(html).toContain(`${mod}+S`)
     expect(html).toContain('Shift+Wheel')
     expect(html).toContain('shortcuts-list')
     expect(html).toContain('aria-modal="true"')
