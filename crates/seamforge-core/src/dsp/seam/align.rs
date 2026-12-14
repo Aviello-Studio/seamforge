@@ -7,8 +7,8 @@ use super::filters::{
     filtfilt_2stage, sanitize_f32, seam_analytic_wrap_coh, seam_bp_20_120,
 };
 use super::render::{
-    CrossfadeSpan, FadeWeights, blend_channel_crossfade_with, compute_overlap_continuity,
-    pearson_and_rms,
+    CrossfadeSpan, FadeWeights, ac_rms_f32, blend_channel_crossfade_with,
+    compute_overlap_continuity, pearson_and_rms,
 };
 use crate::dsp::biquad::Biquad;
 use crate::dsp::candidates::RawCandidate;
@@ -37,16 +37,66 @@ impl SeamContext<'_> {
 // coherence a longer one, and low coherence the longest fade within each material class.
 const FADE_CORR_HIGH: f64 = 0.85;
 const FADE_CORR_MED: f64 = 0.55;
-const FADE_CORR_HIGH_SPAN: f64 = 1.0 - FADE_CORR_HIGH;
-const FADE_CORR_MED_SPAN: f64 = FADE_CORR_HIGH - FADE_CORR_MED;
-const FADE_CORR_LOW_SPAN: f64 = FADE_CORR_MED + 1.0;
-
-// Ambient material uses wider bands because continuous passages tolerate long fades.
 const FADE_CORR_AMB_HIGH: f64 = 0.82;
 const FADE_CORR_AMB_MED: f64 = 0.45;
-const FADE_CORR_AMB_HIGH_SPAN: f64 = 1.0 - FADE_CORR_AMB_HIGH;
-const FADE_CORR_AMB_MED_SPAN: f64 = FADE_CORR_AMB_HIGH - FADE_CORR_AMB_MED;
-const FADE_CORR_AMB_LOW_SPAN: f64 = FADE_CORR_AMB_MED + 1.0;
+
+#[derive(Clone, Copy)]
+struct FadeLadder {
+    high: f64,
+    med: f64,
+    high_base: f64,
+    high_span: f64,
+    med_base: f64,
+    med_span: f64,
+    low_base: f64,
+    low_span: f64,
+}
+
+impl FadeLadder {
+    fn eval(self, corr_in: f64) -> f64 {
+        if corr_in >= self.high {
+            self.high_base + (1.0 - corr_in) / (1.0 - self.high) * self.high_span
+        } else if corr_in >= self.med {
+            self.med_base + (self.high - corr_in) / (self.high - self.med) * self.med_span
+        } else {
+            self.low_base
+                + (self.med - corr_in.clamp(-1.0, self.med)) / (self.med + 1.0) * self.low_span
+        }
+    }
+}
+
+const PERCUSSIVE_FADE_LADDER: FadeLadder = FadeLadder {
+    high: FADE_CORR_HIGH,
+    med: FADE_CORR_MED,
+    high_base: 10.0,
+    high_span: 10.0,
+    med_base: 20.0,
+    med_span: 22.0,
+    low_base: 42.0,
+    low_span: 36.0,
+};
+
+const AMBIENT_FADE_LADDER: FadeLadder = FadeLadder {
+    high: FADE_CORR_AMB_HIGH,
+    med: FADE_CORR_AMB_MED,
+    high_base: 150.0,
+    high_span: 120.0,
+    med_base: 260.0,
+    med_span: 260.0,
+    low_base: 480.0,
+    low_span: 400.0,
+};
+
+const GENERAL_FADE_LADDER: FadeLadder = FadeLadder {
+    high: FADE_CORR_HIGH,
+    med: FADE_CORR_MED,
+    high_base: 18.0,
+    high_span: 22.0,
+    med_base: 40.0,
+    med_span: 50.0,
+    low_base: 90.0,
+    low_span: 80.0,
+};
 
 #[derive(Clone, Copy)]
 pub(super) struct AdaptiveFadeConfig {
@@ -59,33 +109,14 @@ pub(super) struct AdaptiveFadeConfig {
 impl AdaptiveFadeConfig {
     pub(super) fn fade_samples(&self, corr_in: f64, period_samples: usize, sr: f64) -> usize {
         let period_sec = period_samples as f64 / sr;
-        let raw_xf_ms = if self.is_percussive {
-            if corr_in >= FADE_CORR_HIGH {
-                10.0 + (1.0 - corr_in) / FADE_CORR_HIGH_SPAN * 10.0
-            } else if corr_in >= FADE_CORR_MED {
-                20.0 + (FADE_CORR_HIGH - corr_in) / FADE_CORR_MED_SPAN * 22.0
-            } else {
-                42.0 + (FADE_CORR_MED - corr_in.clamp(-1.0, FADE_CORR_MED)) / FADE_CORR_LOW_SPAN
-                    * 36.0
-            }
+        let ladder = if self.is_percussive {
+            PERCUSSIVE_FADE_LADDER
         } else if self.is_long_ambient {
-            if corr_in >= FADE_CORR_AMB_HIGH {
-                150.0 + (1.0 - corr_in) / FADE_CORR_AMB_HIGH_SPAN * 120.0
-            } else if corr_in >= FADE_CORR_AMB_MED {
-                260.0 + (FADE_CORR_AMB_HIGH - corr_in) / FADE_CORR_AMB_MED_SPAN * 260.0
-            } else {
-                480.0
-                    + (FADE_CORR_AMB_MED - corr_in.clamp(-1.0, FADE_CORR_AMB_MED))
-                        / FADE_CORR_AMB_LOW_SPAN
-                        * 400.0
-            }
-        } else if corr_in >= FADE_CORR_HIGH {
-            18.0 + (1.0 - corr_in) / FADE_CORR_HIGH_SPAN * 22.0
-        } else if corr_in >= FADE_CORR_MED {
-            40.0 + (FADE_CORR_HIGH - corr_in) / FADE_CORR_MED_SPAN * 50.0
+            AMBIENT_FADE_LADDER
         } else {
-            90.0 + (FADE_CORR_MED - corr_in.clamp(-1.0, FADE_CORR_MED)) / FADE_CORR_LOW_SPAN * 80.0
+            GENERAL_FADE_LADDER
         };
+        let raw_xf_ms = ladder.eval(corr_in);
         let period_cap_factor = if self.is_long_ambient { 220.0 } else { 140.0 };
         let max_xf_ms = (period_sec * period_cap_factor).clamp(10.0, self.cap_ms);
         let min_xf_ms = if self.is_long_ambient {
@@ -123,9 +154,12 @@ pub(super) struct PocketShift {
 }
 
 pub(super) fn select_crossfade_curve(is_percussive: bool, corr: f64) -> CrossfadeCurve {
-    if !is_percussive && corr < FADE_CORR_HIGH {
-        CrossfadeCurve::EqualPower
-    } else if corr >= FADE_CORR_MED {
+    let min_constant_gain_corr = if is_percussive {
+        FADE_CORR_MED
+    } else {
+        FADE_CORR_HIGH
+    };
+    if corr >= min_constant_gain_corr {
         CrossfadeCurve::ConstantGain
     } else {
         CrossfadeCurve::EqualPower
@@ -327,8 +361,8 @@ pub(super) fn lock_lag_stage5a(
     let n_ch_f = data.channels.len().max(1) as f64;
     let (mut sub_rms_acc, mut full_rms_acc) = (0.0f64, 0.0f64);
     for (ci, ch) in data.channels.iter().enumerate() {
-        sub_rms_acc += pearson_and_rms(&s_sub_ch[ci], &s_sub_ch[ci]).rms_a;
-        full_rms_acc += pearson_and_rms(&ch[s_pad_lo..s_pad_hi], &ch[s_pad_lo..s_pad_hi]).rms_a;
+        sub_rms_acc += ac_rms_f32(&s_sub_ch[ci]);
+        full_rms_acc += ac_rms_f32(&ch[s_pad_lo..s_pad_hi]);
     }
     let avg_sub_rms = sub_rms_acc / n_ch_f;
     let sub_ratio = sub_rms_acc / (full_rms_acc + 1e-6);
@@ -486,7 +520,7 @@ pub(super) fn shift_quiet_pocket_stage5b(
     let local_ref_rms = if ref_hi > ref_lo {
         let mut r_acc = 0.0f64;
         for ch in &ctx.data.channels {
-            r_acc += pearson_and_rms(&ch[ref_lo..ref_hi], &ch[ref_lo..ref_hi]).rms_a;
+            r_acc += ac_rms_f32(&ch[ref_lo..ref_hi]);
         }
         (r_acc / ctx.n_ch_f).max(1e-5)
     } else {
@@ -542,16 +576,20 @@ pub(super) fn shift_quiet_pocket_stage5b(
                 corr_min = stats.corr;
             }
             let scale = (stats.rms_a + stats.rms_b).max(1e-4);
-            let amp_diff = (ch[eu] - ch[su]).abs() as f64 / scale;
-            let slope_e = (ch[eu] - ch[eu - 1]) as f64;
-            let slope_s = (ch[su] - ch[su - 1]) as f64;
+            let e_cur = sanitize_f32(ch[eu]) as f64;
+            let s_cur = sanitize_f32(ch[su]) as f64;
+            let e_prev = sanitize_f32(ch[eu - 1]) as f64;
+            let s_prev = sanitize_f32(ch[su - 1]) as f64;
+            let amp_diff = (e_cur - s_cur).abs() / scale;
+            let slope_e = e_cur - e_prev;
+            let slope_s = s_cur - s_prev;
             let slope_diff = (slope_e - slope_s).abs() / scale;
 
             amp_err_sum += amp_diff;
             slope_err_sum += slope_diff;
             pocket_rms_sum += 0.5 * (stats.rms_a + stats.rms_b);
             if post_hi > su {
-                post_rms_sum += pearson_and_rms(&ch[su..post_hi], &ch[su..post_hi]).rms_a;
+                post_rms_sum += ac_rms_f32(&ch[su..post_hi]);
             }
         }
 
@@ -739,7 +777,7 @@ pub(super) fn refine_vocal_sub_wrap(ctx: &SeamContext<'_>, pocket: &mut PocketSh
         }
         let mut sum = 0.0f64;
         for i in 1..slice.len() {
-            let d = (slice[i] - slice[i - 1]) as f64;
+            let d = (sanitize_f32(slice[i]) - sanitize_f32(slice[i - 1])) as f64;
             sum += d * d;
         }
         (sum / (slice.len() - 1) as f64).sqrt()

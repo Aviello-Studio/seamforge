@@ -1,18 +1,14 @@
 #![deny(unsafe_code)]
 
-pub mod audio_io;
 mod commands;
 pub(crate) mod decode;
 pub mod playback;
 mod runtime;
 
-pub use seamforge_core::{dsp, error, model, session};
-
 use tauri::{Manager, RunEvent};
 
 use crate::runtime::AppState;
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -105,23 +101,25 @@ mod tests {
             .find(&needle)
             .unwrap_or_else(|| panic!("missing TS interface {name}"))
             + needle.len();
-        let rest = &source[start..];
-        let end = rest
-            .find("\n}")
-            .unwrap_or_else(|| panic!("unterminated TS interface {name}"));
-        let mut fields: Vec<String> = rest[..end]
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty() && !line.starts_with("//"))
-            .map(|line| {
-                line.split(':')
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .trim_end_matches('?')
-                    .to_string()
-            })
-            .collect();
+        let mut fields = Vec::new();
+        let mut terminated = false;
+        for line in source[start..].lines() {
+            let trimmed = line.trim();
+            if trimmed == "}" {
+                terminated = true;
+                break;
+            }
+            if trimmed.is_empty() || trimmed.starts_with("//") {
+                continue;
+            }
+            if let Some(field) = trimmed.split(':').next() {
+                let clean = field.trim().trim_end_matches('?');
+                if !clean.is_empty() {
+                    fields.push(clean.to_string());
+                }
+            }
+        }
+        assert!(terminated, "unterminated TS interface {name}");
         fields.sort();
         fields
     }
@@ -183,18 +181,31 @@ mod tests {
             .collect()
     }
 
-    /// Extracts all command names passed to `invoke<...>('cmd'` in `src/api/backend.ts`.
+    /// Extracts all command names passed to `invoke('cmd'` or `invoke<...>('cmd'` in `src/api/backend.ts`.
     fn ts_invoked_commands(source: &str) -> BTreeSet<String> {
         let mut cmds = BTreeSet::new();
         let mut cursor = source;
-        while let Some(idx) = cursor.find("invoke<") {
-            let after = &cursor[idx + 7..];
-            if let Some(open_quote) = after.find("('") {
-                let rest = &after[open_quote + 2..];
-                if let Some(close_quote) = rest.find('\'') {
-                    cmds.insert(rest[..close_quote].to_string());
-                    cursor = &rest[close_quote + 1..];
-                    continue;
+        while let Some(idx) = cursor.find("invoke") {
+            let after = &cursor[idx + 6..];
+            let prev_ok = idx == 0
+                || !cursor.as_bytes()[idx - 1].is_ascii_alphanumeric()
+                    && cursor.as_bytes()[idx - 1] != b'_';
+            if prev_ok
+                && (after.starts_with('<') || after.starts_with('('))
+                && let Some(open_paren) = after.find('(')
+            {
+                let arg_start = after[open_paren + 1..].trim_start();
+                if let Some(quote) = arg_start
+                    .bytes()
+                    .next()
+                    .filter(|&b| b == b'\'' || b == b'"')
+                {
+                    let rest = &arg_start[1..];
+                    if let Some(close_quote) = rest.find(quote as char) {
+                        cmds.insert(rest[..close_quote].to_string());
+                        cursor = &rest[close_quote + 1..];
+                        continue;
+                    }
                 }
             }
             cursor = after;

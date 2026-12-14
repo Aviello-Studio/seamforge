@@ -23,27 +23,36 @@ pub(crate) struct AnalysisProgressEvent {
     pub(crate) stage: AnalysisStage,
 }
 
+async fn run_blocking<T, F>(label: &'static str, f: F) -> Result<T, AppError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, AppError> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|err| AppError::Internal(format!("{label} worker thread interrupted: {err}")))?
+}
+
 #[tauri::command]
 pub(crate) async fn load_audio(
     path: String,
     state: State<'_, AppState>,
 ) -> Result<AudioSummary, AppError> {
-    state.playback().pause();
     let expected_gen = state.lock_session()?.generation();
     let (cancel, worker_guard) = state.decode_tracker().begin();
 
-    let (decoded, summary) = tauri::async_runtime::spawn_blocking(move || {
+    let (decoded, summary) = run_blocking("Decode", move || {
         let _guard = worker_guard;
         let decoded = Arc::new(decode_audio_file_cancellable(
             Path::new(&path),
             Some(&cancel),
         )?);
         let summary = decoded.summary(DEFAULT_WAVEFORM_BUCKETS);
-        Ok::<_, AppError>((decoded, summary))
+        Ok((decoded, summary))
     })
-    .await
-    .map_err(|err| AppError::Internal(format!("Decode worker thread interrupted: {err}")))??;
+    .await?;
 
+    state.playback().pause();
     state
         .lock_session()?
         .commit_pending_audio(expected_gen, decoded)?;
@@ -59,19 +68,16 @@ pub(crate) async fn apply_trim(
     state.playback().reset();
 
     let (source, expected_gen) = state.lock_session()?.trim_source()?;
-    let (trimmed, summary) = tauri::async_runtime::spawn_blocking(move || {
+    let (trimmed, summary) = run_blocking("Trim", move || {
         let trimmed = Arc::new(trim_audio(&source, start_sec, end_sec)?);
         let summary = trimmed.summary(DEFAULT_WAVEFORM_BUCKETS);
-        Ok::<_, AppError>((trimmed, summary))
+        Ok((trimmed, summary))
     })
-    .await
-    .map_err(|err| AppError::Internal(format!("Trim worker thread interrupted: {err}")))??;
+    .await?;
 
     let mut session = state.lock_session()?;
     session.commit_trimmed_audio(expected_gen, trimmed)?;
     state.playback().reset();
-    drop(session);
-
     Ok(summary)
 }
 
@@ -100,16 +106,12 @@ pub(crate) async fn analyze_loops(
     state: State<'_, AppState>,
 ) -> Result<AnalysisResult, AppError> {
     let (audio, expected_gen) = state.lock_session()?.active_snapshot()?;
-
-    let cancel = state.analysis_cancel().next_token();
-    let run_cancel = Arc::clone(&cancel);
+    let (cancel, _cancel_guard) = state.analysis_cancel().begin();
     let cfg = config.unwrap_or_default();
 
-    let worker_res = tauri::async_runtime::spawn_blocking(move || {
-        find_musical_loops_with_config(&audio, &cfg, &run_cancel, &|progress, stage_key| {
-            if !run_cancel.load(Ordering::Relaxed)
-                && let Some(stage) = AnalysisStage::from_key(stage_key)
-            {
+    let result = run_blocking("Analysis", move || {
+        find_musical_loops_with_config(&audio, &cfg, &cancel, &|progress, stage| {
+            if !cancel.load(Ordering::Relaxed) {
                 let _ = app.emit(
                     "analysis-progress",
                     AnalysisProgressEvent { progress, stage },
@@ -117,11 +119,7 @@ pub(crate) async fn analyze_loops(
             }
         })
     })
-    .await
-    .map_err(|err| AppError::Internal(format!("Analysis worker thread interrupted: {err}")));
-
-    state.analysis_cancel().finish_token(&cancel);
-    let result = worker_res??;
+    .await?;
 
     state.lock_session()?.verify_generation(expected_gen)?;
     Ok(result)
@@ -144,7 +142,7 @@ pub(crate) async fn update_loop_params(
     let (audio, expected_gen, expected_render_seq) =
         state.lock_session()?.next_render_snapshot()?;
 
-    let (rendered, preview) = tauri::async_runtime::spawn_blocking(move || {
+    let (rendered, preview) = run_blocking("Render", move || {
         let (rendered, preview) = render_loop_and_preview(
             &audio.channels,
             audio.sample_rate,
@@ -153,18 +151,15 @@ pub(crate) async fn update_loop_params(
             crossfade_ms,
             curve,
         )?;
-        Ok::<_, AppError>((Arc::new(rendered), preview))
+        Ok((Arc::new(rendered), preview))
     })
-    .await
-    .map_err(|err| AppError::Internal(format!("Render worker thread interrupted: {err}")))??;
+    .await?;
 
     // Commit rendered_loop and forward to playback under the same session lock so
     // an older worker cannot overtake a newer worker between session commit and audio queue.
     let mut session = state.lock_session()?;
     session.commit_rendered_loop(expected_gen, expected_render_seq, Arc::clone(&rendered))?;
     state.playback().update_loop_buffer(rendered);
-    drop(session);
-
     Ok(preview)
 }
 
@@ -180,7 +175,7 @@ pub(crate) async fn preview_seam_params(
 ) -> Result<SeamPreviewData, AppError> {
     let audio = state.lock_session()?.active_snapshot()?.0;
 
-    let preview = tauri::async_runtime::spawn_blocking(move || {
+    run_blocking("Preview", move || {
         compute_seam_preview(
             &audio.channels,
             audio.sample_rate,
@@ -191,9 +186,6 @@ pub(crate) async fn preview_seam_params(
         )
     })
     .await
-    .map_err(|err| AppError::Internal(format!("Preview worker thread interrupted: {err}")))??;
-
-    Ok(preview)
 }
 
 #[tauri::command]
@@ -278,15 +270,14 @@ pub(crate) async fn export_loop(
 ) -> Result<ExportResult, AppError> {
     let ctx = state.lock_session()?.export_context()?;
 
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking("Export", move || {
         export_loop_audio(
             Path::new(&output_path),
-            ctx.active_audio.as_deref(),
-            Some(&ctx.rendered_loop),
+            Some(&ctx.active_audio),
+            &ctx.rendered_loop,
             format,
             mode,
         )
     })
     .await
-    .map_err(|err| AppError::Internal(format!("Export worker thread interrupted: {err}")))?
 }

@@ -500,24 +500,10 @@ fn analyze_stft_frame(
     };
 
     if rms <= 1e-7 {
-        for k in 0..=grid.complex_max_bin {
-            st.prev2[k] = st.prev1[k];
-            st.prev1[k] = Complex::new(0.0, 0.0);
-        }
+        std::mem::swap(&mut st.prev2, &mut st.prev1);
+        st.prev1.fill(Complex::new(0.0, 0.0));
         *prev_mag_sum = 0.0;
         return (t >= c_start).then(|| FrameIntermediate::silent(pre.is_stereo));
-    }
-
-    let center = offset_main + grid.frame_size_main / 2;
-    let long_origin = center as isize - (grid.frame_size_long / 2) as isize;
-    for i in 0..grid.frame_size_long {
-        let idx = long_origin + i as isize;
-        let s = if idx >= 0 && (idx as usize) < grid.total_frames {
-            pre.mono[idx as usize]
-        } else {
-            0.0
-        };
-        st.win_long[i] = s * grid.hann_long[i];
     }
 
     let odf_complex = {
@@ -549,7 +535,7 @@ fn analyze_stft_frame(
             0.0
         };
 
-        st.prev2.copy_from_slice(&st.prev1);
+        std::mem::swap(&mut st.prev2, &mut st.prev1);
         st.prev1
             .copy_from_slice(&spec_main[..=grid.complex_max_bin]);
         *prev_mag_sum = cur_mag_sum;
@@ -560,6 +546,18 @@ fn analyze_stft_frame(
         spec_power(spec_main, &mut st.pwr_main);
         odf
     };
+
+    let center = offset_main + grid.frame_size_main / 2;
+    let long_origin = center as isize - (grid.frame_size_long / 2) as isize;
+    for i in 0..grid.frame_size_long {
+        let idx = long_origin + i as isize;
+        let s = if idx >= 0 && (idx as usize) < grid.total_frames {
+            pre.mono[idx as usize]
+        } else {
+            0.0
+        };
+        st.win_long[i] = s * grid.hann_long[i];
+    }
 
     let spec_long = st.fft_long.forward(&st.win_long);
     spec_power(spec_long, &mut st.pwr_long);
@@ -637,7 +635,7 @@ fn extract_stft_chunks(
                 let done = completed_chunks.fetch_add(1, Ordering::Relaxed) + 1;
                 if done == total_chunks || done.is_multiple_of(2) {
                     let frac = (done as f32 / total_chunks as f32).clamp(0.0, 1.0);
-                    on_progress(0.08 + 0.14 * frac, AnalysisStage::Features.as_key());
+                    on_progress(0.08 + 0.14 * frac, AnalysisStage::Features);
                 }
                 Ok(out)
             },
@@ -664,7 +662,7 @@ fn separate_harmonic_and_cens(
     let l_p = 25usize;
     let h_comp = compute_hpss_harmonic(&s_harm, num_frames, l_h, l_p);
     check_cancelled(cancel)?;
-    on_progress(0.27, AnalysisStage::ChromaVocal.as_key());
+    on_progress(0.27, AnalysisStage::ChromaVocal);
 
     let mut tuning_accum = [0.0f64; 25];
     for (t, f) in inter.iter().enumerate() {
@@ -836,7 +834,7 @@ pub(crate) fn extract_features_with_progress(
     let grid = StftGrid::new(pre.sample_rate, total_frames);
     let inter = extract_stft_chunks(pre, &grid, cancel, on_progress)?;
     check_cancelled(cancel)?;
-    on_progress(0.23, AnalysisStage::Hpss.as_key());
+    on_progress(0.23, AnalysisStage::Hpss);
 
     let (_tuning_cents, cens) =
         separate_harmonic_and_cens(&inter, grid.frames_per_sec, cancel, on_progress)?;

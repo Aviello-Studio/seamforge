@@ -251,7 +251,7 @@ pub(super) fn decode_with_media_foundation(
         return Err(AppError::Cancelled);
     }
 
-    let guard = MfGuard::init()?;
+    let _guard = MfGuard::init()?;
     let wide_path: Vec<u16> = path
         .as_os_str()
         .encode_wide()
@@ -311,17 +311,13 @@ pub(super) fn decode_with_media_foundation(
             // SAFETY: Reading updated negotiated output media type from valid `IMFSourceReader`.
             let updated_type = unsafe { reader.GetCurrentMediaType(audio_stream) }
                 .map_err(|err| AppError::Decode(format!("GetCurrentMediaType: {err}")))?;
-            if let Ok((next_enc, next_sr, next_ch)) = query_stream_params(&updated_type) {
-                encoding = next_enc;
-                if next_sr > 0 {
-                    sample_rate = next_sr;
-                }
-                if next_ch > 0 {
-                    num_channels = next_ch;
-                    if channels.is_empty() {
-                        channels = (0..num_channels).map(|_| Vec::new()).collect();
-                    }
-                }
+            let (next_enc, next_sr, next_ch) = query_stream_params(&updated_type)?;
+            encoding = next_enc;
+            if next_sr > 0 {
+                sample_rate = next_sr;
+            }
+            if next_ch > 0 {
+                num_channels = next_ch;
             }
         }
 
@@ -340,10 +336,6 @@ pub(super) fn decode_with_media_foundation(
             break;
         }
     }
-
-    // Release COM reader before MFShutdown runs inside MfGuard::drop.
-    drop(reader);
-    drop(guard);
 
     if channels.is_empty() || channels[0].is_empty() {
         return Err(AppError::Decode(
@@ -367,7 +359,6 @@ pub(super) fn decode_with_media_foundation(
 
 #[cfg(test)]
 mod tests {
-    use super::super::subprocess::{TempDecodedWav, next_temp_wav_path};
     use super::*;
     use seamforge_core::audio_io::{WavFormat, export_wav};
     use std::f64::consts::PI;
@@ -382,11 +373,15 @@ mod tests {
         let right: Vec<f32> = (0..frames)
             .map(|i| (2.0 * PI * 660.0 * i as f64 / sr as f64).cos() as f32 * 0.5)
             .collect();
-        let guard = TempDecodedWav::new(next_temp_wav_path("mf_test"));
-        export_wav(guard.path(), &[left.clone(), right], sr, WavFormat::Float32)
+        let tmp_dir = tempfile::Builder::new()
+            .prefix("seamforge-mf-test-")
+            .tempdir()
+            .expect("create temp dir");
+        let wav_path = tmp_dir.path().join("mf_test.wav");
+        export_wav(&wav_path, &[left.clone(), right], sr, WavFormat::Float32)
             .expect("export should succeed");
-        let decoded = decode_with_media_foundation(guard.path(), None)
-            .expect("Media Foundation decode failed");
+        let decoded =
+            decode_with_media_foundation(&wav_path, None).expect("Media Foundation decode failed");
 
         assert_eq!(decoded.sample_rate, sr);
         assert_eq!(decoded.channels.len(), 2);

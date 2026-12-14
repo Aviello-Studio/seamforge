@@ -103,9 +103,10 @@ pub(super) fn slice_median(src: &[f64], buf: &mut Vec<f64>) -> f64 {
 }
 
 pub(super) fn times_to_frames(times: &[f64], fps: f64, n: usize) -> Vec<usize> {
+    let last = n.saturating_sub(1);
     times
         .iter()
-        .map(|&t| ((t * fps).round() as usize).min(n - 1))
+        .map(|&t| ((t * fps).round() as usize).min(last))
         .collect()
 }
 

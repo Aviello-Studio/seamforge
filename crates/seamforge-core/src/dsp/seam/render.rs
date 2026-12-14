@@ -555,7 +555,7 @@ pub(super) fn compute_overlap_continuity(
             } else {
                 0.0
             };
-        let jump_end = if body_start_idx < total_frames && head_start + usable_len > 0 {
+        let jump_end = if body_start_idx < total_frames {
             let last_head = (head_start + usable_len - 1).min(total_frames - 1);
             (sanitize_f32(ch[body_start_idx]) - sanitize_f32(ch[last_head])).abs() as f64
         } else {
@@ -580,6 +580,118 @@ pub(super) fn compute_overlap_continuity(
         worst_corr,
         rms_match,
         edge_smoothness,
+    }
+}
+
+#[inline]
+fn silence_corr_rms(raw_rms_a: f64, raw_rms_b: f64) -> Option<CorrRms> {
+    if raw_rms_a < 1e-6 && raw_rms_b < 1e-6 {
+        Some(CorrRms {
+            corr: 1.0,
+            rms_a: raw_rms_a,
+            rms_b: raw_rms_b,
+        })
+    } else if raw_rms_a < 1e-6 || raw_rms_b < 1e-6 {
+        Some(CorrRms {
+            corr: 0.0,
+            rms_a: raw_rms_a,
+            rms_b: raw_rms_b,
+        })
+    } else {
+        None
+    }
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn finalize_corr_rms(
+    raw_rms_a: f64,
+    raw_rms_b: f64,
+    mean_a: f64,
+    mean_b: f64,
+    num: f64,
+    den_a: f64,
+    den_b: f64,
+    nf: f64,
+) -> CorrRms {
+    let denom = (den_a * den_b).sqrt();
+    let (corr, rms_a, rms_b) = if denom > 1e-12 {
+        (
+            (num / denom).clamp(-1.0, 1.0),
+            (den_a / nf).sqrt(),
+            (den_b / nf).sqrt(),
+        )
+    } else if (mean_a - mean_b).abs() < 1e-5 {
+        (1.0, raw_rms_a, raw_rms_b)
+    } else if mean_a * mean_b > 0.0 {
+        (0.8, raw_rms_a, raw_rms_b)
+    } else {
+        (-0.5, raw_rms_a, raw_rms_b)
+    };
+    CorrRms { corr, rms_a, rms_b }
+}
+
+/// Computes single-slice AC RMS (matching `pearson_and_rms(slice, slice).rms_a` without redundant work).
+pub(super) fn ac_rms_f32(slice: &[f32]) -> f64 {
+    let n = slice.len();
+    if n == 0 {
+        return 0.0;
+    }
+    let nf = n as f64;
+    let mut sum = 0.0f64;
+    let mut sq = 0.0f64;
+    for &raw in slice {
+        let v = raw as f64;
+        sum += v;
+        sq += v * v;
+    }
+    if !sum.is_finite() || !sq.is_finite() {
+        return ac_rms_f32_safe(slice);
+    }
+    let raw_rms = (sq / nf).sqrt();
+    if raw_rms < 1e-6 {
+        return raw_rms;
+    }
+    let mean = sum / nf;
+    let den = sq - nf * mean * mean;
+    if den <= 1e-8 * sq {
+        return ac_rms_f32_safe(slice);
+    }
+    if den > 1e-12 {
+        (den / nf).sqrt()
+    } else {
+        raw_rms
+    }
+}
+
+#[cold]
+fn ac_rms_f32_safe(slice: &[f32]) -> f64 {
+    let n = slice.len();
+    if n == 0 {
+        return 0.0;
+    }
+    let nf = n as f64;
+    let mut sum = 0.0f64;
+    let mut sq = 0.0f64;
+    for &raw in slice {
+        let v = sanitize_f32(raw) as f64;
+        sum += v;
+        sq += v * v;
+    }
+    let raw_rms = (sq / nf).sqrt();
+    if raw_rms < 1e-6 {
+        return raw_rms;
+    }
+    let mean = sum / nf;
+    let mut den = 0.0f64;
+    for &raw in slice {
+        let d = sanitize_f32(raw) as f64 - mean;
+        den += d * d;
+    }
+    if den > 1e-12 {
+        (den / nf).sqrt()
+    } else {
+        raw_rms
     }
 }
 
@@ -622,19 +734,8 @@ pub(super) fn pearson_and_rms(a: &[f32], b: &[f32]) -> CorrRms {
 
     let raw_rms_a = (sq_a / nf).sqrt();
     let raw_rms_b = (sq_b / nf).sqrt();
-    if raw_rms_a < 1e-6 && raw_rms_b < 1e-6 {
-        return CorrRms {
-            corr: 1.0,
-            rms_a: raw_rms_a,
-            rms_b: raw_rms_b,
-        };
-    }
-    if raw_rms_a < 1e-6 || raw_rms_b < 1e-6 {
-        return CorrRms {
-            corr: 0.0,
-            rms_a: raw_rms_a,
-            rms_b: raw_rms_b,
-        };
+    if let Some(silent) = silence_corr_rms(raw_rms_a, raw_rms_b) {
+        return silent;
     }
 
     let mean_a = sum_a / nf;
@@ -646,19 +747,7 @@ pub(super) fn pearson_and_rms(a: &[f32], b: &[f32]) -> CorrRms {
     }
 
     let num = dot - nf * mean_a * mean_b;
-    let ac_rms_a = (den_a / nf).sqrt();
-    let ac_rms_b = (den_b / nf).sqrt();
-    let denom = (den_a * den_b).sqrt();
-    let (corr, rms_a, rms_b) = if denom > 1e-12 {
-        ((num / denom).clamp(-1.0, 1.0), ac_rms_a, ac_rms_b)
-    } else if (mean_a - mean_b).abs() < 1e-5 {
-        (1.0, raw_rms_a, raw_rms_b)
-    } else if mean_a * mean_b > 0.0 {
-        (0.8, raw_rms_a, raw_rms_b)
-    } else {
-        (-0.5, raw_rms_a, raw_rms_b)
-    };
-    CorrRms { corr, rms_a, rms_b }
+    finalize_corr_rms(raw_rms_a, raw_rms_b, mean_a, mean_b, num, den_a, den_b, nf)
 }
 
 #[cold]
@@ -686,20 +775,8 @@ fn pearson_and_rms_safe(a: &[f32], b: &[f32]) -> CorrRms {
     }
     let raw_rms_a = (sq_a / nf).sqrt();
     let raw_rms_b = (sq_b / nf).sqrt();
-
-    if raw_rms_a < 1e-6 && raw_rms_b < 1e-6 {
-        return CorrRms {
-            corr: 1.0,
-            rms_a: raw_rms_a,
-            rms_b: raw_rms_b,
-        };
-    }
-    if raw_rms_a < 1e-6 || raw_rms_b < 1e-6 {
-        return CorrRms {
-            corr: 0.0,
-            rms_a: raw_rms_a,
-            rms_b: raw_rms_b,
-        };
+    if let Some(silent) = silence_corr_rms(raw_rms_a, raw_rms_b) {
+        return silent;
     }
 
     let mean_a = sum_a / nf;
@@ -715,19 +792,7 @@ fn pearson_and_rms_safe(a: &[f32], b: &[f32]) -> CorrRms {
         den_b += db * db;
     }
 
-    let ac_rms_a = (den_a / nf).sqrt();
-    let ac_rms_b = (den_b / nf).sqrt();
-    let denom = (den_a * den_b).sqrt();
-    let (corr, rms_a, rms_b) = if denom > 1e-12 {
-        ((num / denom).clamp(-1.0, 1.0), ac_rms_a, ac_rms_b)
-    } else if (mean_a - mean_b).abs() < 1e-5 {
-        (1.0, raw_rms_a, raw_rms_b)
-    } else if mean_a * mean_b > 0.0 {
-        (0.8, raw_rms_a, raw_rms_b)
-    } else {
-        (-0.5, raw_rms_a, raw_rms_b)
-    };
-    CorrRms { corr, rms_a, rms_b }
+    finalize_corr_rms(raw_rms_a, raw_rms_b, mean_a, mean_b, num, den_a, den_b, nf)
 }
 
 fn downsample_waveform_curve(samples: &[f32], target_points: usize) -> Vec<f32> {
@@ -754,8 +819,8 @@ fn downsample_waveform_curve(samples: &[f32], target_points: usize) -> Vec<f32> 
 
     let mut out = Vec::with_capacity(target_points);
     for i in 0..target_points {
-        let start = (i * samples.len()) / target_points;
-        let end = (((i + 1) * samples.len()) / target_points)
+        let start = ((i as u64 * samples.len() as u64) / target_points as u64) as usize;
+        let end = ((((i + 1) as u64 * samples.len() as u64) / target_points as u64) as usize)
             .max(start + 1)
             .min(samples.len());
         let mut best = sanitize_f32(samples[start]);
@@ -776,7 +841,10 @@ fn downsample_waveform_curve(samples: &[f32], target_points: usize) -> Vec<f32> 
 /// Snaps a boundary timestamp to the lowest-cost rising zero crossing in a local search window.
 /// Subtracts per-channel local DC first and penalizes stereo amplitude to avoid L/R clicks.
 pub fn snap_to_zero_crossing(channels: &[Vec<f32>], sample_rate: u32, time_sec: f64) -> f64 {
-    if channels.is_empty() || channels[0].is_empty() || sample_rate == 0 || !time_sec.is_finite() {
+    if !time_sec.is_finite() {
+        return 0.0;
+    }
+    if channels.is_empty() || channels[0].is_empty() || sample_rate == 0 {
         return time_sec.max(0.0);
     }
 
@@ -799,7 +867,10 @@ pub fn snap_to_zero_crossing(channels: &[Vec<f32>], sample_rate: u32, time_sec: 
     let dc_means: Vec<f32> = channels
         .iter()
         .map(|ch| {
-            let sum: f64 = ch[dc_lo..=dc_hi].iter().map(|&v| v as f64).sum();
+            let sum: f64 = ch[dc_lo..=dc_hi]
+                .iter()
+                .map(|&v| sanitize_f32(v) as f64)
+                .sum();
             (sum / dc_cnt) as f32
         })
         .collect();
@@ -809,14 +880,14 @@ pub fn snap_to_zero_crossing(channels: &[Vec<f32>], sample_rate: u32, time_sec: 
     let mono_ac = |idx: usize| -> f32 {
         let mut s = 0.0f32;
         for (c, ch) in channels.iter().enumerate() {
-            s += ch[idx] - dc_means[c];
+            s += sanitize_f32(ch[idx]) - dc_means[c];
         }
         s * inv_ch
     };
     let stereo_abs_ac = |idx: usize| -> f64 {
         let mut s = 0.0f64;
         for (c, ch) in channels.iter().enumerate() {
-            s += (ch[idx] - dc_means[c]).abs() as f64;
+            s += (sanitize_f32(ch[idx]) - dc_means[c]).abs() as f64;
         }
         s * inv_ch as f64
     };

@@ -26,6 +26,7 @@ symphonia-opus = "0.1"
 cpal = { version = "0.18", features = ["realtime"] }
 rtrb = "0.4"
 triple_buffer = "9.0"
+tempfile = "3"
 
 [dev-dependencies]
 serde_json.workspace = true

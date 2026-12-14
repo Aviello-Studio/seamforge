@@ -560,9 +560,13 @@ fn compute_seam_energy_jump_db(
             if slice.is_empty() {
                 continue;
             }
-            let mean = slice.iter().map(|&s| s as f64).sum::<f64>() / slice.len() as f64;
+            let mean = slice
+                .iter()
+                .map(|&s| crate::model::finite_or_zero(s) as f64)
+                .sum::<f64>()
+                / slice.len() as f64;
             for &s in slice {
-                let d = s as f64 - mean;
+                let d = crate::model::finite_or_zero(s) as f64 - mean;
                 sq += d * d;
                 cnt += 1;
             }

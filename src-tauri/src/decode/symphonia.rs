@@ -15,7 +15,8 @@ use symphonia::core::meta::MetadataOptions;
 use seamforge_core::error::AppError;
 use seamforge_core::model::{AudioData, finite_or_zero, path_metadata};
 
-const MAX_PREALLOC_FRAMES: u64 = 10_000_000;
+const MAX_PREALLOC_SAMPLES: u64 = 20_000_000;
+const MAX_CONSECUTIVE_DECODE_ERRORS: usize = 64;
 
 static CODEC_REGISTRY: OnceLock<CodecRegistry> = OnceLock::new();
 
@@ -84,7 +85,10 @@ pub(super) fn decode_with_symphonia(
         .map_err(|err| AppError::Decode(format!("{err} (codec={:?})", audio_params.codec)))?;
 
     let mut channels: Vec<Vec<f32>> = if channel_count > 0 {
-        let cap = track.num_frames.unwrap_or(0).min(MAX_PREALLOC_FRAMES) as usize;
+        let cap = track
+            .num_frames
+            .unwrap_or(0)
+            .min(MAX_PREALLOC_SAMPLES / channel_count as u64) as usize;
         (0..channel_count)
             .map(|_| Vec::with_capacity(cap))
             .collect()
@@ -92,7 +96,8 @@ pub(super) fn decode_with_symphonia(
         Vec::new()
     };
 
-    let mut interleaved: Vec<f32> = Vec::new();
+    let mut planar: Vec<Vec<f32>> = Vec::new();
+    let mut consecutive_decode_errors = 0usize;
 
     loop {
         if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
@@ -119,8 +124,19 @@ pub(super) fn decode_with_symphonia(
         }
 
         let decoded = match decoder.decode(&packet) {
-            Ok(decoded) => decoded,
-            Err(SymphoniaError::DecodeError(_)) => continue,
+            Ok(decoded) => {
+                consecutive_decode_errors = 0;
+                decoded
+            }
+            Err(SymphoniaError::DecodeError(msg)) => {
+                consecutive_decode_errors += 1;
+                if consecutive_decode_errors >= MAX_CONSECUTIVE_DECODE_ERRORS {
+                    return Err(AppError::Decode(format!(
+                        "Repeated audio packet decode errors ({msg})"
+                    )));
+                }
+                continue;
+            }
             Err(SymphoniaError::IoError(err))
                 if err.kind() == std::io::ErrorKind::UnexpectedEof =>
             {
@@ -147,22 +163,11 @@ pub(super) fn decode_with_symphonia(
             continue;
         }
 
-        interleaved.clear();
-        decoded.copy_to_vec_interleaved(&mut interleaved);
+        decoded.copy_to_vecs_planar(&mut planar);
 
-        let actual_ch = channels.len();
-        if decoded_channels == actual_ch {
-            for frame in interleaved.chunks_exact(actual_ch) {
-                for (ch, &sample) in channels.iter_mut().zip(frame.iter()) {
-                    ch.push(finite_or_zero(sample));
-                }
-            }
-        } else {
-            for frame in interleaved.chunks_exact(decoded_channels) {
-                for (idx, ch) in channels.iter_mut().enumerate() {
-                    ch.push(finite_or_zero(frame[idx % decoded_channels]));
-                }
-            }
+        for (idx, ch) in channels.iter_mut().enumerate() {
+            let plane = &planar[idx % decoded_channels];
+            ch.extend(plane.iter().copied().map(finite_or_zero));
         }
     }
 

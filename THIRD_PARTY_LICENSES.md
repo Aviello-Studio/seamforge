@@ -14,6 +14,7 @@ SeamForge uses the following open-source libraries. Full license texts and upstr
 | `cpal` | Apache-2.0 | https://github.com/RustAudio/cpal |
 | `rtrb` | MIT OR Apache-2.0 | https://github.com/mgeier/rtrb |
 | `triple_buffer` | MPL-2.0 | https://github.com/HadrienG2/triple-buffer |
+| `tempfile` | MIT OR Apache-2.0 | https://github.com/Stebalien/tempfile |
 | `hound` | Apache-2.0 | https://github.com/ruuda/hound |
 | `serde` / `serde_json` | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
 | `thiserror` | MIT OR Apache-2.0 | https://github.com/dtolnay/thiserror |

@@ -231,7 +231,9 @@ fn find_anchor_lags(a_mix: &[f64], bounds: &LagBounds) -> Option<(usize, usize)>
 
     for lag in bounds.min_lag..=bounds.max_lag {
         let val_lo = (lag / 4).max(2);
-        let val_hi = (lag * 3 / 4).max(val_lo + 1).min(lag - 1);
+        let val_hi = (lag * 3 / 4)
+            .max(val_lo + 1)
+            .min(lag.saturating_sub(1).max(val_lo));
         let valley = a_mix[val_lo..=val_hi]
             .iter()
             .copied()

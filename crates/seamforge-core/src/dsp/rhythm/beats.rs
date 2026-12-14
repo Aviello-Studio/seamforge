@@ -470,9 +470,7 @@ pub(super) fn mutual_agreement_gate(
         }
     }
 
-    let conf_agree = if pair_scores.is_empty() {
-        0.5 * conf_peak
-    } else if pair_scores.len() >= 3 {
+    let conf_agree = if pair_scores.len() >= 3 {
         let w_tot: f64 = pair_weights.iter().sum();
         let all_mean = pair_scores
             .iter()
@@ -519,15 +517,20 @@ pub(super) fn compute_ibi_cv(beat_times: &[f64]) -> f64 {
     if beat_times.len() < 4 {
         return 0.0;
     }
-    let ibis: Vec<f64> = beat_times
+    let count = (beat_times.len() - 1) as f64;
+    let mean = beat_times
         .windows(2)
         .map(|w| (w[1] - w[0]).max(1e-4))
-        .collect();
-    let mean = ibis.iter().sum::<f64>() / ibis.len() as f64;
+        .sum::<f64>()
+        / count;
     if mean <= 1e-6 {
         return 0.0;
     }
-    let var = ibis.iter().map(|&x| (x - mean).powi(2)).sum::<f64>() / ibis.len() as f64;
+    let var = beat_times
+        .windows(2)
+        .map(|w| ((w[1] - w[0]).max(1e-4) - mean).powi(2))
+        .sum::<f64>()
+        / count;
     var.sqrt() / mean
 }
 

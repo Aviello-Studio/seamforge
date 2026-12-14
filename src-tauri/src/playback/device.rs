@@ -6,7 +6,7 @@ use cpal::{
     SupportedStreamConfig,
 };
 
-use crate::error::AppError;
+use seamforge_core::error::AppError;
 
 use super::atomics::PlaybackAtomics;
 use super::engine::{
@@ -15,7 +15,7 @@ use super::engine::{
 };
 
 pub(super) struct OutputStreamHandle {
-    pub stream: Stream,
+    pub stream: Option<Stream>,
     pub cb_tx: rtrb::Producer<SequencedCommand>,
     pub garbage_rx: GarbageConsumer,
 }
@@ -28,8 +28,10 @@ impl OutputStreamHandle {
             mut garbage_rx,
         } = self;
         drop(cb_tx);
-        let _ = stream.pause();
-        drop(stream);
+        if let Some(stream) = stream {
+            let _ = stream.pause();
+            drop(stream);
+        }
         garbage_rx.drain();
     }
 }
@@ -52,7 +54,9 @@ pub(super) fn create_output_stream(
     let mut last_err: Option<AppError> = None;
 
     for host in &hosts {
+        let mut tried_default_id = None;
         if let Some(device) = host.default_output_device() {
+            tried_default_id = device.id().ok();
             match open_device_stream(&device, Arc::clone(&atomics)) {
                 Ok(handle) => return Ok(handle),
                 Err(err) => last_err = Some(err),
@@ -61,6 +65,11 @@ pub(super) fn create_output_stream(
 
         if let Ok(devices) = host.output_devices() {
             for device in devices {
+                if let Some(ref default_id) = tried_default_id
+                    && device.id().ok().as_ref() == Some(default_id)
+                {
+                    continue;
+                }
                 match open_device_stream(&device, Arc::clone(&atomics)) {
                     Ok(handle) => return Ok(handle),
                     Err(err) => last_err = Some(err),
@@ -168,7 +177,7 @@ fn open_stream_with_config(
         .play()
         .map_err(|err| AppError::AudioDevice(err.to_string()))?;
     Ok(OutputStreamHandle {
-        stream,
+        stream: Some(stream),
         cb_tx,
         garbage_rx,
     })

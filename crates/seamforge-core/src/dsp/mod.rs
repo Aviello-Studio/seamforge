@@ -26,6 +26,8 @@ pub use types::{
     RenderedLoop, SeamMetrics, SeamPreviewData,
 };
 
+const MAX_FINAL_CANDIDATES: usize = 8;
+
 pub fn find_musical_loops(
     data: &AudioData,
     cancel: &AtomicBool,
@@ -45,7 +47,7 @@ pub fn find_musical_loops_with_config(
     }
 
     check_cancelled(cancel)?;
-    on_progress(0.03, AnalysisStage::Preparing.as_key());
+    on_progress(0.03, AnalysisStage::Preparing);
 
     let sr = data.sample_rate as f64;
     let total_frames = data.frame_count();
@@ -54,24 +56,21 @@ pub fn find_musical_loops_with_config(
     let min_frame_size = features::main_frame_size(data.sample_rate);
 
     if total_frames < min_frame_size || duration < 0.6 {
-        on_progress(1.0, AnalysisStage::Done.as_key());
+        on_progress(1.0, AnalysisStage::Done);
         return Ok(build_fallback_result(duration, data.sample_rate, None));
     }
 
     check_cancelled(cancel)?;
-    on_progress(0.08, AnalysisStage::Features.as_key());
+    on_progress(0.08, AnalysisStage::Features);
 
     let feat = features::extract_features_with_progress(&pre, cancel, on_progress)?;
     check_cancelled(cancel)?;
-    on_progress(0.30, AnalysisStage::Tempo.as_key());
+    on_progress(0.30, AnalysisStage::Tempo);
 
     let rhythm_res = rhythm::analyze_rhythm(&pre, &feat, config.mode, cancel)?;
 
     check_cancelled(cancel)?;
-    on_progress(0.44, AnalysisStage::Tempo.as_key());
-
-    check_cancelled(cancel)?;
-    on_progress(0.56, AnalysisStage::Candidates.as_key());
+    on_progress(0.56, AnalysisStage::Candidates);
 
     let raw_pool = candidates::discover_candidates(
         &feat,
@@ -82,10 +81,10 @@ pub fn find_musical_loops_with_config(
     );
 
     check_cancelled(cancel)?;
-    on_progress(0.68, AnalysisStage::Candidates.as_key());
+    on_progress(0.68, AnalysisStage::Candidates);
 
     if raw_pool.is_empty() {
-        on_progress(1.0, AnalysisStage::Done.as_key());
+        on_progress(1.0, AnalysisStage::Done);
         return Ok(build_fallback_result(
             duration,
             data.sample_rate,
@@ -94,9 +93,9 @@ pub fn find_musical_loops_with_config(
     }
 
     check_cancelled(cancel)?;
-    on_progress(0.78, AnalysisStage::SeamAlign.as_key());
+    on_progress(0.78, AnalysisStage::SeamAlign);
 
-    let total_candidates = raw_pool.len().max(1);
+    let total_candidates = raw_pool.len();
     let done_candidates = AtomicUsize::new(0);
     let progress_stride = (total_candidates / 12).max(1);
     let track_stats = seam::TrackSeamStats::from_features(&feat);
@@ -119,7 +118,7 @@ pub fn find_musical_loops_with_config(
             let done = done_candidates.fetch_add(1, Ordering::Relaxed) + 1;
             if done == total_candidates || done.is_multiple_of(progress_stride) {
                 let frac = (done as f32 / total_candidates as f32).clamp(0.0, 1.0);
-                on_progress(0.78 + 0.16 * frac, AnalysisStage::SeamAlign.as_key());
+                on_progress(0.78 + 0.16 * frac, AnalysisStage::SeamAlign);
             }
             Ok(res)
         })
@@ -127,7 +126,7 @@ pub fn find_musical_loops_with_config(
 
     let mut evaluated = evaluated_res?;
     check_cancelled(cancel)?;
-    on_progress(0.95, AnalysisStage::Ranking.as_key());
+    on_progress(0.95, AnalysisStage::Ranking);
 
     evaluated.sort_by(|a, b| {
         b.raw_score
@@ -135,7 +134,7 @@ pub fn find_musical_loops_with_config(
             .then_with(|| b.loop_duration.total_cmp(&a.loop_duration))
     });
 
-    let mut final_candidates: Vec<LoopCandidate> = Vec::with_capacity(8);
+    let mut final_candidates: Vec<LoopCandidate> = Vec::with_capacity(MAX_FINAL_CANDIDATES);
     let mut deferred_for_diversity: Vec<seam::EvaluatedCandidate> = Vec::new();
     let enforce_duration_diversity = duration > LONG_TRACK_SEC;
 
@@ -157,24 +156,21 @@ pub fn find_musical_loops_with_config(
             }
         }
         final_candidates.push(to_loop_candidate((final_candidates.len() + 1) as u32, cand));
-        if final_candidates.len() >= 8 {
+        if final_candidates.len() >= MAX_FINAL_CANDIDATES {
             break;
         }
     }
 
-    if final_candidates.len() < 8 {
-        for cand in deferred_for_diversity {
-            if is_near_duplicate(&final_candidates, &cand) {
-                continue;
-            }
+    for cand in deferred_for_diversity {
+        if final_candidates.len() >= MAX_FINAL_CANDIDATES {
+            break;
+        }
+        if !is_near_duplicate(&final_candidates, &cand) {
             final_candidates.push(to_loop_candidate((final_candidates.len() + 1) as u32, cand));
-            if final_candidates.len() >= 8 {
-                break;
-            }
         }
     }
 
-    on_progress(1.0, AnalysisStage::Done.as_key());
+    on_progress(1.0, AnalysisStage::Done);
     Ok(AnalysisResult {
         bpm: (rhythm_res.bpm * 10.0).round() / 10.0,
         beats_per_bar: rhythm_res.beats_per_bar,
@@ -1057,7 +1053,7 @@ mod tests {
             recorded
                 .lock()
                 .expect("record progress")
-                .push((progress, stage.to_string()));
+                .push((progress, stage.as_key().to_string()));
         })
         .expect("analysis ok");
         assert_result_finite(&res);

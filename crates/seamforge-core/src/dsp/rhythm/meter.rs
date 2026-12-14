@@ -375,7 +375,7 @@ fn score_meter_hypothesis(
     rec: &BarRecurrence,
 ) -> Option<MeterHypothesis> {
     let nb = acc.nb;
-    if nb < m + 2 || (m >= 7 && (m % 2 == 1 || m == 9) && nb < 2 * m) {
+    if nb < m + 2 || (m >= 7 && m % 2 == 1 && nb < 2 * m) {
         return None;
     }
 

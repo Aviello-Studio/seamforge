@@ -1,10 +1,20 @@
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cpal::ErrorKind;
 use serde::Serialize;
 
+use crate::runtime::lock_or_recover;
+
 const DEFAULT_VOLUME: f32 = 0.85;
+
+// Single-byte lifecycle state eliminates torn reads and prevents `mark_available`
+// from clobbering a concurrent fatal stream error or shutdown.
+const STATE_UNAVAILABLE: u8 = 0;
+const STATE_INITIALIZING: u8 = 1;
+const STATE_AVAILABLE: u8 = 2;
+const STATE_STOPPED: u8 = 3;
+const STREAM_ERROR_BASE: u8 = 10;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -47,13 +57,15 @@ impl StreamErrorCode {
             ErrorKind::UnsupportedOperation => Self::UnsupportedOperation,
             ErrorKind::InvalidInput => Self::InvalidInput,
             ErrorKind::BackendError => Self::Backend,
-            ErrorKind::Other | _ => Self::Other,
+            _ => Self::Other,
         }
     }
 
-    fn from_u8(raw: u8) -> Self {
-        match raw {
-            0 => Self::None,
+    fn from_lifecycle(state: u8) -> Self {
+        if state < STREAM_ERROR_BASE {
+            return Self::None;
+        }
+        match state - STREAM_ERROR_BASE {
             1 => Self::DeviceNotAvailable,
             2 => Self::StreamInvalidated,
             3 => Self::HostUnavailable,
@@ -151,10 +163,7 @@ pub(super) struct PlaybackAtomics {
     snapshot_rx: Mutex<Option<triple_buffer::Output<EngineSnapshot>>>,
     applied_cmd_seq: AtomicU64,
     volume_bits: AtomicU32,
-    initializing: AtomicBool,
-    audio_available: AtomicBool,
-    playback_halted: AtomicBool,
-    stream_error_code: AtomicU8,
+    lifecycle: AtomicU8,
     // Control-plane error message; never accessed from CPAL data or error callbacks.
     setup_error: Mutex<Option<String>>,
 }
@@ -165,10 +174,7 @@ impl PlaybackAtomics {
             snapshot_rx: Mutex::new(None),
             applied_cmd_seq: AtomicU64::new(0),
             volume_bits: AtomicU32::new(DEFAULT_VOLUME.to_bits()),
-            initializing: AtomicBool::new(false),
-            audio_available: AtomicBool::new(false),
-            playback_halted: AtomicBool::new(false),
-            stream_error_code: AtomicU8::new(StreamErrorCode::None as u8),
+            lifecycle: AtomicU8::new(STATE_UNAVAILABLE),
             setup_error: Mutex::new(None),
         }
     }
@@ -176,9 +182,7 @@ impl PlaybackAtomics {
     /// Creates a fresh wait-free triple buffer and binds its consumer side to this state.
     pub(super) fn create_snapshot_writer(self: &Arc<Self>) -> SnapshotWriter {
         let (tx, rx) = triple_buffer::triple_buffer(&EngineSnapshot::default());
-        if let Ok(mut guard) = self.snapshot_rx.lock() {
-            *guard = Some(rx);
-        }
+        *lock_or_recover(&self.snapshot_rx) = Some(rx);
         SnapshotWriter {
             tx,
             atomics: Arc::clone(self),
@@ -204,70 +208,72 @@ impl PlaybackAtomics {
     }
 
     pub(super) fn is_audio_available(&self) -> bool {
-        let raw_available = self.audio_available.load(Ordering::Acquire);
-        let initializing = self.initializing.load(Ordering::Acquire);
-        let halted = self.playback_halted.load(Ordering::Acquire);
-        let stream_code = StreamErrorCode::from_u8(self.stream_error_code.load(Ordering::Acquire));
-        (raw_available || initializing) && !halted && stream_code == StreamErrorCode::None
+        matches!(
+            self.lifecycle.load(Ordering::Acquire),
+            STATE_INITIALIZING | STATE_AVAILABLE
+        )
     }
 
     pub(super) fn has_fatal_stream_error(&self) -> bool {
-        StreamErrorCode::from_u8(self.stream_error_code.load(Ordering::Acquire))
-            != StreamErrorCode::None
+        self.lifecycle.load(Ordering::Acquire) >= STREAM_ERROR_BASE
     }
 
-    // Real-time safe: performs only lock-free atomic stores with no allocation or blocking.
+    // Real-time safe: performs a single wait-free atomic store with no allocation or blocking.
     pub(super) fn record_stream_error(&self, err: &cpal::Error) {
         let code = StreamErrorCode::from_cpal(err);
         if code == StreamErrorCode::None {
             return;
         }
-        self.stream_error_code.store(code as u8, Ordering::Release);
-        self.initializing.store(false, Ordering::Release);
-        self.playback_halted.store(true, Ordering::Release);
-        self.audio_available.store(false, Ordering::Release);
+        self.lifecycle
+            .store(STREAM_ERROR_BASE + code as u8, Ordering::Release);
     }
 
     pub(super) fn mark_initializing(&self) {
-        self.initializing.store(true, Ordering::Release);
+        self.lifecycle.store(STATE_INITIALIZING, Ordering::Release);
     }
 
     pub(super) fn mark_available(&self) {
-        if let Ok(mut guard) = self.setup_error.lock() {
-            *guard = None;
+        // Never clobber a concurrent fatal stream error or shutdown transition.
+        let transitioned = self
+            .lifecycle
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                matches!(cur, STATE_INITIALIZING | STATE_UNAVAILABLE).then_some(STATE_AVAILABLE)
+            })
+            .is_ok();
+        if transitioned {
+            *lock_or_recover(&self.setup_error) = None;
         }
-        self.stream_error_code
-            .store(StreamErrorCode::None as u8, Ordering::Release);
-        self.playback_halted.store(false, Ordering::Release);
-        self.audio_available.store(true, Ordering::Release);
-        self.initializing.store(false, Ordering::Release);
     }
 
     pub(super) fn mark_unavailable(&self, message: impl Into<String>) {
-        if let Ok(mut guard) = self.setup_error.lock() {
-            *guard = Some(message.into());
+        let transitioned = self
+            .lifecycle
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                (cur < STREAM_ERROR_BASE && cur != STATE_STOPPED).then_some(STATE_UNAVAILABLE)
+            })
+            .is_ok();
+        if transitioned {
+            *lock_or_recover(&self.setup_error) = Some(message.into());
         }
-        self.initializing.store(false, Ordering::Release);
-        self.playback_halted.store(true, Ordering::Release);
-        self.audio_available.store(false, Ordering::Release);
     }
 
     pub(super) fn mark_unavailable_if_no_error(&self, message: impl Into<String>) {
-        if !self.has_fatal_stream_error()
-            && let Ok(mut guard) = self.setup_error.lock()
-            && guard.is_none()
-        {
-            *guard = Some(message.into());
+        let transitioned = self
+            .lifecycle
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                matches!(cur, STATE_INITIALIZING | STATE_AVAILABLE).then_some(STATE_UNAVAILABLE)
+            })
+            .is_ok();
+        if transitioned {
+            let mut guard = lock_or_recover(&self.setup_error);
+            if guard.is_none() {
+                *guard = Some(message.into());
+            }
         }
-        self.initializing.store(false, Ordering::Release);
-        self.playback_halted.store(true, Ordering::Release);
-        self.audio_available.store(false, Ordering::Release);
     }
 
     pub(super) fn mark_stopped(&self) {
-        self.initializing.store(false, Ordering::Release);
-        self.playback_halted.store(true, Ordering::Release);
-        self.audio_available.store(false, Ordering::Release);
+        self.lifecycle.store(STATE_STOPPED, Ordering::Release);
     }
 
     pub(super) fn snapshot(&self) -> PlaybackState {
@@ -275,25 +281,19 @@ impl PlaybackAtomics {
     }
 
     pub(super) fn snapshot_with_seq(&self) -> (PlaybackState, u64) {
-        let engine_snap = self
-            .snapshot_rx
-            .lock()
-            .ok()
-            .and_then(|mut guard| guard.as_mut().map(|rx| *rx.read()))
+        let engine_snap = lock_or_recover(&self.snapshot_rx)
+            .as_mut()
+            .map(|rx| *rx.read())
             .unwrap_or_default();
 
-        let raw_available = self.audio_available.load(Ordering::Acquire);
-        let initializing = self.initializing.load(Ordering::Acquire);
-        let halted = self.playback_halted.load(Ordering::Acquire);
-        let stream_code = StreamErrorCode::from_u8(self.stream_error_code.load(Ordering::Acquire));
-
-        let audio_available =
-            (raw_available || initializing) && !halted && stream_code == StreamErrorCode::None;
-        let playing = engine_snap.playing && !halted && stream_code == StreamErrorCode::None;
+        let state = self.lifecycle.load(Ordering::Acquire);
+        let stream_code = StreamErrorCode::from_lifecycle(state);
+        let audio_available = matches!(state, STATE_INITIALIZING | STATE_AVAILABLE);
+        let playing = engine_snap.playing && audio_available;
         let audio_error = if stream_code != StreamErrorCode::None {
             stream_code.message().map(str::to_string)
-        } else if !audio_available {
-            self.setup_error.lock().ok().and_then(|guard| guard.clone())
+        } else if state == STATE_UNAVAILABLE {
+            lock_or_recover(&self.setup_error).clone()
         } else {
             None
         };
@@ -316,7 +316,8 @@ impl PlaybackAtomics {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::AppError;
+    use seamforge_core::error::AppError;
+    use std::sync::atomic::AtomicBool;
     use std::thread;
 
     #[test]
@@ -515,5 +516,15 @@ mod tests {
         let recovered = atomics.snapshot();
         assert!(recovered.audio_available);
         assert!(recovered.audio_error.is_none());
+
+        // A fatal stream error must never be overwritten by a late mark_available().
+        atomics.record_stream_error(&cpal::Error::new(ErrorKind::StreamInvalidated));
+        atomics.mark_available();
+        let still_failed = atomics.snapshot();
+        assert!(!still_failed.audio_available);
+        assert_eq!(
+            still_failed.audio_error.as_deref(),
+            Some("Audio output stream was invalidated")
+        );
     }
 }

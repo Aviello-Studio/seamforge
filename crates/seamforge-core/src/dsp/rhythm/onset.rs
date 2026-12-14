@@ -56,19 +56,16 @@ pub(super) fn build_normalized_odfs(
         (&drum_int, 0.030, 0.85),
         (&hat_int, 0.030, 0.85),
     ];
-    let mut norm_odfs: Vec<Vec<f64>> = raw_slices
+    let norm_odfs: Vec<Vec<f64>> = raw_slices
         .par_iter()
         .map(|&(raw, floor, mean_coeff)| {
             adaptive_onset_envelope_with_floor(raw, half_win, floor, mean_coeff)
         })
         .collect();
 
-    let hat = norm_odfs.pop().unwrap_or_default();
-    let drum = norm_odfs.pop().unwrap_or_default();
-    let infogain = norm_odfs.pop().unwrap_or_default();
-    let low = norm_odfs.pop().unwrap_or_default();
-    let complex = norm_odfs.pop().unwrap_or_default();
-    let mel = norm_odfs.pop().unwrap_or_default();
+    let [mel, complex, low, infogain, drum, hat]: [Vec<f64>; 6] = norm_odfs
+        .try_into()
+        .unwrap_or_else(|_| std::array::from_fn(|_| Vec::new()));
 
     let low_ms = mean_square(&low);
     let drum_ms = mean_square(&drum);

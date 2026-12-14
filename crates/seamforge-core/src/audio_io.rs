@@ -8,11 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::dsp::RenderedLoop;
 use crate::error::AppError;
-
-pub use crate::model::{
-    AudioData, AudioSummary, DEFAULT_WAVEFORM_BUCKETS, compute_waveform_peaks, finite_or_zero,
-    path_metadata, trim_audio,
-};
+use crate::model::{AudioData, finite_or_zero};
 
 // Fixed xorshift64 seed so 16-bit PCM TPDF dithering is reproducible across identical exports.
 const TPDF_DITHER_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
@@ -151,9 +147,43 @@ pub fn export_wav_bytes(
     format: WavFormat,
 ) -> Result<Vec<u8>, AppError> {
     let (spec, num_frames) = validate_wav_spec(channels, sample_rate, format)?;
-    let mut cursor = Cursor::new(Vec::<u8>::new());
+    let bytes_per_sample = (spec.bits_per_sample as usize) / 8;
+    let est_bytes = 44usize
+        .saturating_add(
+            num_frames
+                .saturating_mul(spec.channels as usize)
+                .saturating_mul(bytes_per_sample),
+        )
+        .saturating_add(128);
+    let mut cursor = Cursor::new(Vec::with_capacity(est_bytes));
     encode_wav_samples(&mut cursor, spec, channels, num_frames, format)?;
     Ok(cursor.into_inner())
+}
+
+fn export_wav_with_optional_tags(
+    path: &Path,
+    channels: &[Vec<f32>],
+    sample_rate: u32,
+    format: WavFormat,
+    loop_tags: Option<(u64, u64)>,
+) -> Result<(), AppError> {
+    let (spec, num_frames) = validate_wav_spec(channels, sample_rate, format)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)
+        .map_err(|err| AppError::Encode(err.to_string()))?;
+    let mut buf_writer = BufWriter::new(file);
+    encode_wav_samples(&mut buf_writer, spec, channels, num_frames, format)?;
+    let mut file = buf_writer
+        .into_inner()
+        .map_err(|err| AppError::Encode(err.into_error().to_string()))?;
+    if let Some((loop_start, loop_len)) = loop_tags {
+        append_wav_loop_metadata_io(&mut file, sample_rate, loop_start, loop_len)?;
+    }
+    Ok(())
 }
 
 fn build_wav_loop_metadata_chunks(
@@ -349,27 +379,29 @@ pub fn derive_split_export_paths(base_path: &Path) -> (PathBuf, PathBuf) {
     }
 }
 
-fn resolve_export_loop_start_frame(active: Option<&AudioData>, rendered: &RenderedLoop) -> usize {
-    let Some(active) = active else {
-        return 0;
-    };
+fn resolve_export_intro<'a>(
+    active: Option<&'a AudioData>,
+    rendered: &RenderedLoop,
+) -> Option<(&'a AudioData, usize)> {
+    let active = active?;
     if active.sample_rate != rendered.sample_rate
         || active.channels.len() != rendered.channels.len()
         || active.frame_count() == 0
     {
-        return 0;
+        return None;
     }
     let active_frames = active.frame_count();
     let sr = rendered.sample_rate as f64;
     let start_idx = ((rendered.source_start_sec.max(0.0) * sr).round() as usize).min(active_frames);
     if start_idx == 0 {
-        return 0;
+        return None;
     }
     // RenderedLoop starts at start_idx + fade_samples so the loop tail blends into the head.
     // Ending the intro at the same frame keeps both intro-to-loop and wraparound continuous.
-    start_idx
+    let loop_start_frame = start_idx
         .saturating_add(rendered.fade_samples)
-        .min(active_frames)
+        .min(active_frames);
+    (loop_start_frame > 0).then_some((active, loop_start_frame))
 }
 
 fn build_intro_channels(
@@ -428,13 +460,10 @@ struct PreparedExport<'a> {
 
 fn prepare_loop_export<'a>(
     active: Option<&'a AudioData>,
-    rendered: Option<&'a RenderedLoop>,
+    rendered: &'a RenderedLoop,
     mode: ExportMode,
 ) -> Result<PreparedExport<'a>, AppError> {
-    // Export always operates on the rendered loop. Falling back to the full track would
-    // silently export the entire file tagged as a loop, so surface the missing render instead.
-    let rendered = rendered.ok_or(AppError::NoLoopRendered)?;
-    let loop_start_frame = resolve_export_loop_start_frame(active, rendered);
+    let intro_source = resolve_export_intro(active, rendered);
     let loop_channels = rendered.channels.as_slice();
     let sample_rate = rendered.sample_rate;
 
@@ -444,17 +473,14 @@ fn prepare_loop_export<'a>(
 
     let loop_len = loop_channels[0].len() as u64;
 
-    let kind = match mode {
-        ExportMode::LoopOnly => PreparedExportKind::SingleTagged {
-            channels: Cow::Borrowed(loop_channels),
-            loop_start_sample: 0,
-        },
-        ExportMode::TaggedWav if loop_start_frame == 0 => PreparedExportKind::SingleTagged {
-            channels: Cow::Borrowed(loop_channels),
-            loop_start_sample: 0,
-        },
-        ExportMode::TaggedWav => {
-            let active_audio = active.ok_or(AppError::NoAudioLoaded)?;
+    let kind = match (mode, intro_source) {
+        (ExportMode::LoopOnly, _) | (ExportMode::TaggedWav, None) => {
+            PreparedExportKind::SingleTagged {
+                channels: Cow::Borrowed(loop_channels),
+                loop_start_sample: 0,
+            }
+        }
+        (ExportMode::TaggedWav, Some((active_audio, loop_start_frame))) => {
             let combined: Vec<Vec<f32>> =
                 build_intro_channels(active_audio, rendered, loop_start_frame)
                     .into_iter()
@@ -470,21 +496,22 @@ fn prepare_loop_export<'a>(
                 loop_start_sample: loop_start_frame as u64,
             }
         }
-        ExportMode::SplitIntroLoop => {
-            let intro_channels = if loop_start_frame > 0 {
-                let active_audio = active.ok_or(AppError::NoAudioLoaded)?;
-                Some(build_intro_channels(
-                    active_audio,
-                    rendered,
-                    loop_start_frame,
-                ))
-            } else {
-                None
+        (ExportMode::SplitIntroLoop, intro) => {
+            let (intro_channels, loop_start_sample) = match intro {
+                Some((active_audio, loop_start_frame)) => (
+                    Some(build_intro_channels(
+                        active_audio,
+                        rendered,
+                        loop_start_frame,
+                    )),
+                    loop_start_frame as u64,
+                ),
+                None => (None, 0),
             };
             PreparedExportKind::Split {
                 intro_channels,
                 loop_channels,
-                loop_start_sample: loop_start_frame as u64,
+                loop_start_sample,
             }
         }
     };
@@ -546,7 +573,7 @@ fn emit_prepared_export<K>(
 pub fn export_loop_audio(
     output_path: &Path,
     active: Option<&AudioData>,
-    rendered: Option<&RenderedLoop>,
+    rendered: &RenderedLoop,
     format: WavFormat,
     mode: ExportMode,
 ) -> Result<ExportResult, AppError> {
@@ -557,10 +584,7 @@ pub fn export_loop_audio(
         output_path.to_path_buf(),
         || derive_split_export_paths(output_path),
         |path, channels, loop_tags| {
-            export_wav(path, channels, sample_rate, format)?;
-            if let Some((loop_start, loop_len)) = loop_tags {
-                append_wav_loop_metadata(path, sample_rate, loop_start, loop_len)?;
-            }
+            export_wav_with_optional_tags(path, channels, sample_rate, format, loop_tags)?;
             Ok(path.to_string_lossy().to_string())
         },
     )
@@ -569,7 +593,7 @@ pub fn export_loop_audio(
 pub fn export_loop_bytes(
     output_name: &str,
     active: Option<&AudioData>,
-    rendered: Option<&RenderedLoop>,
+    rendered: &RenderedLoop,
     format: WavFormat,
     mode: ExportMode,
 ) -> Result<(ExportResult, Vec<Vec<u8>>), AppError> {
@@ -605,6 +629,7 @@ fn xorshift64_unit(state: &mut u64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{compute_waveform_peaks, trim_audio};
     use hound::WavReader;
     use std::f64::consts::PI;
 
@@ -1073,7 +1098,7 @@ mod tests {
         let res_loop = export_loop_audio(
             &p_loop,
             Some(&active),
-            Some(&rendered),
+            &rendered,
             WavFormat::Float32,
             ExportMode::LoopOnly,
         )
@@ -1081,7 +1106,7 @@ mod tests {
         let (mem_res_loop, mem_payloads_loop) = export_loop_bytes(
             "theme.wav",
             Some(&active),
-            Some(&rendered),
+            &rendered,
             WavFormat::Float32,
             ExportMode::LoopOnly,
         )
@@ -1100,7 +1125,7 @@ mod tests {
         let res_tagged = export_loop_audio(
             &p_tagged,
             Some(&active),
-            Some(&rendered),
+            &rendered,
             WavFormat::Float32,
             ExportMode::TaggedWav,
         )
@@ -1108,7 +1133,7 @@ mod tests {
         let (_, mem_payloads_tagged) = export_loop_bytes(
             "theme.wav",
             Some(&active),
-            Some(&rendered),
+            &rendered,
             WavFormat::Float32,
             ExportMode::TaggedWav,
         )
@@ -1141,7 +1166,7 @@ mod tests {
         let res_split = export_loop_audio(
             &base_split,
             Some(&active),
-            Some(&rendered),
+            &rendered,
             WavFormat::Float32,
             ExportMode::SplitIntroLoop,
         )
@@ -1149,7 +1174,7 @@ mod tests {
         let (mem_res_split, mem_payloads_split) = export_loop_bytes(
             "mode_split-seamless.Wav",
             Some(&active),
-            Some(&rendered),
+            &rendered,
             WavFormat::Float32,
             ExportMode::SplitIntroLoop,
         )
@@ -1175,46 +1200,6 @@ mod tests {
         let _ = std::fs::remove_file(loop_path);
         assert_eq!(disk_intro, mem_payloads_split[0]);
         assert_eq!(disk_split_loop, mem_payloads_split[1]);
-    }
-
-    #[test]
-    fn loop_export_requires_a_rendered_loop_instead_of_falling_back_to_full_track() {
-        let sr = 48_000u32;
-        let active = AudioData {
-            channels: vec![vec![0.1; sr as usize]],
-            sample_rate: sr,
-            duration: 1.0,
-            file_name: "track.wav".to_string(),
-            file_path: "track.wav".to_string(),
-            bit_depth: Some(16),
-            format_label: "WAV".to_string(),
-        };
-
-        for mode in [
-            ExportMode::LoopOnly,
-            ExportMode::TaggedWav,
-            ExportMode::SplitIntroLoop,
-        ] {
-            let err = export_loop_audio(
-                Path::new("unused.wav"),
-                Some(&active),
-                None,
-                WavFormat::Float32,
-                mode,
-            )
-            .expect_err("export without a rendered loop must fail");
-            assert!(matches!(err, AppError::NoLoopRendered));
-        }
-
-        let err = export_loop_bytes(
-            "track.wav",
-            Some(&active),
-            None,
-            WavFormat::Float32,
-            ExportMode::LoopOnly,
-        )
-        .expect_err("in-memory export without a render must fail");
-        assert!(matches!(err, AppError::NoLoopRendered));
     }
 
     #[test]
@@ -1248,7 +1233,7 @@ mod tests {
         let (res, payloads) = export_loop_bytes(
             "dc.wav",
             Some(&active),
-            Some(&rendered),
+            &rendered,
             WavFormat::Float32,
             ExportMode::TaggedWav,
         )

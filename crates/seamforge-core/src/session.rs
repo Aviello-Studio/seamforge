@@ -8,7 +8,7 @@ use crate::model::AudioData;
 
 /// Consistent `(active_audio, rendered_loop)` snapshot captured atomically for WAV export.
 pub struct ExportContext {
-    pub active_audio: Option<Arc<AudioData>>,
+    pub active_audio: Arc<AudioData>,
     pub rendered_loop: Arc<RenderedLoop>,
 }
 
@@ -97,18 +97,15 @@ impl Session {
 
     /// Returns a consistent `(active_audio, rendered_loop)` pair for WAV export.
     pub fn export_context(&self) -> Result<ExportContext, AppError> {
-        match (&self.active_audio, &self.rendered_loop) {
-            (Some(active), Some(rendered)) => Ok(ExportContext {
-                active_audio: Some(Arc::clone(active)),
-                rendered_loop: Arc::clone(rendered),
-            }),
-            (None, Some(rendered)) => Ok(ExportContext {
-                active_audio: None,
-                rendered_loop: Arc::clone(rendered),
-            }),
-            (Some(_), None) => Err(AppError::NoLoopRendered),
-            (None, None) => Err(AppError::NoAudioLoaded),
-        }
+        let active = self.active_audio.as_ref().ok_or(AppError::NoAudioLoaded)?;
+        let rendered = self
+            .rendered_loop
+            .as_ref()
+            .ok_or(AppError::NoLoopRendered)?;
+        Ok(ExportContext {
+            active_audio: Arc::clone(active),
+            rendered_loop: Arc::clone(rendered),
+        })
     }
 
     /// Commits a decoded file into `pending_audio` if `generation` has not moved since decoding began.
@@ -418,7 +415,7 @@ mod tests {
             .commit_rendered_loop(active_gen, seq, sample_loop(0.5))
             .expect("commit loop");
         let ctx = session.export_context().expect("consistent export context");
-        assert!(ctx.active_audio.is_some());
+        assert_eq!(ctx.active_audio.file_name, "track_a.wav");
         assert_eq!(ctx.rendered_loop.channels[0][0], 0.5);
     }
 }

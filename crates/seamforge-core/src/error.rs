@@ -9,7 +9,7 @@ pub enum AppError {
     NoPendingAudio,
     #[error("Loop has not been rendered yet")]
     NoLoopRendered,
-    #[error("Failed to open file: {0}")]
+    #[error("File I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("Failed to decode audio: {0}")]
     Decode(String),
@@ -84,7 +84,7 @@ mod tests {
             (
                 AppError::Io(std::io::Error::new(std::io::ErrorKind::NotFound, "missing")),
                 "io",
-                "Failed to open file: missing",
+                "File I/O error: missing",
             ),
             (
                 AppError::Encode("bad wav".to_string()),

@@ -130,8 +130,9 @@ pub fn compute_waveform_peaks(channels: &[Vec<f32>], max_buckets: usize) -> Vec<
     let mut peaks = Vec::with_capacity(buckets);
 
     for b in 0..buckets {
-        let start = (b * total_frames) / buckets;
-        let end = (((b + 1) * total_frames) / buckets)
+        // Compute in u64 so 32-bit wasm32 targets cannot overflow `b * total_frames`.
+        let start = ((b as u64 * total_frames as u64) / buckets as u64) as usize;
+        let end = ((((b + 1) as u64 * total_frames as u64) / buckets as u64) as usize)
             .max(start + 1)
             .min(total_frames);
 

@@ -2,12 +2,13 @@
 
 use std::sync::atomic::AtomicBool;
 
-use seamforge_core::audio_io::{ExportMode, WavFormat, export_loop_audio, export_wav, trim_audio};
+use seamforge_core::audio_io::{ExportMode, WavFormat, export_loop_audio, export_wav};
 use seamforge_core::dsp::{
     AnalysisConfig, AnalysisMode, AnalysisRegime, CrossfadeCurve, compute_seam_preview,
     find_musical_loops_with_config, render_seamless_loop, snap_to_zero_crossing,
 };
 use seamforge_core::error::AppError;
+use seamforge_core::model::trim_audio;
 use seamforge_e2e::evaluators::{AuditExpectation, AuditProfile, audit_wav_file};
 use seamforge_e2e::fixtures::{FixtureSpec, WavEncoding, generate_fixture};
 use seamforge_e2e::harness::{
@@ -901,7 +902,7 @@ fn live_export_loop_audio_all_modes_riff_tags_and_split_continuity() {
     let res_only = export_loop_audio(
         &loop_only_path,
         Some(&audio),
-        Some(&rendered),
+        &rendered,
         WavFormat::Pcm24,
         ExportMode::LoopOnly,
     )
@@ -935,7 +936,7 @@ fn live_export_loop_audio_all_modes_riff_tags_and_split_continuity() {
     let res_tagged = export_loop_audio(
         &tagged_path,
         Some(&audio),
-        Some(&rendered),
+        &rendered,
         WavFormat::Float32,
         ExportMode::TaggedWav,
     )
@@ -980,7 +981,7 @@ fn live_export_loop_audio_all_modes_riff_tags_and_split_continuity() {
     let res_split = export_loop_audio(
         &split_req_path,
         Some(&audio),
-        Some(&rendered),
+        &rendered,
         WavFormat::Float32,
         ExportMode::SplitIntroLoop,
     )

@@ -4,18 +4,20 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use serde::Serialize;
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, IntoDeserializer};
 use wasm_bindgen::prelude::*;
 
 use seamforge_core::audio_io::{
     ExportMode, ExportResult, WavFormat, export_loop_bytes, export_wav_bytes,
 };
 use seamforge_core::dsp::{
-    AnalysisConfig, CrossfadeCurve, SeamPreviewData, find_musical_loops_with_config,
-    render_loop_and_preview,
+    AnalysisConfig, AnalysisResult, CrossfadeCurve, ProgressCallback, SeamPreviewData,
+    find_musical_loops_with_config, render_loop_and_preview,
 };
 use seamforge_core::error::AppError;
-use seamforge_core::model::{AudioData, AudioSummary, DEFAULT_WAVEFORM_BUCKETS, trim_audio};
+use seamforge_core::model::{
+    AudioData, AudioSummary, DEFAULT_WAVEFORM_BUCKETS, finite_or_zero, trim_audio,
+};
 use seamforge_core::session::Session;
 
 #[derive(Serialize)]
@@ -56,20 +58,10 @@ fn to_json<T: Serialize>(val: &T) -> Result<String, JsValue> {
 }
 
 fn parse_enum_str<T: DeserializeOwned>(raw: &str, label: &str) -> Result<T, AppError> {
-    serde_json::from_value(serde_json::Value::String(raw.to_string()))
+    let deserializer: serde::de::value::StrDeserializer<'_, serde::de::value::Error> =
+        raw.into_deserializer();
+    T::deserialize(deserializer)
         .map_err(|_| AppError::InvalidRange(format!("Unsupported {label}: {raw}")))
-}
-
-fn parse_crossfade_curve(s: &str) -> Result<CrossfadeCurve, AppError> {
-    parse_enum_str(s, "crossfade curve")
-}
-
-fn parse_wav_format(s: &str) -> Result<WavFormat, AppError> {
-    parse_enum_str(s, "WAV format")
-}
-
-fn parse_export_mode(s: &str) -> Result<ExportMode, AppError> {
-    parse_enum_str(s, "export mode")
 }
 
 #[wasm_bindgen]
@@ -106,7 +98,7 @@ impl SeamForgeEngine {
         let frames_per_channel = planar_samples.len() / num_channels;
         let channels: Vec<Vec<f32>> = planar_samples
             .chunks_exact(frames_per_channel)
-            .map(<[f32]>::to_vec)
+            .map(|plane| plane.iter().copied().map(finite_or_zero).collect())
             .collect();
 
         let duration = frames_per_channel as f64 / sample_rate as f64;
@@ -134,6 +126,21 @@ impl SeamForgeEngine {
         Ok(summary)
     }
 
+    fn analyze_loops_inner(
+        &self,
+        config_json: Option<&str>,
+        on_progress: &dyn ProgressCallback,
+    ) -> Result<AnalysisResult, AppError> {
+        let (audio, _) = self.session.active_snapshot()?;
+        let config: AnalysisConfig = match config_json {
+            Some(raw) if !raw.is_empty() => serde_json::from_str(raw)
+                .map_err(|e| AppError::InvalidRange(format!("Invalid analysis config: {e}")))?,
+            _ => AnalysisConfig::default(),
+        };
+        let cancel = AtomicBool::new(false);
+        find_musical_loops_with_config(&audio, &config, &cancel, on_progress)
+    }
+
     fn update_loop_params_inner(
         &mut self,
         start_sec: f64,
@@ -142,7 +149,7 @@ impl SeamForgeEngine {
         curve_str: &str,
     ) -> Result<SeamPreviewData, AppError> {
         let (audio, expected_gen, expected_seq) = self.session.next_render_snapshot()?;
-        let curve = parse_crossfade_curve(curve_str)?;
+        let curve = parse_enum_str::<CrossfadeCurve>(curve_str, "crossfade curve")?;
         let (rendered, preview) = render_loop_and_preview(
             &audio.channels,
             audio.sample_rate,
@@ -163,7 +170,7 @@ impl SeamForgeEngine {
         crossfade_ms: f64,
         curve_str: &str,
     ) -> Result<SeamPreviewData, AppError> {
-        let curve = parse_crossfade_curve(curve_str)?;
+        let curve = parse_enum_str::<CrossfadeCurve>(curve_str, "crossfade curve")?;
         self.session
             .preview_seam(start_sec, end_sec, crossfade_ms, curve)
     }
@@ -174,13 +181,13 @@ impl SeamForgeEngine {
         format_str: &str,
         mode_str: &str,
     ) -> Result<ExportResult, AppError> {
-        let format = parse_wav_format(format_str)?;
-        let mode = parse_export_mode(mode_str)?;
+        let format = parse_enum_str::<WavFormat>(format_str, "WAV format")?;
+        let mode = parse_enum_str::<ExportMode>(mode_str, "export mode")?;
         let ctx = self.session.export_context()?;
         let (result, payloads) = export_loop_bytes(
             output_name,
-            ctx.active_audio.as_deref(),
-            Some(&ctx.rendered_loop),
+            Some(&ctx.active_audio),
+            &ctx.rendered_loop,
             format,
             mode,
         )?;
@@ -252,31 +259,20 @@ impl SeamForgeEngine {
         config_json: Option<String>,
         on_progress: &js_sys::Function,
     ) -> Result<String, JsValue> {
-        let (audio, _) = self.session.active_snapshot().map_err(to_js_err)?;
-        let config: AnalysisConfig = match config_json {
-            Some(ref raw) if !raw.is_empty() => serde_json::from_str(raw).map_err(|e| {
-                to_js_err(AppError::InvalidRange(format!(
-                    "Invalid analysis config: {e}"
-                )))
-            })?,
-            _ => AnalysisConfig::default(),
-        };
-
-        let cancel = AtomicBool::new(false);
         #[cfg(target_arch = "wasm32")]
-        let result =
-            find_musical_loops_with_config(&audio, &config, &cancel, &|progress, stage| {
+        let result = self
+            .analyze_loops_inner(config_json.as_deref(), &|progress, stage| {
                 let _ = on_progress.call2(
                     &JsValue::NULL,
                     &JsValue::from_f64(progress as f64),
-                    &JsValue::from_str(stage),
+                    &JsValue::from_str(stage.as_key()),
                 );
             })
             .map_err(to_js_err)?;
         #[cfg(not(target_arch = "wasm32"))]
         let result = {
             let _ = on_progress;
-            find_musical_loops_with_config(&audio, &config, &cancel, &|_, _| {})
+            self.analyze_loops_inner(config_json.as_deref(), &|_, _| {})
                 .map_err(to_js_err)?
         };
         to_json(&result)
@@ -313,7 +309,7 @@ impl SeamForgeEngine {
         let meta = RenderedLoopMeta {
             sample_rate: rendered.sample_rate,
             num_channels: rendered.channels.len(),
-            frame_count: rendered.channels.first().map_or(0, Vec::len),
+            frame_count: rendered.frame_count(),
             duration: rendered.duration,
             source_start_sec: rendered.source_start_sec,
             source_end_sec: rendered.source_end_sec,
@@ -322,13 +318,17 @@ impl SeamForgeEngine {
         to_json(&meta)
     }
 
-    pub fn get_rendered_loop_channel(&self, channel_idx: usize) -> Result<Vec<f32>, JsValue> {
+    pub fn get_rendered_loop_channel(
+        &self,
+        channel_idx: usize,
+    ) -> Result<js_sys::Float32Array, JsValue> {
         let rendered = self.session.rendered_loop().map_err(to_js_err)?;
-        rendered.channels.get(channel_idx).cloned().ok_or_else(|| {
+        let ch = rendered.channels.get(channel_idx).ok_or_else(|| {
             to_js_err(AppError::InvalidRange(
                 "Channel index out of bounds".to_string(),
             ))
-        })
+        })?;
+        Ok(js_sys::Float32Array::from(ch.as_slice()))
     }
 
     pub fn snap_to_zero_crossing(&self, time_sec: f64, is_end: bool) -> Result<f64, JsValue> {
@@ -339,7 +339,7 @@ impl SeamForgeEngine {
 
     pub fn export_wav_bytes(&self, format_str: &str) -> Result<Vec<u8>, JsValue> {
         let rendered = self.session.rendered_loop().map_err(to_js_err)?;
-        let format = parse_wav_format(format_str).map_err(to_js_err)?;
+        let format = parse_enum_str::<WavFormat>(format_str, "WAV format").map_err(to_js_err)?;
         export_wav_bytes(&rendered.channels, rendered.sample_rate, format).map_err(to_js_err)
     }
 
@@ -381,31 +381,46 @@ mod tests {
     #[test]
     fn strict_enum_parsers_reject_unknown_values_with_invalid_params_kind() {
         assert_eq!(
-            parse_crossfade_curve("constantGain").unwrap(),
+            parse_enum_str::<CrossfadeCurve>("constantGain", "crossfade curve").unwrap(),
             CrossfadeCurve::ConstantGain
         );
         assert_eq!(
-            parse_crossfade_curve("equalPower").unwrap(),
+            parse_enum_str::<CrossfadeCurve>("equalPower", "crossfade curve").unwrap(),
             CrossfadeCurve::EqualPower
         );
-        assert_eq!(parse_wav_format("pcm16").unwrap(), WavFormat::Pcm16);
-        assert_eq!(parse_wav_format("pcm24").unwrap(), WavFormat::Pcm24);
-        assert_eq!(parse_wav_format("float32").unwrap(), WavFormat::Float32);
-        assert_eq!(parse_export_mode("loopOnly").unwrap(), ExportMode::LoopOnly);
         assert_eq!(
-            parse_export_mode("taggedWav").unwrap(),
+            parse_enum_str::<WavFormat>("pcm16", "WAV format").unwrap(),
+            WavFormat::Pcm16
+        );
+        assert_eq!(
+            parse_enum_str::<WavFormat>("pcm24", "WAV format").unwrap(),
+            WavFormat::Pcm24
+        );
+        assert_eq!(
+            parse_enum_str::<WavFormat>("float32", "WAV format").unwrap(),
+            WavFormat::Float32
+        );
+        assert_eq!(
+            parse_enum_str::<ExportMode>("loopOnly", "export mode").unwrap(),
+            ExportMode::LoopOnly
+        );
+        assert_eq!(
+            parse_enum_str::<ExportMode>("taggedWav", "export mode").unwrap(),
             ExportMode::TaggedWav
         );
         assert_eq!(
-            parse_export_mode("splitIntroLoop").unwrap(),
+            parse_enum_str::<ExportMode>("splitIntroLoop", "export mode").unwrap(),
             ExportMode::SplitIntroLoop
         );
 
-        let bad_curve = parse_crossfade_curve("linear").expect_err("unknown curve must error");
+        let bad_curve = parse_enum_str::<CrossfadeCurve>("linear", "crossfade curve")
+            .expect_err("unknown curve must error");
         assert_eq!(bad_curve.kind(), "invalidParams");
-        let bad_fmt = parse_wav_format("pcm32").expect_err("unknown format must error");
+        let bad_fmt = parse_enum_str::<WavFormat>("pcm32", "WAV format")
+            .expect_err("unknown format must error");
         assert_eq!(bad_fmt.kind(), "invalidParams");
-        let bad_mode = parse_export_mode("zipAll").expect_err("unknown mode must error");
+        let bad_mode = parse_enum_str::<ExportMode>("zipAll", "export mode")
+            .expect_err("unknown mode must error");
         assert_eq!(bad_mode.kind(), "invalidParams");
 
         let mut engine = SeamForgeEngine::new();

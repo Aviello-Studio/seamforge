@@ -248,10 +248,13 @@ impl AcfFftWorker {
 #[inline]
 fn harmonic_peak_power(pwr: &[f64], norm: f64, df: f64, f_k: f64, f0_hz: f64) -> f64 {
     let half = pwr.len();
-    let rad = ((0.04 * f_k / df).round() as usize).min((0.40 * f0_hz / df).floor() as usize);
     let k_est = (f_k / df).round() as usize;
-    let lo = k_est.saturating_sub(rad).max(1);
-    let hi = (k_est + rad).min(half - 1);
+    if half <= 1 || k_est >= half {
+        return 0.0;
+    }
+    let rad = ((0.04 * f_k / df).round() as usize).min((0.40 * f0_hz / df).floor() as usize);
+    let lo = k_est.saturating_sub(rad).clamp(1, half - 1);
+    let hi = (k_est + rad).clamp(lo, half - 1);
     let mut k_star = lo;
     let mut pk_best = f64::NEG_INFINITY;
     for bin in lo..=hi {

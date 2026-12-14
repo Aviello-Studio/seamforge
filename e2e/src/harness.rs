@@ -2,12 +2,13 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use seamforge_core::audio_io::{AudioData, WavFormat, export_wav, path_metadata, trim_audio};
+use seamforge_core::audio_io::{WavFormat, export_wav};
 use seamforge_core::dsp::{
     AnalysisConfig, AnalysisMode, AnalysisRegime, AnalysisResult, CrossfadeCurve, LoopCandidate,
     RenderedLoop, SeamPreviewData, find_musical_loops_with_config, render_loop_and_preview,
     snap_to_zero_crossing,
 };
+use seamforge_core::model::{AudioData, path_metadata, trim_audio};
 
 use crate::evaluators::{
     AuditExpectation, AuditProfile, SeamAuditReport, audit_rendered_loop_wav, audit_wav_file,

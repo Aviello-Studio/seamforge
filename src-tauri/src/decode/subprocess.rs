@@ -1,16 +1,16 @@
+use std::ffi::OsString;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::thread::JoinHandle;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::error::AppError;
-
-static PLATFORM_DECODE_SEQ: AtomicU64 = AtomicU64::new(1);
+use seamforge_core::error::AppError;
+use seamforge_core::model::AudioData;
 
 pub(crate) const DECODE_SUBPROCESS_TIMEOUT: Duration = Duration::from_secs(120);
-const SUBPROCESS_POLL_INTERVAL: Duration = Duration::from_millis(20);
+const INITIAL_POLL_INTERVAL: Duration = Duration::from_millis(2);
+const MAX_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const MAX_STDERR_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug)]
@@ -27,12 +27,9 @@ fn format_timeout(timeout: Duration) -> String {
     }
 }
 
-fn terminate_child(child: &mut Child, stderr_handle: Option<JoinHandle<Vec<u8>>>) {
+fn terminate_child(child: &mut Child) {
     let _ = child.kill();
     let _ = child.wait();
-    if let Some(handle) = stderr_handle {
-        let _ = handle.join();
-    }
 }
 
 pub(crate) fn run_command_with_timeout(
@@ -49,6 +46,13 @@ pub(crate) fn run_command_with_timeout(
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
 
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
     let mut child = cmd
         .spawn()
         .map_err(|err| AppError::Decode(format!("{label} unavailable: {err}")))?;
@@ -64,10 +68,13 @@ pub(crate) fn run_command_with_timeout(
     });
 
     let start = Instant::now();
+    let mut poll_interval = INITIAL_POLL_INTERVAL;
 
     let status = loop {
         if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-            terminate_child(&mut child, stderr_handle);
+            terminate_child(&mut child);
+            // Detach stderr reader on forced kill so a grandchild inheriting stderr cannot hang exit.
+            drop(stderr_handle);
             return Err(AppError::Cancelled);
         }
 
@@ -76,16 +83,19 @@ pub(crate) fn run_command_with_timeout(
             Ok(None) => {
                 let elapsed = start.elapsed();
                 if elapsed >= timeout {
-                    terminate_child(&mut child, stderr_handle);
+                    terminate_child(&mut child);
+                    drop(stderr_handle);
                     return Err(AppError::Decode(format!(
                         "{label} timed out after {}",
                         format_timeout(timeout)
                     )));
                 }
-                std::thread::sleep(SUBPROCESS_POLL_INTERVAL.min(timeout - elapsed));
+                std::thread::sleep(poll_interval.min(timeout - elapsed));
+                poll_interval = (poll_interval * 2).min(MAX_POLL_INTERVAL);
             }
             Err(err) => {
-                terminate_child(&mut child, stderr_handle);
+                terminate_child(&mut child);
+                drop(stderr_handle);
                 return Err(AppError::Decode(format!("{label} wait failed: {err}")));
             }
         }
@@ -98,35 +108,42 @@ pub(crate) fn run_command_with_timeout(
     Ok(BoundedCommandOutput { status, stderr })
 }
 
-/// Temporary WAV file deleted on drop.
-#[derive(Debug)]
-pub struct TempDecodedWav {
-    path: PathBuf,
-}
+/// Runs an external audio transcoder into a private `tempfile::TempDir`, validates the output,
+/// and decodes the resulting temporary WAV via Symphonia while preserving original path metadata.
+pub(super) fn decode_via_subprocess(
+    program: &str,
+    label: &str,
+    input_path: &Path,
+    build_args: impl FnOnce(&Path, &Path) -> Vec<OsString>,
+    cancel: Option<&AtomicBool>,
+) -> Result<AudioData, AppError> {
+    let tmp_dir = tempfile::Builder::new()
+        .prefix(&format!("seamforge-{label}-"))
+        .tempdir()
+        .map_err(|err| AppError::Decode(format!("Failed to create temporary directory: {err}")))?;
+    let tmp_wav = tmp_dir.path().join("decoded.wav");
 
-impl TempDecodedWav {
-    pub fn new(path: PathBuf) -> Self {
-        Self { path }
+    let mut cmd = Command::new(program);
+    cmd.args(build_args(input_path, &tmp_wav));
+
+    let output = run_command_with_timeout(&mut cmd, label, DECODE_SUBPROCESS_TIMEOUT, cancel)?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(AppError::Decode(format!(
+            "{label} failed ({}): {}",
+            output.status,
+            stderr.trim()
+        )));
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
+    let meta = std::fs::metadata(&tmp_wav)
+        .map_err(|err| AppError::Decode(format!("{label} output missing: {err}")))?;
+    if meta.len() == 0 {
+        return Err(AppError::Decode(format!("{label} produced an empty file")));
     }
-}
 
-impl Drop for TempDecodedWav {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
-}
-
-pub(crate) fn next_temp_wav_path(prefix: &str) -> PathBuf {
-    let seq = PLATFORM_DECODE_SEQ.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
-        "seamforge_{prefix}_{}_{}.wav",
-        std::process::id(),
-        seq
-    ))
+    super::decode_temp_wav_as(&tmp_wav, input_path, cancel)
 }
 
 #[cfg(test)]
@@ -136,11 +153,8 @@ mod tests {
 
     #[cfg(windows)]
     fn build_stalled_command() -> Command {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let mut cmd = Command::new("ping");
-        cmd.args(["-n", "6", "127.0.0.1"])
-            .creation_flags(CREATE_NO_WINDOW);
+        cmd.args(["-n", "6", "127.0.0.1"]);
         cmd
     }
 
@@ -149,32 +163,6 @@ mod tests {
         let mut cmd = Command::new("sleep");
         cmd.arg("5");
         cmd
-    }
-
-    #[test]
-    fn temp_decoded_wav_removes_file_on_drop() {
-        let tmp_path = next_temp_wav_path("unit_test");
-        std::fs::write(&tmp_path, b"RIFF").expect("should create temp wav marker");
-        assert!(tmp_path.exists());
-
-        {
-            let guard = TempDecodedWav::new(tmp_path.clone());
-            assert_eq!(guard.path(), tmp_path.as_path());
-            assert!(guard.path.exists());
-        }
-
-        assert!(
-            !tmp_path.exists(),
-            "TempDecodedWav must remove temporary file when dropped"
-        );
-    }
-
-    #[test]
-    fn temp_wav_paths_are_unique() {
-        let a = next_temp_wav_path("uniq");
-        let b = next_temp_wav_path("uniq");
-        assert_ne!(a, b);
-        assert_eq!(a.extension().and_then(|e| e.to_str()), Some("wav"));
     }
 
     #[test]
@@ -238,17 +226,13 @@ mod tests {
     fn run_command_with_timeout_caps_captured_stderr_to_64_kib() {
         #[cfg(windows)]
         let mut cmd = {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             let mut c = Command::new("cmd");
             c.args([
                 "/C",
                 "for /L %i in (1,1,2200) do @echo 0123456789012345678901234567890123456789 1>&2",
-            ])
-            .creation_flags(CREATE_NO_WINDOW);
+            ]);
             c
         };
-
         #[cfg(not(windows))]
         let mut cmd = {
             let mut c = Command::new("sh");
@@ -259,10 +243,9 @@ mod tests {
             c
         };
 
-        let output =
-            run_command_with_timeout(&mut cmd, "noisy-stderr", Duration::from_secs(10), None)
-                .expect("noisy stderr command should exit cleanly without pipe deadlock");
-        assert!(output.status.success());
-        assert_eq!(output.stderr.len(), MAX_STDERR_BYTES as usize);
+        let out = run_command_with_timeout(&mut cmd, "noisy-stderr", Duration::from_secs(10), None)
+            .expect("noisy stderr command should finish without pipe deadlock");
+        assert!(out.status.success());
+        assert_eq!(out.stderr.len(), MAX_STDERR_BYTES as usize);
     }
 }

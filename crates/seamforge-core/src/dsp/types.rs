@@ -3,14 +3,14 @@ use serde::{Deserialize, Serialize};
 /// Progress callback invoked during analysis. Requires `Sync` on native targets where
 /// DSP stages run on Rayon worker threads, and stays single-threaded on `wasm32`.
 #[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
-pub trait ProgressCallback: Fn(f32, &str) + Sync {}
+pub trait ProgressCallback: Fn(f32, AnalysisStage) + Sync {}
 #[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
-impl<F: Fn(f32, &str) + Sync> ProgressCallback for F {}
+impl<F: Fn(f32, AnalysisStage) + Sync> ProgressCallback for F {}
 
 #[cfg(not(all(feature = "parallel", not(target_arch = "wasm32"))))]
-pub trait ProgressCallback: Fn(f32, &str) {}
+pub trait ProgressCallback: Fn(f32, AnalysisStage) {}
 #[cfg(not(all(feature = "parallel", not(target_arch = "wasm32"))))]
-impl<F: Fn(f32, &str)> ProgressCallback for F {}
+impl<F: Fn(f32, AnalysisStage)> ProgressCallback for F {}
 
 pub(crate) const NUM_BANDS: usize = 24;
 pub(crate) const NUM_MELS: usize = 40;
@@ -127,6 +127,12 @@ pub struct RenderedLoop {
     pub source_start_sec: f64,
     pub source_end_sec: f64,
     pub fade_samples: usize,
+}
+
+impl RenderedLoop {
+    pub fn frame_count(&self) -> usize {
+        self.channels.first().map_or(0, Vec::len)
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
