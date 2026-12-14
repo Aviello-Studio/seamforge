@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useEffectEvent, useRef } from 'react'
 import { AlertTriangle, X } from 'lucide-react'
 import { useModalFocusTrap } from '../lib/dom'
 import { useI18n } from '../lib/i18n'
@@ -34,22 +34,25 @@ export function ConfirmDialog({
     initialFocusRef: danger ? cancelButtonRef : confirmButtonRef,
   })
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.code === 'Escape') {
-        event.preventDefault()
-        event.stopPropagation()
-        onCancel()
-      } else if (event.code === 'Enter' && !event.repeat) {
-        const active = document.activeElement
-        if (active && active.tagName === 'BUTTON' && active !== confirmButtonRef.current) return
-        event.preventDefault()
+  const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    if (event.code === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      onCancel()
+    } else if (event.code === 'Enter') {
+      const active = document.activeElement
+      if (active && active.tagName === 'BUTTON' && active !== confirmButtonRef.current) return
+      event.preventDefault()
+      if (!event.repeat) {
         onConfirm()
       }
     }
+  })
+
+  useEffect(() => {
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [onCancel, onConfirm])
+  }, [])
 
   return (
     <div

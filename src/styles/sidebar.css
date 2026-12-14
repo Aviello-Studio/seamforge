@@ -161,10 +161,16 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  margin: 0;
   padding: 8px 10px 10px;
+  list-style: none;
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.candidate-list-item {
+  display: block;
 }
 
 .candidate-card {

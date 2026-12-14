@@ -205,7 +205,6 @@ export interface TranslationMap {
   statusDecodingAudio: string
   statusOpenedHint: string
   statusTrimCancelled: string
-  statusPreparingAnalysis: string
   statusAnalyzingAudio: string
   statusNoSeamsFound: string
   statusAnalysisCancelled: string

@@ -195,7 +195,6 @@ export const en: TranslationMap = {
   statusDecodingAudio: 'Decoding audio file…',
   statusOpenedHint: 'Opened {fileName} · select a range or use full file',
   statusTrimCancelled: 'Trim cancelled',
-  statusPreparingAnalysis: 'Preparing analysis…',
   statusAnalyzingAudio: 'Multi-threaded musical analysis…',
   statusNoSeamsFound: 'No suitable seams found',
   statusAnalysisCancelled: 'Analysis cancelled',

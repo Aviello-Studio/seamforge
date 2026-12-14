@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useReducer, useRef } from 'react'
+import { useCallback, useEffect, useEffectEvent, useReducer, useRef, useState } from 'react'
 import {
   isTauriRuntime,
   parseBackendError,
@@ -239,16 +239,17 @@ const EMPTY_CANDIDATES: LoopCandidate[] = []
 const EMPTY_BEATS: number[] = []
 const SEAM_DEBOUNCE_MS = 45
 
+export type BoundsSyncMode = 'preview' | 'commit' | 'immediate'
+
 export function useLoopSession(onSeamError: (message: string) => void) {
   const [session, dispatch] = useReducer(loopSessionReducer, INITIAL_LOOP_SESSION_STATE)
-  const analysisSeq = useRef(createRequestSeq()).current
+  const [analysisSeq] = useState(createRequestSeq)
   const seamUpdateTimerRef = useRef<number | null>(null)
-  const seamSeq = useRef(createRequestSeq()).current
+  const [seamSeq] = useState(createRequestSeq)
   // True while a preview-only (metrics-only) sync is pending, meaning the committed loop render
   // is stale and a full render must happen before playback starts.
   const seamRenderPendingRef = useRef(false)
-  const onSeamErrorRef = useRef(onSeamError)
-  onSeamErrorRef.current = onSeamError
+  const emitSeamError = useEffectEvent(onSeamError)
 
   const clearSeamTimer = useCallback(() => {
     if (seamUpdateTimerRef.current !== null) {
@@ -292,7 +293,7 @@ export function useLoopSession(onSeamError: (message: string) => void) {
         return false
       } catch (error) {
         if (seamSeq.isCurrent(reqId)) {
-          onSeamErrorRef.current(parseBackendError(error).message)
+          emitSeamError(parseBackendError(error).message)
         }
         return false
       }
@@ -320,7 +321,7 @@ export function useLoopSession(onSeamError: (message: string) => void) {
         }
       } catch (error) {
         if (seamSeq.isCurrent(reqId)) {
-          onSeamErrorRef.current(parseBackendError(error).message)
+          emitSeamError(parseBackendError(error).message)
         }
       }
     },
@@ -370,15 +371,26 @@ export function useLoopSession(onSeamError: (message: string) => void) {
   const activeSeamMetrics = session.metricAnchor?.seamMetrics ?? null
 
   const updateBounds = useCallback(
-    (nextStart: number, nextEnd: number, commitFull = false) => {
+    (nextStart: number, nextEnd: number, mode: BoundsSyncMode = 'preview') => {
       if (!session.audio) return
       const s = clamp(nextStart, 0, Math.max(0, session.audio.duration - MIN_LOOP_GAP_SEC))
       const e = clamp(nextEnd, s + MIN_LOOP_GAP_SEC, session.audio.duration)
       const nextFade = clamp(session.crossfadeMs, MIN_CROSSFADE_MS, computeMaxCrossfadeMs(s, e))
       dispatch({ type: 'BOUNDS_CHANGED', start: s, end: e, crossfadeMs: nextFade })
-      scheduleSeamSync(s, e, nextFade, session.curve, commitFull)
+      if (mode === 'immediate') {
+        void syncSeamNow(s, e, nextFade, session.curve)
+      } else {
+        scheduleSeamSync(s, e, nextFade, session.curve, mode === 'commit')
+      }
     },
-    [scheduleSeamSync, session.audio, session.crossfadeMs, session.curve],
+    [scheduleSeamSync, session.audio, session.crossfadeMs, session.curve, syncSeamNow],
+  )
+
+  const commitBounds = useCallback(
+    (nextStart: number, nextEnd: number) => {
+      updateBounds(nextStart, nextEnd, 'immediate')
+    },
+    [updateBounds],
   )
 
   return {
@@ -398,5 +410,6 @@ export function useLoopSession(onSeamError: (message: string) => void) {
     scheduleSeamSync,
     isSeamRenderPending,
     updateBounds,
+    commitBounds,
   }
 }

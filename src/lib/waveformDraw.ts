@@ -205,12 +205,18 @@ export function drawWaveformBase(
       ctx.lineTo(x, waveBottom + 4)
       ctx.stroke()
 
-      const mins = Math.floor(tickSec / 60)
-      const secs = tickSec - mins * 60
-      const label =
-        stepSec < 1
-          ? `${mins}:${secs.toFixed(1).padStart(4, '0')}`
-          : `${mins}:${Math.round(secs).toString().padStart(2, '0')}`
+      let label: string
+      if (stepSec < 1) {
+        const totalTenths = Math.round(tickSec * 10)
+        const mins = Math.floor(totalTenths / 600)
+        const secs = (totalTenths - mins * 600) / 10
+        label = `${mins}:${secs.toFixed(1).padStart(4, '0')}`
+      } else {
+        const totalSecs = Math.round(tickSec)
+        const mins = Math.floor(totalSecs / 60)
+        const secs = totalSecs - mins * 60
+        label = `${mins}:${secs.toString().padStart(2, '0')}`
+      }
       ctx.textAlign = x > plotRight - 28 ? 'right' : x < plotLeft + 24 ? 'left' : 'center'
       ctx.fillText(label, x, waveBottom + RULER_H / 2 + 1)
     }

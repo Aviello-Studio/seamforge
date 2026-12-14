@@ -66,6 +66,7 @@ export function drawPeakBars(ctx: CanvasRenderingContext2D, opts: PeakBarsOption
   const peakCount = peaks.length
   if (peakCount === 0 || plotWidth <= 0) return
 
+  let prevActive: boolean | null = null
   for (let iPx = 0; iPx < plotWidth; iPx += 1) {
     const t0 = viewStart + (iPx / plotWidth) * viewDuration
     const t1 = viewStart + ((iPx + 1) / plotWidth) * viewDuration
@@ -85,7 +86,11 @@ export function drawPeakBars(ctx: CanvasRenderingContext2D, opts: PeakBarsOption
     }
 
     const midT = (t0 + t1) * 0.5
-    ctx.fillStyle = midT >= activeStart && midT <= activeEnd ? activeFill : inactiveFill
+    const isActive = midT >= activeStart && midT <= activeEnd
+    if (isActive !== prevActive) {
+      ctx.fillStyle = isActive ? activeFill : inactiveFill
+      prevActive = isActive
+    }
 
     const yHi = midY - clamp(maxVal, -1, 1) * halfH
     const yLo = midY - clamp(minVal, -1, 1) * halfH

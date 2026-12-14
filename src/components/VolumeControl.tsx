@@ -28,13 +28,13 @@ export function VolumeControl({
   onToggleMute,
 }: VolumeControlProps) {
   const { t } = useI18n()
-  const isSilent = muted || volume === 0
+  const isSilent = muted || volume <= 0.001
   const effectiveVolume = muted ? 0 : volume
   const volumePct = Math.round(effectiveVolume * 100)
   const resolvedSliderTitle = sliderTitle ? `${sliderTitle} · ${volumePct}%` : `${volumePct}%`
 
   return (
-    <div className={className} aria-label={regionAriaLabel}>
+    <div className={className} role="group" aria-label={regionAriaLabel}>
       <button
         type="button"
         className={`btn btn--ghost btn--icon transport-volume-btn ${isSilent ? 'is-muted' : ''}`}
@@ -43,7 +43,7 @@ export function VolumeControl({
         aria-label={isSilent ? t.transportUnmuteAria : t.transportMuteAria}
         title={isSilent ? t.transportUnmuteTitle : t.transportMuteTitle}
       >
-        {muted || volume <= 0.001 ? (
+        {isSilent ? (
           <VolumeX size={15} strokeWidth={1.85} aria-hidden="true" />
         ) : volume < 0.5 ? (
           <Volume1 size={15} strokeWidth={1.85} aria-hidden="true" />

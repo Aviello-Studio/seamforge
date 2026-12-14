@@ -3,6 +3,7 @@ import { Copy, FolderOpen, Globe, Keyboard, Minus, Square, Trash2, X } from 'luc
 import appIcon from '../assets/app-icon.svg'
 import {
   closeWindow,
+  isTauriRuntime,
   isWindowMaximized,
   minimizeWindow,
   toggleMaximizeWindow,
@@ -37,7 +38,9 @@ export function TitleBar({
   const [isMaximized, setIsMaximized] = useState(false)
 
   useEffect(() => {
+    if (!isTauriRuntime()) return
     let active = true
+    let timerId = 0
     const syncMaximized = () => {
       void isWindowMaximized()
         .then((maximized) => {
@@ -45,12 +48,17 @@ export function TitleBar({
         })
         .catch(() => undefined)
     }
+    const onResize = () => {
+      window.clearTimeout(timerId)
+      timerId = window.setTimeout(syncMaximized, 100)
+    }
 
     syncMaximized()
-    window.addEventListener('resize', syncMaximized)
+    window.addEventListener('resize', onResize)
     return () => {
       active = false
-      window.removeEventListener('resize', syncMaximized)
+      window.clearTimeout(timerId)
+      window.removeEventListener('resize', onResize)
     }
   }, [])
 

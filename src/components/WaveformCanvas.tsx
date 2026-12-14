@@ -1,12 +1,12 @@
-import type React from 'react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { Crosshair, Grid3x3, Maximize2, ZoomIn, ZoomOut } from 'lucide-react'
 import type { AnalysisRegime } from '../api/types'
 import { shouldRenderBeatGrid } from '../lib/analysis'
 import { prepareCanvas2d } from '../lib/canvas'
-import { useElementSize, usePlayheadSync } from '../lib/dom'
+import { useElementSize } from '../lib/dom'
 import { clamp } from '../lib/format'
 import { useI18n } from '../lib/i18n'
+import { type PlayheadStore, usePlayheadSubscription } from '../lib/playheadStore'
 import { type SelectBand, useWaveformDrag } from '../lib/useWaveformDrag'
 import { drawWaveformBase, drawWaveformOverlay, PAD_X } from '../lib/waveformDraw'
 
@@ -16,8 +16,7 @@ export interface WaveformCanvasProps {
   start: number
   end: number
   crossfadeMs: number
-  playheadRef: React.MutableRefObject<number>
-  isPlaying: boolean
+  playheadStore: PlayheadStore
   beatTimes: number[]
   beatsPerBar?: number | null
   downbeatOffset?: number
@@ -40,8 +39,7 @@ export function WaveformCanvas({
   start,
   end,
   crossfadeMs,
-  playheadRef,
-  isPlaying,
+  playheadStore,
   beatTimes,
   beatsPerBar = 4,
   downbeatOffset = 0,
@@ -69,7 +67,6 @@ export function WaveformCanvas({
   const viewDuration = safeDuration / zoom
   const maxViewStart = Math.max(0, safeDuration - viewDuration)
   const clampedViewStart = clamp(viewStart, 0, maxViewStart)
-  const plotWidth = Math.max(1, size.width - PAD_X * 2)
 
   useEffect(() => {
     setZoom(1)
@@ -77,11 +74,13 @@ export function WaveformCanvas({
   }, [peaks, duration])
 
   const timeToX = useCallback(
-    (timeSec: number) => {
-      if (size.width <= 0) return PAD_X
-      return PAD_X + ((timeSec - clampedViewStart) / viewDuration) * plotWidth
+    (timeSec: number, widthOverride?: number) => {
+      const w = widthOverride && widthOverride > 0 ? widthOverride : size.width
+      if (w <= 0) return PAD_X
+      const pw = Math.max(1, w - PAD_X * 2)
+      return PAD_X + ((timeSec - clampedViewStart) / viewDuration) * pw
     },
-    [clampedViewStart, plotWidth, size.width, viewDuration],
+    [clampedViewStart, size.width, viewDuration],
   )
 
   // Rect-aware pointer-to-time mapping so interaction stays correct even before the
@@ -124,33 +123,34 @@ export function WaveformCanvas({
     setViewStart(clamp(end - nextViewDur * 0.65, 0, Math.max(0, safeDuration - nextViewDur)))
   }
 
+  const handleWheel = useEffectEvent((event: WheelEvent) => {
+    const stage = stageRef.current
+    if (!stage || size.width <= 0 || duration <= 0) return
+    event.preventDefault()
+
+    const horizontalPan = event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)
+    if (horizontalPan) {
+      if (zoom <= 1) return
+      const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY
+      const panSec = (delta / size.width) * viewDuration * 0.85
+      setViewStart((prev) => clamp(prev + panSec, 0, maxViewStart))
+      return
+    }
+
+    const rect = stage.getBoundingClientRect()
+    const cursorRatio = clamp((event.clientX - rect.left) / Math.max(1, rect.width), 0, 1)
+    const factor = event.deltaY < 0 ? 1.28 : 1 / 1.28
+    applyZoom(zoom * factor, cursorRatio)
+  })
+
   useEffect(() => {
     const stage = stageRef.current
     if (!stage) return
 
-    const onWheel = (event: WheelEvent) => {
-      if (size.width <= 0 || duration <= 0) return
-      event.preventDefault()
-
-      const horizontalPan = event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)
-      if (horizontalPan) {
-        if (zoom <= 1) return
-        const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY
-        const panSec = (delta / size.width) * viewDuration * 0.85
-        setViewStart((prev) => clamp(prev + panSec, 0, maxViewStart))
-        return
-      }
-
-      const rect = stage.getBoundingClientRect()
-      const cursorRatio = clamp((event.clientX - rect.left) / Math.max(1, rect.width), 0, 1)
-      const factor = event.deltaY < 0 ? 1.28 : 1 / 1.28
-      applyZoom(zoom * factor, cursorRatio)
-    }
-
     // Non-passive listener lets wheel zoom call preventDefault without console warnings.
-    stage.addEventListener('wheel', onWheel, { passive: false })
-    return () => stage.removeEventListener('wheel', onWheel)
-  }, [applyZoom, duration, maxViewStart, size.width, viewDuration, zoom])
+    stage.addEventListener('wheel', handleWheel, { passive: false })
+    return () => stage.removeEventListener('wheel', handleWheel)
+  }, [])
 
   useEffect(() => {
     const ctx = prepareCanvas2d(baseCanvasRef.current, size.width, size.height)
@@ -202,12 +202,12 @@ export function WaveformCanvas({
       viewStart: clampedViewStart,
       viewDuration,
       selectBand: selectBandRef.current,
-      playheadSec: playheadRef.current,
+      playheadSec: playheadStore.get().positionSec,
       timeToX,
     })
-  }, [clampedViewStart, playheadRef, size.height, size.width, timeToX, viewDuration])
+  }, [clampedViewStart, playheadStore, size.height, size.width, timeToX, viewDuration])
 
-  usePlayheadSync(isPlaying, drawOverlay, playheadRef)
+  usePlayheadSubscription(playheadStore, drawOverlay)
 
   const {
     cursor,

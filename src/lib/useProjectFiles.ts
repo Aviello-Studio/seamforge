@@ -1,5 +1,5 @@
 import type React from 'react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import {
   applyTrim,
   cancelAnalysis,
@@ -19,6 +19,7 @@ import type { AudioSummary, CrossfadeCurve, ExportMode, WavFormat } from '../api
 import { DEFAULT_CROSSFADE_MS } from './analysis'
 import { defaultExportFileName } from './format'
 import { interpolate, useI18n } from './i18n'
+import type { PlayheadStore } from './playheadStore'
 import type { LoopSessionAction } from './useLoopSession'
 
 export type ConfirmAction =
@@ -40,8 +41,7 @@ export interface UseProjectFilesParams {
   effectiveCrossfadeMs: number
   curve: CrossfadeCurve
   dispatch: React.Dispatch<LoopSessionAction>
-  playheadRef: React.MutableRefObject<number>
-  loopOffsetRef: React.MutableRefObject<number>
+  playheadStore: PlayheadStore
   nextAnalysisRunId: () => number
   invalidateSeamSync: () => void
   isSeamRenderPending: () => boolean
@@ -67,8 +67,7 @@ export function useProjectFiles({
   effectiveCrossfadeMs,
   curve,
   dispatch,
-  playheadRef,
-  loopOffsetRef,
+  playheadStore,
   nextAnalysisRunId,
   invalidateSeamSync,
   isSeamRenderPending,
@@ -85,6 +84,7 @@ export function useProjectFiles({
   const [exportMode, setExportMode] = useState<ExportMode>('loopOnly')
   const [exportFormat, setExportFormat] = useState<WavFormat>('pcm24')
   const [exporting, setExporting] = useState(false)
+  const isApplyingTrimRef = useRef(false)
 
   const openPath = useCallback(
     async (path: string) => {
@@ -92,12 +92,13 @@ export function useProjectFiles({
         dispatch({ type: 'LOAD_ERROR_SET', error: t.errorUnsupportedFormat })
         return
       }
-      // Best-effort cleanup of prior analysis and playback before opening a new file.
+      // Best-effort cleanup of prior analysis, seam sync, and playback before opening a new file.
       if (analyzing) {
         nextAnalysisRunId()
         dispatch({ type: 'ANALYSIS_STOPPED' })
         await cancelAnalysis().catch(() => undefined)
       }
+      invalidateSeamSync()
       await pausePlayback().catch(() => undefined)
       resetTransport()
       dispatch({ type: 'FILE_LOAD_STARTED' })
@@ -105,7 +106,7 @@ export function useProjectFiles({
       try {
         const summary = await loadAudio(path)
         bumpSeekSeq()
-        playheadRef.current = 0
+        playheadStore.set(0)
         dispatch({ type: 'FILE_LOAD_SUCCEEDED', summary })
         setStatus(interpolate(t.statusOpenedHint, { fileName: summary.fileName }))
       } catch (error) {
@@ -115,7 +116,17 @@ export function useProjectFiles({
         setStatus(`${t.errorLoadPrefix}: ${message}`)
       }
     },
-    [analyzing, bumpSeekSeq, dispatch, nextAnalysisRunId, playheadRef, resetTransport, setStatus, t],
+    [
+      analyzing,
+      bumpSeekSeq,
+      dispatch,
+      invalidateSeamSync,
+      nextAnalysisRunId,
+      playheadStore,
+      resetTransport,
+      setStatus,
+      t,
+    ],
   )
 
   const handleOpenFile = useCallback(async () => {
@@ -140,14 +151,16 @@ export function useProjectFiles({
     nextAnalysisRunId()
     invalidateSeamSync()
     resetTransport()
+    if (analyzing) {
+      await cancelAnalysis().catch(() => undefined)
+    }
     let clearError: string | null = null
     try {
       await clearAudio()
     } catch (error) {
       clearError = parseBackendError(error).message
     }
-    playheadRef.current = 0
-    loopOffsetRef.current = 0
+    playheadStore.set(0, 0)
     dispatch({ type: 'PROJECT_CLEARED' })
     setStatus(clearError || t.statusReady)
   }
@@ -163,8 +176,7 @@ export function useProjectFiles({
     }
   }
 
-  const fileDropHandlerRef = useRef<(paths: string[]) => void>(() => undefined)
-  fileDropHandlerRef.current = (paths: string[]) => {
+  const handleFileDrop = useEffectEvent((paths: string[]) => {
     setIsDragging(false)
     if (isLoadingFile) return
     const first = paths[0]
@@ -184,7 +196,7 @@ export function useProjectFiles({
     } else {
       void openPath(first)
     }
-  }
+  })
 
   useEffect(() => {
     let active = true
@@ -192,11 +204,13 @@ export function useProjectFiles({
     void onFileDrop({
       onEnter: () => setIsDragging(true),
       onLeave: () => setIsDragging(false),
-      onDrop: (paths) => fileDropHandlerRef.current(paths),
-    }).then((fn) => {
-      if (!active) fn()
-      else unlisten = fn
-    }).catch(() => undefined)
+      onDrop: (paths) => handleFileDrop(paths),
+    })
+      .then((fn) => {
+        if (!active) fn()
+        else unlisten = fn
+      })
+      .catch(() => undefined)
     return () => {
       active = false
       unlisten?.()
@@ -204,8 +218,7 @@ export function useProjectFiles({
   }, [])
 
   const handleCancelTrim = async () => {
-    // Best-effort teardown when dismissing the trim modal.
-    // Staging pending_audio preserves the active rendered_loop in SessionState, so cancelling
+    // Staging pending_audio preserves the active rendered_loop in Session, so cancelling
     // leaves the previous track immediately playable and exportable without re-rendering.
     resetTransport()
     await pausePlayback().catch(() => undefined)
@@ -215,19 +228,21 @@ export function useProjectFiles({
   }
 
   const handleConfirmTrim = async (trimStart: number, trimEnd: number) => {
-    // Best-effort pause of trim preview before applying the trim.
+    if (isApplyingTrimRef.current) return
+    isApplyingTrimRef.current = true
     resetTransport()
     await pausePlayback().catch(() => undefined)
     try {
       const trimmed = await applyTrim(trimStart, trimEnd)
       invalidateSeamSync()
       dispatch({ type: 'TRIM_APPLIED', audio: trimmed })
-      playheadRef.current = 0
-      loopOffsetRef.current = 0
+      playheadStore.set(0, 0)
       setStatus('')
       await syncSeamNow(0, trimmed.duration, DEFAULT_CROSSFADE_MS, 'equalPower')
     } catch (error) {
       setStatus(`${t.errorTrimPrefix}: ${parseBackendError(error).message}`)
+    } finally {
+      isApplyingTrimRef.current = false
     }
   }
 

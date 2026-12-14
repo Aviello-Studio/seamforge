@@ -195,7 +195,6 @@ export const ja: TranslationMap = {
   statusDecodingAudio: '音声ファイルをデコード中…',
   statusOpenedHint: '{fileName} を開きました · 範囲を選択するか全体を使用',
   statusTrimCancelled: 'トリミングをキャンセルしました',
-  statusPreparingAnalysis: '解析を準備中…',
   statusAnalyzingAudio: 'マルチスレッド音楽解析を実行中…',
   statusNoSeamsFound: '適切な継ぎ目が見つかりませんでした',
   statusAnalysisCancelled: '解析をキャンセルしました',

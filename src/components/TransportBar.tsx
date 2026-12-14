@@ -13,17 +13,16 @@ import {
   Tag,
 } from 'lucide-react'
 import type { ExportMode, WavFormat } from '../api/types'
-import { usePlayheadSync } from '../lib/dom'
 import { clamp, formatTime } from '../lib/format'
 import { useI18n } from '../lib/i18n'
+import { type PlayheadStore, usePlayheadSubscription } from '../lib/playheadStore'
 import { VolumeControl } from './VolumeControl'
 
 export interface TransportBarProps {
   isPlaying: boolean
   audioAvailable: boolean
   audioError?: string | null
-  playheadRef: React.MutableRefObject<number>
-  loopOffsetRef: React.MutableRefObject<number>
+  playheadStore: PlayheadStore
   start: number
   end: number
   loopDuration: number
@@ -58,8 +57,7 @@ export function TransportBar({
   isPlaying,
   audioAvailable,
   audioError = null,
-  playheadRef,
-  loopOffsetRef,
+  playheadStore,
   start,
   end,
   loopDuration,
@@ -125,8 +123,9 @@ export function TransportBar({
   const syncDomFromPlayhead = useCallback(() => {
     const safeEnd = Math.max(start + 0.01, end)
     const maxOffset = Math.max(0, loopDuration)
-    const pos = clamp(playheadRef.current, start, safeEnd)
-    const offset = clamp(loopOffsetRef.current, 0, maxOffset)
+    const snap = playheadStore.get()
+    const pos = clamp(snap.positionSec, start, safeEnd)
+    const offset = clamp(snap.loopOffsetSec, 0, maxOffset)
 
     if (currentTimeElRef.current) {
       currentTimeElRef.current.textContent = formatTime(offset)
@@ -137,13 +136,14 @@ export function TransportBar({
       const pct = clamp(((pos - start) / span) * 100, 0, 100)
       scrubberInputRef.current.style.setProperty('--range-progress', `${pct.toFixed(1)}%`)
     }
-  }, [end, loopDuration, loopOffsetRef, playheadRef, start])
+  }, [end, loopDuration, playheadStore, start])
 
-  usePlayheadSync(isPlaying, syncDomFromPlayhead, playheadRef, loopOffsetRef)
+  usePlayheadSubscription(playheadStore, syncDomFromPlayhead)
 
   const safeMax = Math.max(start + 0.01, end)
-  const initialPos = clamp(playheadRef.current, start, safeMax)
-  const initialRel = clamp(loopOffsetRef.current, 0, Math.max(0, loopDuration))
+  const initialSnap = playheadStore.get()
+  const initialPos = clamp(initialSnap.positionSec, start, safeMax)
+  const initialRel = clamp(initialSnap.loopOffsetSec, 0, Math.max(0, loopDuration))
   const initialScrubPct = clamp(((initialPos - start) / Math.max(0.001, safeMax - start)) * 100, 0, 100)
   const hasIntro = start > 0.01
 

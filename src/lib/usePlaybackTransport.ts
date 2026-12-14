@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   auditionSeam,
   getPlaybackState,
@@ -13,6 +13,7 @@ import {
 import type { CrossfadeCurve, PlaybackMode, PlaybackState } from '../api/types'
 import { DEFAULT_AUDITION_LEAD_SEC } from './analysis'
 import { clamp } from './format'
+import { createPlayheadStore, type PlayheadStore } from './playheadStore'
 import { createRequestSeq } from './requestSeq'
 
 const VOLUME_STORAGE_KEY = 'seamforge.volume'
@@ -85,8 +86,7 @@ export interface PlaybackTransport {
   audioError: string | null
   volume: number
   muted: boolean
-  playheadRef: MutableRefObject<number>
-  loopOffsetRef: MutableRefObject<number>
+  playheadStore: PlayheadStore
   applyPlaybackState: (state: PlaybackState) => void
   /** Invalidates in-flight poll results; call before mutating playback state externally. */
   bumpSeekSeq: () => void
@@ -102,9 +102,8 @@ export interface PlaybackTransport {
   handleTrimPausePreview: () => Promise<void>
 }
 
-// Owns playback state, playhead refs, the backend state poll, volume persistence, and the
-// trim-preview seek plumbing. Session-dependent values arrive through `options` and are read
-// via a ref so handlers never close over stale bounds.
+// Owns playback state, the push-based playhead store, the backend state poll, volume persistence,
+// and trim-preview seek plumbing.
 export function usePlaybackTransport(options: PlaybackTransportOptions): PlaybackTransport {
   const [isPlaying, setIsPlaying] = useState(false)
   const [playbackMode, setPlaybackMode] = useState<PlaybackMode>('idle')
@@ -113,60 +112,67 @@ export function usePlaybackTransport(options: PlaybackTransportOptions): Playbac
   const [volume, setVolume] = useState<number>(readSavedVolume)
   const [muted, setMuted] = useState<boolean>(readSavedMuted)
 
-  const playheadRef = useRef(0)
-  const loopOffsetRef = useRef(0)
-  const seekSeq = useRef(createRequestSeq()).current
+  const [playheadStore] = useState(() => createPlayheadStore(0, 0))
+  const [seekSeq] = useState(createRequestSeq)
   const pendingTrimSeekRef = useRef<number | null>(null)
   const trimSeekInFlightRef = useRef(false)
 
   const optionsRef = useRef(options)
   optionsRef.current = options
 
-  const applyPlaybackState = useCallback((state: PlaybackState) => {
-    seekSeq.invalidate()
-    setIsPlaying(state.playing)
-    setPlaybackMode(state.mode)
-    setAudioAvailable(state.audioAvailable)
-    setAudioError(state.audioError ?? null)
-    playheadRef.current = state.positionSec
-    loopOffsetRef.current = state.loopOffsetSec
-  }, [])
+  const applyPlaybackState = useCallback(
+    (state: PlaybackState) => {
+      seekSeq.invalidate()
+      setIsPlaying(state.playing)
+      setPlaybackMode(state.mode)
+      setAudioAvailable(state.audioAvailable)
+      setAudioError(state.audioError ?? null)
+      playheadStore.set(state.positionSec, state.loopOffsetSec)
+    },
+    [playheadStore, seekSeq],
+  )
 
   const bumpSeekSeq = useCallback(() => {
     seekSeq.invalidate()
-  }, [])
+  }, [seekSeq])
 
   const resetTransport = useCallback(() => {
     pendingTrimSeekRef.current = null
     seekSeq.invalidate()
     setIsPlaying(false)
     setPlaybackMode('idle')
-  }, [])
+  }, [seekSeq])
 
-  const handleChangeVolume = (nextVolume: number) => {
+  const handleChangeVolume = useCallback((nextVolume: number) => {
     const clamped = clamp(nextVolume, 0, 1)
     setVolume(clamped)
     if (clamped > 0) setMuted(false)
-  }
+  }, [])
 
   const handleToggleMute = useCallback(() => {
-    setMuted((prev) => {
-      if (prev && volume <= 0.001) setVolume(0.5)
-      return !prev
-    })
-  }, [volume])
-
-  // Volume sync runs on mount and slider ticks; ignore backend errors when audio is unavailable.
-  useEffect(() => {
-    void setPlaybackVolume(muted ? 0 : volume).catch(() => undefined)
-    writeStorage(VOLUME_STORAGE_KEY, volume.toFixed(2))
+    if (muted) {
+      setMuted(false)
+      if (volume <= 0.001) setVolume(0.5)
+    } else {
+      setMuted(true)
+    }
   }, [muted, volume])
+
+  // Sync effective gain to backend; ignore errors when audio output is unavailable.
+  useEffect(() => {
+    if (!isTauriRuntime()) return
+    void setPlaybackVolume(muted ? 0 : volume).catch(() => undefined)
+  }, [muted, volume])
+
+  useEffect(() => {
+    writeStorage(VOLUME_STORAGE_KEY, volume.toFixed(2))
+  }, [volume])
 
   useEffect(() => {
     writeStorage(MUTED_STORAGE_KEY, muted ? '1' : '0')
   }, [muted])
 
-  // Poll playhead into refs so playback does not re-render the app on every tick.
+  // Poll playback position into playheadStore so playback never re-renders the React tree per tick.
   useEffect(() => {
     if (!isPlaying || !isTauriRuntime()) return
     let stopped = false
@@ -182,8 +188,7 @@ export function usePlaybackTransport(options: PlaybackTransportOptions): Playbac
         setAudioError(state.audioError ?? null)
         // Skip applying stale positions when a user seek or state change occurred mid-poll.
         if (seekSeq.isCurrent(seqBefore)) {
-          playheadRef.current = state.positionSec
-          loopOffsetRef.current = state.loopOffsetSec
+          playheadStore.set(state.positionSec, state.loopOffsetSec)
           if (!state.playing) {
             setIsPlaying(false)
             setPlaybackMode(state.mode)
@@ -203,7 +208,7 @@ export function usePlaybackTransport(options: PlaybackTransportOptions): Playbac
       stopped = true
       window.clearTimeout(timerId)
     }
-  }, [isPlaying])
+  }, [isPlaying, playheadStore, seekSeq])
 
   const ensureSeamSynced = async (opts: PlaybackTransportOptions): Promise<boolean> => {
     if (!opts.isSeamRenderPending()) return true
@@ -218,16 +223,17 @@ export function usePlaybackTransport(options: PlaybackTransportOptions): Playbac
         applyPlaybackState(await pausePlayback())
       } else {
         if (!(await ensureSeamSynced(opts))) return
+        const curPos = playheadStore.get().positionSec
         const from =
-          playheadRef.current >= opts.start && playheadRef.current < opts.end
-            ? playheadRef.current
+          curPos >= opts.start && curPos < opts.end
+            ? curPos
             : defaultAuditionPoint(opts.start, opts.end)
         applyPlaybackState(await playLoop(from))
       }
     } catch (error) {
       opts.reportPlaybackError(parseBackendError(error).message)
     }
-  }, [applyPlaybackState, isPlaying, playbackMode])
+  }, [applyPlaybackState, isPlaying, playbackMode, playheadStore])
 
   const handleAuditionSeam = useCallback(async () => {
     const opts = optionsRef.current
@@ -247,21 +253,19 @@ export function usePlaybackTransport(options: PlaybackTransportOptions): Playbac
       if (!opts.hasAudio) return
       const clamped = clamp(timeSec, opts.start, opts.end)
       const seq = seekSeq.next()
-      playheadRef.current = clamped
-      loopOffsetRef.current = clamp(clamped - opts.start, 0, Math.max(0, opts.loopDuration))
+      playheadStore.set(clamped, clamp(clamped - opts.start, 0, Math.max(0, opts.loopDuration)))
       if (isPlaying && playbackMode === 'loop') {
         try {
           const state = await seekPlayback(clamped)
           if (seekSeq.isCurrent(seq)) {
-            playheadRef.current = state.positionSec
-            loopOffsetRef.current = state.loopOffsetSec
+            playheadStore.set(state.positionSec, state.loopOffsetSec)
           }
         } catch (error) {
           opts.reportPlaybackError(parseBackendError(error).message)
         }
       }
     },
-    [isPlaying, playbackMode],
+    [isPlaying, playbackMode, playheadStore, seekSeq],
   )
 
   const flushPendingTrimSeek = useCallback(async () => {
@@ -274,8 +278,7 @@ export function usePlaybackTransport(options: PlaybackTransportOptions): Playbac
         const seq = seekSeq.peek()
         const state = await seekPlayback(target)
         if (pendingTrimSeekRef.current === null && seekSeq.isCurrent(seq)) {
-          playheadRef.current = state.positionSec
-          loopOffsetRef.current = state.loopOffsetSec
+          playheadStore.set(state.positionSec, state.loopOffsetSec)
         }
       }
     } catch (error) {
@@ -283,18 +286,18 @@ export function usePlaybackTransport(options: PlaybackTransportOptions): Playbac
     } finally {
       trimSeekInFlightRef.current = false
     }
-  }, [])
+  }, [playheadStore, seekSeq])
 
   const handleTrimSeekPreview = useCallback(
     (positionSec: number) => {
       seekSeq.invalidate()
-      playheadRef.current = positionSec
+      playheadStore.set(positionSec)
       if (isPlaying && playbackMode === 'trim') {
         pendingTrimSeekRef.current = positionSec
         void flushPendingTrimSeek()
       }
     },
-    [flushPendingTrimSeek, isPlaying, playbackMode],
+    [flushPendingTrimSeek, isPlaying, playbackMode, playheadStore, seekSeq],
   )
 
   const handleTrimPlayPreview = useCallback(
@@ -310,15 +313,24 @@ export function usePlaybackTransport(options: PlaybackTransportOptions): Playbac
   )
 
   const handleTrimPausePreview = useCallback(async () => {
+    const seq = seekSeq.next()
     try {
       pendingTrimSeekRef.current = null
-      applyPlaybackState(await pausePlayback())
+      const state = await pausePlayback()
+      setIsPlaying(state.playing)
+      setPlaybackMode(state.mode)
+      setAudioAvailable(state.audioAvailable)
+      setAudioError(state.audioError ?? null)
+      // Keep any newer user-driven playhead move (such as dragging a trim boundary) intact.
+      if (seekSeq.isCurrent(seq)) {
+        playheadStore.set(state.positionSec, state.loopOffsetSec)
+      }
     } catch (error) {
       seekSeq.invalidate()
       setIsPlaying(false)
       optionsRef.current.reportPlaybackError(parseBackendError(error).message)
     }
-  }, [applyPlaybackState])
+  }, [playheadStore, seekSeq])
 
   return {
     isPlaying,
@@ -327,8 +339,7 @@ export function usePlaybackTransport(options: PlaybackTransportOptions): Playbac
     audioError,
     volume,
     muted,
-    playheadRef,
-    loopOffsetRef,
+    playheadStore,
     applyPlaybackState,
     bumpSeekSeq,
     resetTransport,

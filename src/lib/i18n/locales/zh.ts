@@ -193,7 +193,6 @@ export const zh: TranslationMap = {
   statusDecodingAudio: '正在解码音频文件…',
   statusOpenedHint: '已打开 {fileName} · 请选择片段或使用完整文件',
   statusTrimCancelled: '已取消裁剪',
-  statusPreparingAnalysis: '正在准备分析…',
   statusAnalyzingAudio: '正在进行多线程音乐分析…',
   statusNoSeamsFound: '未找到合适的接缝',
   statusAnalysisCancelled: '分析已取消',

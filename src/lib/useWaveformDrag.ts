@@ -38,7 +38,7 @@ export interface UseWaveformDragParams {
   disabled: boolean
   panbarRef: React.RefObject<HTMLDivElement | null>
   selectBandRef: React.MutableRefObject<SelectBand | null>
-  timeToX: (timeSec: number) => number
+  timeToX: (timeSec: number, width?: number) => number
   xToTimeAt: (px: number, width: number) => number
   drawOverlay: () => void
   setViewStart: React.Dispatch<React.SetStateAction<number>>
@@ -74,9 +74,9 @@ export function useWaveformDrag({
     null,
   )
 
-  const hitTestMode = (x: number, y: number): DragMode => {
-    const startX = timeToX(start)
-    const endX = timeToX(end)
+  const hitTestMode = (x: number, y: number, width: number): DragMode => {
+    const startX = timeToX(start, width)
+    const endX = timeToX(end, width)
 
     if (!disabled) {
       const distStart = Math.abs(x - startX)
@@ -99,7 +99,7 @@ export function useWaveformDrag({
     const width = rect.width > 0 ? rect.width : stageWidth
     const x = event.clientX - rect.left
     const y = event.clientY - rect.top
-    const mode = hitTestMode(x, y)
+    const mode = hitTestMode(x, y, width)
     if (!mode) return
 
     const originTime = clamp(xToTimeAt(x, width), 0, duration)
@@ -134,7 +134,7 @@ export function useWaveformDrag({
 
     const drag = dragRef.current
     if (!drag) {
-      const hoverMode = hitTestMode(x, y)
+      const hoverMode = hitTestMode(x, y, width)
       setCursor(
         hoverMode === 'start' || hoverMode === 'end'
           ? 'ew-resize'
@@ -200,8 +200,11 @@ export function useWaveformDrag({
       const selStart = clamp(Math.min(band.from, band.to), 0, duration)
       const selEnd = clamp(Math.max(band.from, band.to), 0, duration)
       if (selEnd - selStart >= MIN_LOOP_GAP_SEC) {
-        onChangeBounds(selStart, selEnd)
-        onCommitBounds?.(selStart, selEnd)
+        if (onCommitBounds) {
+          onCommitBounds(selStart, selEnd)
+        } else {
+          onChangeBounds(selStart, selEnd)
+        }
       }
     } else if (finalMode === 'seek' && !disabled) {
       // Plain click outside handles seeks on release so starting a region drag never jumps audio.

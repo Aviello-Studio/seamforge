@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -6,6 +6,7 @@ import type { AudioSummary, ExportMode, LoopCandidate, WavFormat } from '../api/
 import { computeCrossfadeGuideGain } from '../lib/analysis'
 import { isMacPlatform } from '../lib/dom'
 import { I18nProvider } from '../lib/i18n'
+import { createPlayheadStore } from '../lib/playheadStore'
 import { CandidateSidebar } from './CandidateSidebar'
 import { ConfirmDialog } from './ConfirmDialog'
 import { SeamInspector } from './SeamInspector'
@@ -124,7 +125,6 @@ describe('CandidateSidebar SSR smoke', () => {
           progressStage=""
           bpm={134.5}
           beatsPerBar={7}
-          hasAudio={true}
           analysisMode="vocal"
           regime="metered"
           meterConfidence={0.88}
@@ -164,7 +164,6 @@ describe('CandidateSidebar SSR smoke', () => {
           progressStage=""
           bpm={null}
           beatsPerBar={null}
-          hasAudio={true}
           analysisMode="auto"
           regime={null}
           onChangeAnalysisMode={vi.fn()}
@@ -190,7 +189,6 @@ describe('CandidateSidebar SSR smoke', () => {
           progressStage=""
           bpm={120.0}
           beatsPerBar={4}
-          hasAudio={true}
           analysisMode="ambient"
           regime="beatlessContinuous"
           onChangeAnalysisMode={vi.fn()}
@@ -287,7 +285,7 @@ describe('SeamInspector SSR smoke', () => {
 
 describe('WaveformCanvas SSR smoke', () => {
   function WaveformHarness({ regime }: { regime: 'metered' | 'beatlessContinuous' }) {
-    const playheadRef = useRef(0)
+    const [playheadStore] = useState(() => createPlayheadStore(0, 0))
     return (
       <I18nProvider initialLocale="en">
         <WaveformCanvas
@@ -299,8 +297,7 @@ describe('WaveformCanvas SSR smoke', () => {
           start={1}
           end={5}
           crossfadeMs={40}
-          playheadRef={playheadRef}
-          isPlaying={false}
+          playheadStore={playheadStore}
           beatTimes={[0.5, 1.0, 1.5, 2.0]}
           beatsPerBar={4}
           downbeatOffset={1}
@@ -344,16 +341,14 @@ describe('TransportBar SSR smoke', () => {
     audioAvailable?: boolean
     audioError?: string | null
   }) {
-    const playheadRef = useRef(2.0)
-    const loopOffsetRef = useRef(0.5)
+    const [playheadStore] = useState(() => createPlayheadStore(2.0, 0.5))
     return (
       <I18nProvider initialLocale="en">
         <TransportBar
           isPlaying={false}
           audioAvailable={audioAvailable}
           audioError={audioError}
-          playheadRef={playheadRef}
-          loopOffsetRef={loopOffsetRef}
+          playheadStore={playheadStore}
           start={start}
           end={9.0}
           loopDuration={8.0}
@@ -435,8 +430,7 @@ describe('TransportBar SSR smoke', () => {
 
   it('supports arrow-key navigation and focus movement across export radio groups', () => {
     function InteractiveTransport() {
-      const playheadRef = useRef(2.0)
-      const loopOffsetRef = useRef(0.5)
+      const [playheadStore] = useState(() => createPlayheadStore(2.0, 0.5))
       const [mode, setMode] = useState<ExportMode>('loopOnly')
       const [format, setFormat] = useState<WavFormat>('pcm24')
       return (
@@ -444,8 +438,7 @@ describe('TransportBar SSR smoke', () => {
           <TransportBar
             isPlaying={false}
             audioAvailable={true}
-            playheadRef={playheadRef}
-            loopOffsetRef={loopOffsetRef}
+            playheadStore={playheadStore}
             start={1.0}
             end={9.0}
             loopDuration={8.0}
@@ -513,7 +506,7 @@ describe('computeCrossfadeGuideGain', () => {
 describe('WaveformCanvas panbar keyboard navigation and ConfirmDialog non-danger focus', () => {
   it('pans zoomed waveform scrollbar via ArrowRight and ArrowLeft', () => {
     function InteractiveWaveform() {
-      const playheadRef = useRef(0)
+      const [playheadStore] = useState(() => createPlayheadStore(0, 0))
       return (
         <I18nProvider initialLocale="en">
           <WaveformCanvas
@@ -525,8 +518,7 @@ describe('WaveformCanvas panbar keyboard navigation and ConfirmDialog non-danger
             start={2}
             end={10}
             crossfadeMs={40}
-            playheadRef={playheadRef}
-            isPlaying={false}
+            playheadStore={playheadStore}
             beatTimes={[0.5, 1.0, 1.5, 2.0]}
             regime="metered"
             showBeats={true}

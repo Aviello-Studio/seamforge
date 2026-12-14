@@ -196,7 +196,6 @@ export const es: TranslationMap = {
   statusDecodingAudio: 'Decodificando archivo de audio…',
   statusOpenedHint: 'Abierto {fileName} · selecciona un tramo o usa el archivo completo',
   statusTrimCancelled: 'Recorte cancelado',
-  statusPreparingAnalysis: 'Preparando análisis…',
   statusAnalyzingAudio: 'Análisis musical multihilo…',
   statusNoSeamsFound: 'No se encontraron empalmes adecuados',
   statusAnalysisCancelled: 'Análisis cancelado',

@@ -22,7 +22,6 @@ export interface CandidateSidebarProps {
   progressStage: AnalysisStageKey | ''
   bpm: number | null
   beatsPerBar: number | null
-  hasAudio: boolean
   analysisMode: AnalysisMode
   regime: AnalysisRegime | null
   meterConfidence?: number | null
@@ -64,7 +63,6 @@ export function CandidateSidebar({
   progressStage,
   bpm,
   beatsPerBar,
-  hasAudio,
   analysisMode,
   regime,
   meterConfidence = null,
@@ -125,7 +123,7 @@ export function CandidateSidebar({
                 type="button"
                 className={`mode-toggle-btn ${analysisMode === opt.mode ? 'is-active' : ''}`}
                 aria-pressed={analysisMode === opt.mode}
-                disabled={analyzing || !hasAudio}
+                disabled={analyzing}
                 title={opt.title}
                 onClick={() => onChangeAnalysisMode(opt.mode)}
               >
@@ -139,7 +137,6 @@ export function CandidateSidebar({
               type="button"
               className="btn btn--ghost btn--icon sidebar-refresh-btn"
               onClick={onAnalyze}
-              disabled={!hasAudio}
               title={t.sidebarReanalyzeTitle}
               aria-label={t.sidebarReanalyzeTitle}
             >
@@ -173,7 +170,6 @@ export function CandidateSidebar({
             type="button"
             className="btn btn--primary sidebar-action-btn"
             onClick={onAnalyze}
-            disabled={!hasAudio}
           >
             <Sparkles size={14} strokeWidth={1.85} aria-hidden="true" />
             <span>{t.sidebarFindSeams}</span>
@@ -186,7 +182,7 @@ export function CandidateSidebar({
           <p>{analyzing ? t.sidebarEmptyAnalyzing : t.sidebarEmptyIdle}</p>
         </div>
       ) : (
-        <div className="candidate-list" role="list">
+        <ul className="candidate-list">
           {candidates.map((candidate, index) => {
             const isSelected = selectedId === candidate.id
             const conf = Math.round(clamp(candidate.confidence, 0, 100))
@@ -196,49 +192,49 @@ export function CandidateSidebar({
             const vocalRiskTone = classifyVocalCutRisk(candidate.seamMetrics.vocalCutRisk)
 
             return (
-              <button
-                key={candidate.id}
-                type="button"
-                role="listitem"
-                className={`candidate-card ${isSelected ? 'is-selected' : ''}`}
-                aria-pressed={isSelected}
-                onClick={() => onSelectCandidate(candidate)}
-              >
-                <div className="candidate-card-top">
-                  <span className="candidate-index">
-                    <kbd className="kbd candidate-rank">{index + 1}</kbd>
-                    <span className="candidate-card-range">
-                      {formatTime(candidate.start)} → {formatTime(candidate.end)}
+              <li key={candidate.id} className="candidate-list-item">
+                <button
+                  type="button"
+                  className={`candidate-card ${isSelected ? 'is-selected' : ''}`}
+                  aria-pressed={isSelected}
+                  onClick={() => onSelectCandidate(candidate)}
+                >
+                  <div className="candidate-card-top">
+                    <span className="candidate-index">
+                      <kbd className="kbd candidate-rank">{index + 1}</kbd>
+                      <span className="candidate-card-range">
+                        {formatTime(candidate.start)} → {formatTime(candidate.end)}
+                      </span>
                     </span>
-                  </span>
-                  <span className={`candidate-confidence ${confidenceTier(conf)}`}>
-                    <i className="quality-dot" aria-hidden="true" />
-                    <span>{conf}%</span>
-                  </span>
-                </div>
-
-                <div className="candidate-card-meta">
-                  <span>
-                    {candidate.bars !== null ? `${formatBarsLocalized(candidate.bars, locale)} · ` : ''}
-                    {formatTime(candidate.loopDuration)}
-                  </span>
-                  <span className="candidate-card-fade" title={curveTitle}>
-                    {Math.round(candidate.crossfadeMs)} {t.unitMs}
-                  </span>
-                </div>
-
-                {showVocalRiskCue && (
-                  <div className="candidate-cues">
-                    <span className={`candidate-cue ${vocalRiskTone}`}>
-                      <AlertTriangle size={11} strokeWidth={2} aria-hidden="true" />
-                      <span>{t.seamVocalWarning}</span>
+                    <span className={`candidate-confidence ${confidenceTier(conf)}`}>
+                      <i className="quality-dot" aria-hidden="true" />
+                      <span>{conf}%</span>
                     </span>
                   </div>
-                )}
-              </button>
+
+                  <div className="candidate-card-meta">
+                    <span>
+                      {candidate.bars !== null ? `${formatBarsLocalized(candidate.bars, locale)} · ` : ''}
+                      {formatTime(candidate.loopDuration)}
+                    </span>
+                    <span className="candidate-card-fade" title={curveTitle}>
+                      {Math.round(candidate.crossfadeMs)} {t.unitMs}
+                    </span>
+                  </div>
+
+                  {showVocalRiskCue && (
+                    <div className="candidate-cues">
+                      <span className={`candidate-cue ${vocalRiskTone}`}>
+                        <AlertTriangle size={11} strokeWidth={2} aria-hidden="true" />
+                        <span>{t.seamVocalWarning}</span>
+                      </span>
+                    </div>
+                  )}
+                </button>
+              </li>
             )
           })}
-        </div>
+        </ul>
       )}
     </section>
   )

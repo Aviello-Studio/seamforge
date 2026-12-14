@@ -316,3 +316,14 @@
   color: var(--accent);
 }
 
+@media (max-width: 960px) {
+  .seam-grid {
+    grid-template-columns: 1fr;
+    overflow-y: auto;
+  }
+
+  .seam-scope {
+    margin: 10px 12px 0;
+  }
+}
+

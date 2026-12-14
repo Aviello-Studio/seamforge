@@ -196,7 +196,6 @@ export const de: TranslationMap = {
   statusDecodingAudio: 'Dekodiere Audiodatei…',
   statusOpenedHint: '{fileName} geöffnet · Bereich wählen oder gesamte Datei nutzen',
   statusTrimCancelled: 'Zuschnitt abgebrochen',
-  statusPreparingAnalysis: 'Analyse wird vorbereitet…',
   statusAnalyzingAudio: 'Multithread-Musikanalyse läuft…',
   statusNoSeamsFound: 'Keine passenden Übergänge gefunden',
   statusAnalysisCancelled: 'Analyse abgebrochen',

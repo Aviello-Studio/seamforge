@@ -11,9 +11,6 @@ const NON_TEXT_INPUT_TYPES = new Set([
   'color',
 ])
 
-const PLAYHEAD_IDLE_POLL_MS = 60
-const PLAYHEAD_EPSILON = 0.0005
-
 const FOCUSABLE_SELECTOR = [
   'button:not(:disabled)',
   '[href]',
@@ -55,55 +52,7 @@ export function useElementSize(ref: RefObject<HTMLElement | null>): { width: num
   return size
 }
 
-export function usePlayheadSync(
-  isPlaying: boolean,
-  onSync: () => void,
-  playheadRef: RefObject<number>,
-  secondaryRef?: RefObject<number>,
-): void {
-  useEffect(() => {
-    let lastPrimary = playheadRef.current
-    let lastSecondary = secondaryRef ? secondaryRef.current : 0
-
-    const sync = () => {
-      lastPrimary = playheadRef.current
-      if (secondaryRef) lastSecondary = secondaryRef.current
-      onSync()
-    }
-
-    sync()
-
-    if (isPlaying) {
-      let frameId = 0
-      const tick = () => {
-        sync()
-        frameId = window.requestAnimationFrame(tick)
-      }
-      frameId = window.requestAnimationFrame(tick)
-      return () => window.cancelAnimationFrame(frameId)
-    }
-
-    // Poll refs while paused so external seeks from sibling controls stay synchronized.
-    const intervalId = window.setInterval(() => {
-      const nextPrimary = playheadRef.current
-      const nextSecondary = secondaryRef ? secondaryRef.current : 0
-      const primaryMoved =
-        Number.isNaN(nextPrimary) !== Number.isNaN(lastPrimary) ||
-        Math.abs(nextPrimary - lastPrimary) > PLAYHEAD_EPSILON
-      const secondaryMoved =
-        secondaryRef !== undefined &&
-        (Number.isNaN(nextSecondary) !== Number.isNaN(lastSecondary) ||
-          Math.abs(nextSecondary - lastSecondary) > PLAYHEAD_EPSILON)
-      if (primaryMoved || secondaryMoved) {
-        sync()
-      }
-    }, PLAYHEAD_IDLE_POLL_MS)
-
-    return () => window.clearInterval(intervalId)
-  }, [isPlaying, onSync, playheadRef, secondaryRef])
-}
-
-export function getFocusableElements(container: HTMLElement): HTMLElement[] {
+function getFocusableElements(container: HTMLElement): HTMLElement[] {
   const candidates = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
   return candidates.filter((el) => {
     if (el.tabIndex < 0) return false

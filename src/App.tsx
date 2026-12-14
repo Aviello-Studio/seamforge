@@ -17,13 +17,10 @@ import { TitleBar } from './components/TitleBar'
 import { TransportBar } from './components/TransportBar'
 import { TrimModal } from './components/TrimModal'
 import { WaveformCanvas } from './components/WaveformCanvas'
-import {
-  computeMaxCrossfadeMs,
-  MIN_CROSSFADE_MS,
-  MIN_LOOP_GAP_SEC,
-} from './lib/analysis'
+import { MIN_CROSSFADE_MS, MIN_LOOP_GAP_SEC } from './lib/analysis'
 import { clamp } from './lib/format'
 import { interpolate, useI18n } from './lib/i18n'
+import { createRequestSeq } from './lib/requestSeq'
 import { useLoopSession } from './lib/useLoopSession'
 import { defaultAuditionPoint, usePlaybackTransport } from './lib/usePlaybackTransport'
 import { useProjectFiles } from './lib/useProjectFiles'
@@ -32,18 +29,17 @@ import { useStatusBanner } from './lib/useStatusBanner'
 
 function App() {
   const { t } = useI18n()
-  const tRef = useRef(t)
-  tRef.current = t
 
   const [showBeats, setShowBeats] = useState(true)
   const [showShortcuts, setShowShortcuts] = useState(false)
   const { statusText, setStatus, flashStatus } = useStatusBanner()
+  const [snapSeq] = useState(createRequestSeq)
 
   const handleSeamSyncError = useCallback(
     (message: string) => {
-      setStatus(`${tRef.current.errorSeamRecalcPrefix}: ${message}`)
+      setStatus(`${t.errorSeamRecalcPrefix}: ${message}`)
     },
-    [setStatus],
+    [setStatus, t.errorSeamRecalcPrefix],
   )
 
   const {
@@ -63,6 +59,7 @@ function App() {
     scheduleSeamSync,
     isSeamRenderPending,
     updateBounds,
+    commitBounds,
   } = useLoopSession(handleSeamSyncError)
 
   const {
@@ -72,7 +69,6 @@ function App() {
     loadError,
     start,
     end,
-    crossfadeMs,
     curve,
     seamPreview,
     analyzing,
@@ -83,18 +79,8 @@ function App() {
     selectedCandidateId,
   } = session
 
-  // Bounds drags and region selections commit a full render on pointer-up with the final
-  // bounds, so playback and export never use a render left stale by preview-only debounced syncs.
-  const handleBoundsCommit = useCallback(
-    (nextStart: number, nextEnd: number) => {
-      if (!audio) return
-      const s = clamp(nextStart, 0, Math.max(0, audio.duration - MIN_LOOP_GAP_SEC))
-      const e = clamp(nextEnd, s + MIN_LOOP_GAP_SEC, audio.duration)
-      const fadeMs = clamp(crossfadeMs, MIN_CROSSFADE_MS, computeMaxCrossfadeMs(s, e))
-      void syncSeamNow(s, e, fadeMs, curve)
-    },
-    [audio, crossfadeMs, curve, syncSeamNow],
-  )
+  const audioRef = useRef(audio)
+  audioRef.current = audio
 
   const reportPlaybackError = useCallback(
     (message: string) => {
@@ -139,8 +125,7 @@ function App() {
     audioError,
     volume,
     muted,
-    playheadRef,
-    loopOffsetRef,
+    playheadStore,
     applyPlaybackState,
     bumpSeekSeq,
     resetTransport,
@@ -178,8 +163,7 @@ function App() {
     effectiveCrossfadeMs,
     curve,
     dispatch,
-    playheadRef,
-    loopOffsetRef,
+    playheadStore,
     nextAnalysisRunId,
     invalidateSeamSync,
     isSeamRenderPending,
@@ -191,17 +175,24 @@ function App() {
   })
 
   const applyCandidate = useCallback(
-    async (candidate: LoopCandidate) => {
+    async (candidate: LoopCandidate): Promise<{ ok: boolean; auditionPoint: number }> => {
       invalidateSeamSync()
+      snapSeq.invalidate()
       dispatch({ type: 'CANDIDATE_APPLIED', candidate })
-      await syncSeamNow(candidate.start, candidate.end, candidate.crossfadeMs, candidate.curve)
+      const ok = await syncSeamNow(
+        candidate.start,
+        candidate.end,
+        candidate.crossfadeMs,
+        candidate.curve,
+      )
       const auditionPoint = defaultAuditionPoint(candidate.start, candidate.end)
-      bumpSeekSeq()
-      playheadRef.current = auditionPoint
-      loopOffsetRef.current = Math.max(0, auditionPoint - candidate.start)
-      return auditionPoint
+      if (ok) {
+        bumpSeekSeq()
+        playheadStore.set(auditionPoint, Math.max(0, auditionPoint - candidate.start))
+      }
+      return { ok, auditionPoint }
     },
-    [bumpSeekSeq, dispatch, invalidateSeamSync, loopOffsetRef, playheadRef, syncSeamNow],
+    [bumpSeekSeq, dispatch, invalidateSeamSync, playheadStore, snapSeq, syncSeamNow],
   )
 
   useEffect(() => {
@@ -214,10 +205,12 @@ function App() {
         progress: payload.progress,
         stage: payload.stage,
       })
-    }).then((fn) => {
-      if (!active) fn()
-      else unlisten = fn
-    }).catch(() => undefined)
+    })
+      .then((fn) => {
+        if (!active) fn()
+        else unlisten = fn
+      })
+      .catch(() => undefined)
     return () => {
       active = false
       unlisten?.()
@@ -226,7 +219,8 @@ function App() {
 
   const handleSelectCandidate = useCallback(
     async (candidate: LoopCandidate) => {
-      const auditionPoint = await applyCandidate(candidate)
+      const { ok, auditionPoint } = await applyCandidate(candidate)
+      if (!ok) return
       if (isPlaying) {
         try {
           const state = await playLoop(auditionPoint)
@@ -253,8 +247,8 @@ function App() {
       if (!isCurrentAnalysisRun(runId)) return
       dispatch({ type: 'ANALYSIS_SUCCEEDED', result })
       if (result.candidates.length > 0) {
-        await applyCandidate(result.candidates[0])
-        setStatus('')
+        const { ok } = await applyCandidate(result.candidates[0])
+        if (ok) setStatus('')
       } else {
         flashStatus(t.statusNoSeamsFound, 4000)
       }
@@ -296,27 +290,36 @@ function App() {
   const isLoopPlaying = isPlaying && playbackMode === 'loop'
 
   const handleChangeStart = (nextStart: number) => {
-    updateBounds(Math.min(nextStart, end - MIN_LOOP_GAP_SEC), end, isLoopPlaying)
+    updateBounds(
+      Math.min(nextStart, end - MIN_LOOP_GAP_SEC),
+      end,
+      isLoopPlaying ? 'commit' : 'preview',
+    )
   }
 
   const handleChangeEnd = (nextEnd: number) => {
-    updateBounds(start, Math.max(nextEnd, start + MIN_LOOP_GAP_SEC), isLoopPlaying)
+    updateBounds(
+      start,
+      Math.max(nextEnd, start + MIN_LOOP_GAP_SEC),
+      isLoopPlaying ? 'commit' : 'preview',
+    )
   }
 
   const handleSnapBoundary = async (which: 'start' | 'end') => {
-    if (!audio) return
+    const capturedAudio = audio
+    if (!capturedAudio) return
+    const reqId = snapSeq.next()
     try {
       const snapped = await snapToZeroCrossing(which === 'start' ? start : end, which === 'end')
+      if (!snapSeq.isCurrent(reqId) || audioRef.current !== capturedAudio) return
       const nextStart = which === 'start' ? Math.min(snapped, end - MIN_LOOP_GAP_SEC) : start
       const nextEnd = which === 'end' ? Math.max(snapped, start + MIN_LOOP_GAP_SEC) : end
-      const s = clamp(nextStart, 0, Math.max(0, audio.duration - MIN_LOOP_GAP_SEC))
-      const e = clamp(nextEnd, s + MIN_LOOP_GAP_SEC, audio.duration)
-      const nextFade = clamp(crossfadeMs, MIN_CROSSFADE_MS, computeMaxCrossfadeMs(s, e))
-      dispatch({ type: 'BOUNDS_CHANGED', start: s, end: e, crossfadeMs: nextFade })
-      void syncSeamNow(s, e, nextFade, curve)
+      commitBounds(nextStart, nextEnd)
       flashStatus(t.statusSnappedZeroCrossing, 2200)
     } catch (error) {
-      flashStatus(`${t.errorSnapPrefix}: ${parseBackendError(error).message}`, 4000)
+      if (snapSeq.isCurrent(reqId) && audioRef.current === capturedAudio) {
+        flashStatus(`${t.errorSnapPrefix}: ${parseBackendError(error).message}`, 4000)
+      }
     }
   }
 
@@ -379,8 +382,7 @@ function App() {
                 start={start}
                 end={end}
                 crossfadeMs={effectiveCrossfadeMs}
-                playheadRef={playheadRef}
-                isPlaying={isPlaying && playbackMode === 'loop'}
+                playheadStore={playheadStore}
                 beatTimes={beatTimes}
                 beatsPerBar={analysis?.beatsPerBar ?? null}
                 downbeatOffset={analysis?.downbeatOffset ?? 0}
@@ -388,7 +390,7 @@ function App() {
                 showBeats={showBeats}
                 disabled={analyzing}
                 onChangeBounds={updateBounds}
-                onCommitBounds={handleBoundsCommit}
+                onCommitBounds={commitBounds}
                 onSeek={(timeSec) => void handleSeek(timeSec)}
                 onToggleBeats={() => setShowBeats((prev) => !prev)}
               />
@@ -420,7 +422,6 @@ function App() {
                 progressStage={progressStage}
                 bpm={analysis?.bpm ?? null}
                 beatsPerBar={analysis?.beatsPerBar ?? null}
-                hasAudio={true}
                 analysisMode={analysisMode}
                 regime={analysis?.regime ?? null}
                 meterConfidence={analysis?.meterConfidence ?? null}
@@ -434,11 +435,10 @@ function App() {
           </main>
 
           <TransportBar
-            isPlaying={isPlaying && playbackMode === 'loop'}
+            isPlaying={isLoopPlaying}
             audioAvailable={audioAvailable}
             audioError={audioError}
-            playheadRef={playheadRef}
-            loopOffsetRef={loopOffsetRef}
+            playheadStore={playheadStore}
             start={start}
             end={end}
             loopDuration={loopDuration}
@@ -465,7 +465,7 @@ function App() {
         <TrimModal
           pending={pendingAudio}
           isPlaying={isPlaying && playbackMode === 'trim'}
-          playheadRef={playheadRef}
+          playheadStore={playheadStore}
           volume={volume}
           muted={muted}
           shortcutsDisabled={Boolean(confirmAction)}

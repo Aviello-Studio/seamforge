@@ -196,7 +196,6 @@ export const ru: TranslationMap = {
   statusDecodingAudio: 'Декодирование аудиофайла…',
   statusOpenedHint: 'Открыт {fileName} · выберите фрагмент или используйте целиком',
   statusTrimCancelled: 'Обрезка отменена',
-  statusPreparingAnalysis: 'Подготовка анализа…',
   statusAnalyzingAudio: 'Многопоточный музыкальный анализ…',
   statusNoSeamsFound: 'Подходящие стыки не найдены',
   statusAnalysisCancelled: 'Анализ отменён',

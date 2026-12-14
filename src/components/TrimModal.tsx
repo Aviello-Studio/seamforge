@@ -1,28 +1,19 @@
 import type React from 'react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { Pause, Play, Scissors, X } from 'lucide-react'
 import type { AudioSummary } from '../api/types'
-import {
-  drawBoundaryHandle,
-  drawPeakBars,
-  drawTimecodeBadges,
-  prepareCanvas2d,
-} from '../lib/canvas'
-import {
-  isTextEditableTarget,
-  useElementSize,
-  useModalFocusTrap,
-  usePlayheadSync,
-} from '../lib/dom'
+import { prepareCanvas2d } from '../lib/canvas'
+import { isTextEditableTarget, useElementSize, useModalFocusTrap } from '../lib/dom'
 import { clamp, formatTime, formatTimeDetailed } from '../lib/format'
 import { formatChannelLabel, formatSampleRateLocalized, useI18n } from '../lib/i18n'
-import { CANVAS_THEME } from '../lib/theme'
+import { type PlayheadStore, usePlayheadSubscription } from '../lib/playheadStore'
+import { drawTrimWaveBase, drawTrimWaveOverlay, TRIM_PAD_X } from '../lib/trimWaveDraw'
 import { VolumeControl } from './VolumeControl'
 
 export interface TrimModalProps {
   pending: AudioSummary
   isPlaying: boolean
-  playheadRef: React.MutableRefObject<number>
+  playheadStore: PlayheadStore
   volume: number
   muted: boolean
   shortcutsDisabled?: boolean
@@ -30,21 +21,19 @@ export interface TrimModalProps {
   onToggleMute: () => void
   onPlayPreview: (startSec: number, endSec: number, fromSec?: number) => void
   onPausePreview: () => void
-  onSeekPreview?: (positionSec: number) => void
+  onSeekPreview: (positionSec: number) => void
   onCancel: () => void
   onConfirm: (startSec: number, endSec: number) => void
 }
 
-const PAD_X = 12
 const HANDLE_HIT_PX = 12
-const FALLBACK_SEEK_THROTTLE_MS = 32
 
 type TrimDragMode = 'start' | 'end' | 'seek' | null
 
 export function TrimModal({
   pending,
   isPlaying,
-  playheadRef,
+  playheadStore,
   volume,
   muted,
   shortcutsDisabled = false,
@@ -70,7 +59,6 @@ export function TrimModal({
   const baseCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const dragRef = useRef<{ mode: TrimDragMode; pointerId: number } | null>(null)
-  const lastFallbackSeekMsRef = useRef(0)
   const size = useElementSize(wrapRef)
 
   useModalFocusTrap(modalRef, {
@@ -87,62 +75,69 @@ export function TrimModal({
     if (isPlaying) {
       onPausePreview()
     } else {
-      const cur = playheadRef.current
+      const cur = playheadStore.get().positionSec
       const resumeFrom = cur >= trimStart && cur < trimEnd - 0.05 ? cur : trimStart
       onPlayPreview(trimStart, trimEnd, resumeFrom)
     }
-  }, [isPlaying, onPausePreview, onPlayPreview, playheadRef, trimEnd, trimStart])
+  }, [isPlaying, onPausePreview, onPlayPreview, playheadStore, trimEnd, trimStart])
 
-  useEffect(() => {
-    if (shortcutsDisabled) return
+  const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    const target = event.target as HTMLElement | null
+    const isTextEditable = isTextEditableTarget(target)
 
-    const onKeyDown = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null
-      const isTextEditable = isTextEditableTarget(target)
+    if (event.code === 'Escape') {
+      event.preventDefault()
+      onCancel()
+      return
+    }
 
-      if (event.code === 'Escape') {
-        event.preventDefault()
-        onCancel()
+    if (event.code === 'Space' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      if (isTextEditable) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (!event.repeat) {
+        togglePreviewPlayback()
+      }
+      return
+    }
+
+    if (
+      event.code === 'KeyM' &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !event.repeat
+    ) {
+      if (isTextEditable || target?.tagName === 'SELECT') return
+      event.preventDefault()
+      onToggleMute()
+      return
+    }
+
+    if (event.code === 'Enter') {
+      if (target?.matches('button, input[type="button"], input[type="submit"], select, textarea')) {
         return
       }
-
-      if (event.code === 'Space' && !event.ctrlKey && !event.metaKey && !event.altKey) {
-        if (isTextEditable) return
-        event.preventDefault()
-        event.stopPropagation()
-        if (!event.repeat) {
-          togglePreviewPlayback()
-        }
-        return
-      }
-
-      if (event.code === 'KeyM' && !event.ctrlKey && !event.metaKey && !event.repeat) {
-        if (isTextEditable || target?.tagName === 'SELECT') return
-        event.preventDefault()
-        onToggleMute()
-        return
-      }
-
-      if (event.code === 'Enter' && !event.repeat) {
-        if (target?.matches('button, input[type="button"], input[type="submit"], select, textarea')) {
-          return
-        }
-        event.preventDefault()
+      event.preventDefault()
+      if (!event.repeat) {
         onConfirm(trimStart, trimEnd)
       }
     }
+  })
 
+  useEffect(() => {
+    if (shortcutsDisabled) return
     // Capture phase intercepts Space before a focused button consumes it.
-    window.addEventListener('keydown', onKeyDown, true)
-    return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [onCancel, onConfirm, onToggleMute, shortcutsDisabled, togglePreviewPlayback, trimEnd, trimStart])
+    window.addEventListener('keydown', handleKeyDown, true)
+    return () => window.removeEventListener('keydown', handleKeyDown, true)
+  }, [shortcutsDisabled])
 
   const timeToX = useCallback(
     (timeSec: number, widthOverride?: number) => {
       const w = widthOverride && widthOverride > 0 ? widthOverride : size.width
-      if (w <= 0) return PAD_X
-      const pw = Math.max(1, w - PAD_X * 2)
-      return PAD_X + (clamp(timeSec, 0, totalDuration) / totalDuration) * pw
+      if (w <= 0) return TRIM_PAD_X
+      const pw = Math.max(1, w - TRIM_PAD_X * 2)
+      return TRIM_PAD_X + (clamp(timeSec, 0, totalDuration) / totalDuration) * pw
     },
     [size.width, totalDuration],
   )
@@ -151,8 +146,8 @@ export function TrimModal({
     (px: number, widthOverride?: number) => {
       const w = widthOverride && widthOverride > 0 ? widthOverride : size.width
       if (w <= 0) return 0
-      const pw = Math.max(1, w - PAD_X * 2)
-      return clamp(((px - PAD_X) / pw) * totalDuration, 0, totalDuration)
+      const pw = Math.max(1, w - TRIM_PAD_X * 2)
+      return clamp(((px - TRIM_PAD_X) / pw) * totalDuration, 0, totalDuration)
     },
     [size.width, totalDuration],
   )
@@ -161,77 +156,14 @@ export function TrimModal({
     const ctx = prepareCanvas2d(baseCanvasRef.current, size.width, size.height)
     if (!ctx) return
 
-    const { width, height } = size
-    const plotLeft = PAD_X
-    const plotRight = Math.max(plotLeft + 1, width - PAD_X)
-    const midY = height / 2
-    const halfH = Math.max(10, height * 0.4)
-
-    ctx.fillStyle = CANVAS_THEME.bgInset
-    ctx.fillRect(0, 0, width, height)
-
-    ctx.strokeStyle = CANVAS_THEME.zeroLine
-    ctx.lineWidth = 1
-    ctx.beginPath()
-    ctx.moveTo(plotLeft, midY)
-    ctx.lineTo(plotRight, midY)
-    ctx.stroke()
-
-    const startX = timeToX(trimStart)
-    const endX = timeToX(trimEnd)
-
-    ctx.fillStyle = CANVAS_THEME.dimShade
-    if (startX > plotLeft) {
-      ctx.fillRect(plotLeft, 0, Math.min(plotRight, startX) - plotLeft, height)
-    }
-    if (endX < plotRight) {
-      const left = Math.max(plotLeft, endX)
-      ctx.fillRect(left, 0, plotRight - left, height)
-    }
-
-    if (endX > startX) {
-      ctx.fillStyle = CANVAS_THEME.accentFillSoft
-      ctx.fillRect(startX, 0, endX - startX, height)
-    }
-
-    drawPeakBars(ctx, {
+    drawTrimWaveBase(ctx, {
+      width: size.width,
+      height: size.height,
       peaks: pending.peaks,
-      plotLeft,
-      plotWidth: Math.max(1, plotRight - plotLeft),
-      midY,
-      halfH,
       totalDuration,
-      viewStart: 0,
-      viewDuration: totalDuration,
-      activeStart: trimStart,
-      activeEnd: trimEnd,
-      activeFill: CANVAS_THEME.waveTrimActive,
-      inactiveFill: CANVAS_THEME.waveInactive,
-    })
-
-    const drawHandle = (x: number) =>
-      drawBoundaryHandle(ctx, {
-        x,
-        width,
-        lineBottom: height,
-        lineWidth: 2,
-        pillY: (height - 26) / 2,
-        pillHeight: 26,
-        pillRadius: 4,
-        gripInsetY: 6,
-      })
-
-    drawHandle(startX)
-    drawHandle(endX)
-
-    drawTimecodeBadges(ctx, {
-      width,
-      badgeY: 6,
-      offsetX: 8,
-      startSec: trimStart,
-      endSec: trimEnd,
-      startX,
-      endX,
+      trimStart,
+      trimEnd,
+      timeToX,
     })
   }, [pending, size, timeToX, totalDuration, trimEnd, trimStart])
 
@@ -239,50 +171,32 @@ export function TrimModal({
     const ctx = prepareCanvas2d(overlayCanvasRef.current, size.width, size.height)
     if (!ctx) return
 
-    ctx.clearRect(0, 0, size.width, size.height)
+    drawTrimWaveOverlay(ctx, {
+      width: size.width,
+      height: size.height,
+      totalDuration,
+      playheadSec: playheadStore.get().positionSec,
+      timeToX,
+    })
+  }, [playheadStore, size.height, size.width, timeToX, totalDuration])
 
-    const pos = playheadRef.current
-    if (!Number.isFinite(pos) || pos < 0 || pos > totalDuration) return
-
-    const crispX = Math.round(timeToX(pos)) + 0.5
-    ctx.strokeStyle = CANVAS_THEME.playhead
-    ctx.lineWidth = 1.5
-    ctx.beginPath()
-    ctx.moveTo(crispX, 0)
-    ctx.lineTo(crispX, size.height)
-    ctx.stroke()
-  }, [playheadRef, size.height, size.width, timeToX, totalDuration])
-
-  usePlayheadSync(isPlaying, drawOverlay, playheadRef)
-
-  const syncPlayingSeek = (target: number, flush = false) => {
-    if (!isPlaying) return
-    if (onSeekPreview) {
-      onSeekPreview(target)
-      return
-    }
-    const now = performance.now()
-    if (flush || now - lastFallbackSeekMsRef.current >= FALLBACK_SEEK_THROTTLE_MS) {
-      lastFallbackSeekMsRef.current = now
-      onPlayPreview(trimStart, trimEnd, target)
-    }
-  }
+  usePlayheadSubscription(playheadStore, drawOverlay)
 
   const updateTrimStart = (rawStart: number) => {
     if (isPlaying) onPausePreview()
     const nextStart = clamp(rawStart, 0, Math.max(0, trimEnd - minGap))
     setTrimStart(nextStart)
-    playheadRef.current = nextStart
-    drawOverlay()
+    // Route through onSeekPreview so seekSeq invalidates the in-flight pause response
+    // and the playhead never snaps back to the pre-pause position.
+    onSeekPreview(nextStart)
   }
 
   const updateTrimEnd = (rawEnd: number) => {
     if (isPlaying) onPausePreview()
     const nextEnd = clamp(rawEnd, trimStart + minGap, pending.duration)
     setTrimEnd(nextEnd)
-    if (playheadRef.current > nextEnd) {
-      playheadRef.current = trimStart
-      drawOverlay()
+    if (playheadStore.get().positionSec > nextEnd) {
+      onSeekPreview(trimStart)
     }
   }
 
@@ -313,9 +227,7 @@ export function TrimModal({
       setCursor('ew-resize')
     } else if (mode === 'seek') {
       const target = clamp(xToTime(x, width), trimStart, trimEnd)
-      playheadRef.current = target
-      drawOverlay()
-      syncPlayingSeek(target, true)
+      onSeekPreview(target)
     }
   }
 
@@ -338,9 +250,7 @@ export function TrimModal({
       updateTrimEnd(xToTime(x, width))
     } else if (drag.mode === 'seek') {
       const target = clamp(xToTime(x, width), trimStart, trimEnd)
-      playheadRef.current = target
-      drawOverlay()
-      syncPlayingSeek(target, false)
+      onSeekPreview(target)
     }
   }
 
@@ -352,11 +262,19 @@ export function TrimModal({
     }
     const rect = event.currentTarget.getBoundingClientRect()
     const width = rect.width > 0 ? rect.width : size.width
-    if (drag.mode === 'seek' && isPlaying && width > 0) {
+    if (drag.mode === 'seek' && width > 0) {
       const target = clamp(xToTime(event.clientX - rect.left, width), trimStart, trimEnd)
-      playheadRef.current = target
-      drawOverlay()
-      syncPlayingSeek(target, true)
+      onSeekPreview(target)
+    }
+    dragRef.current = null
+    setCursor('crosshair')
+  }
+
+  const cancelDrag = (event: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current
+    if (!drag || drag.pointerId !== event.pointerId) return
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId)
     }
     dragRef.current = null
     setCursor('crosshair')
@@ -414,7 +332,7 @@ export function TrimModal({
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={endDrag}
-            onPointerCancel={endDrag}
+            onPointerCancel={cancelDrag}
           >
             <canvas ref={baseCanvasRef} className="trim-canvas" />
             <canvas ref={overlayCanvasRef} className="trim-overlay" aria-hidden="true" />

@@ -16,7 +16,7 @@ export const BACKEND_STAGE_KEY_MAP: Record<AnalysisStageKey, keyof TranslationMa
 
 export function interpolate(template: string, vars: Record<string, string | number>): string {
   return template.replace(/\{(\w+)\}/g, (_, key: string) =>
-    key in vars ? String(vars[key]) : `{${key}}`,
+    Object.hasOwn(vars, key) ? String(vars[key]) : `{${key}}`,
   )
 }
 
