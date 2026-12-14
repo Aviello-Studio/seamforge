@@ -22,7 +22,7 @@ use self::stft::{
 };
 use self::svad::{AcfFftWorker, compute_svad, compute_vocal_masks, extract_formant_invariants};
 use crate::dsp::math::{check_cancelled, parabolic_offset};
-use crate::dsp::types::{AnalysisStage, SILENCE_FLOOR_DB};
+use crate::dsp::types::{AnalysisStage, ProgressCallback, SILENCE_FLOOR_DB};
 pub(crate) use crate::dsp::types::{NUM_BANDS, NUM_CONTRAST, NUM_MELS, NUM_MFCC};
 use crate::error::AppError;
 use crate::par::prelude::*;
@@ -602,7 +602,7 @@ fn extract_stft_chunks(
     pre: &PreconditionedAudio,
     grid: &StftGrid,
     cancel: &AtomicBool,
-    on_progress: &(dyn Fn(f32, &str) + Sync),
+    on_progress: &dyn ProgressCallback,
 ) -> Result<Vec<FrameIntermediate>, AppError> {
     let chunk_size = (grid.num_frames / 32).max(64);
     let chunk_ranges: Vec<(usize, usize)> = (0..grid.num_frames)
@@ -651,7 +651,7 @@ fn separate_harmonic_and_cens(
     inter: &[FrameIntermediate],
     frames_per_sec: f64,
     cancel: &AtomicBool,
-    on_progress: &(dyn Fn(f32, &str) + Sync),
+    on_progress: &dyn ProgressCallback,
 ) -> Result<(f32, Vec<[f32; 12]>), AppError> {
     let num_frames = inter.len();
     let mut s_harm = vec![0.0f32; num_frames * HPSS_BINS];
@@ -807,7 +807,7 @@ pub(crate) fn extract_features(
 pub(crate) fn extract_features_with_progress(
     pre: &PreconditionedAudio,
     cancel: &AtomicBool,
-    on_progress: &(dyn Fn(f32, &str) + Sync),
+    on_progress: &dyn ProgressCallback,
 ) -> Result<ExtractedFeatures, AppError> {
     let total_frames = pre.mono.len();
     let frame_size_main = main_frame_size(pre.sample_rate);

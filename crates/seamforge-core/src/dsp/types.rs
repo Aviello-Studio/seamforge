@@ -1,5 +1,17 @@
 use serde::{Deserialize, Serialize};
 
+/// Progress callback invoked during analysis. Requires `Sync` on native targets where
+/// DSP stages run on Rayon worker threads, and stays single-threaded on `wasm32`.
+#[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
+pub trait ProgressCallback: Fn(f32, &str) + Sync {}
+#[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
+impl<F: Fn(f32, &str) + Sync> ProgressCallback for F {}
+
+#[cfg(not(all(feature = "parallel", not(target_arch = "wasm32"))))]
+pub trait ProgressCallback: Fn(f32, &str) {}
+#[cfg(not(all(feature = "parallel", not(target_arch = "wasm32"))))]
+impl<F: Fn(f32, &str)> ProgressCallback for F {}
+
 pub(crate) const NUM_BANDS: usize = 24;
 pub(crate) const NUM_MELS: usize = 40;
 pub(crate) const NUM_MFCC: usize = 16;

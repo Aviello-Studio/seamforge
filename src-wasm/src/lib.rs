@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -15,24 +17,6 @@ use seamforge_core::dsp::{
 use seamforge_core::error::AppError;
 use seamforge_core::model::{AudioData, AudioSummary, DEFAULT_WAVEFORM_BUCKETS, trim_audio};
 use seamforge_core::session::Session;
-
-/// Wraps a JS callback for single-threaded wasm32 builds where the shared DSP
-/// entry point still expects `Fn(f32, &str) + Sync`.
-struct SyncJsCallback(js_sys::Function);
-
-// wasm32-unknown-unknown executes on a single Web Worker thread without shared memory.
-unsafe impl Sync for SyncJsCallback {}
-unsafe impl Send for SyncJsCallback {}
-
-impl SyncJsCallback {
-    fn call(&self, progress: f32, stage: &str) {
-        let _ = self.0.call2(
-            &JsValue::NULL,
-            &JsValue::from_f64(progress as f64),
-            &JsValue::from_str(stage),
-        );
-    }
-}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -279,13 +263,22 @@ impl SeamForgeEngine {
         };
 
         let cancel = AtomicBool::new(false);
-        let cb = SyncJsCallback(on_progress.clone());
-        let progress_fn = move |progress: f32, stage: &str| {
-            cb.call(progress, stage);
-        };
-
-        let result = find_musical_loops_with_config(&audio, &config, &cancel, &progress_fn)
+        #[cfg(target_arch = "wasm32")]
+        let result =
+            find_musical_loops_with_config(&audio, &config, &cancel, &|progress, stage| {
+                let _ = on_progress.call2(
+                    &JsValue::NULL,
+                    &JsValue::from_f64(progress as f64),
+                    &JsValue::from_str(stage),
+                );
+            })
             .map_err(to_js_err)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let result = {
+            let _ = on_progress;
+            find_musical_loops_with_config(&audio, &config, &cancel, &|_, _| {})
+                .map_err(to_js_err)?
+        };
         to_json(&result)
     }
 

@@ -22,14 +22,14 @@ pub use seam::{
 };
 pub use types::{
     ANALYSIS_STAGE_KEYS, AnalysisConfig, AnalysisMode, AnalysisRegime, AnalysisResult,
-    AnalysisStage, CandidateDiagnostics, CrossfadeCurve, LoopCandidate, RenderedLoop, SeamMetrics,
-    SeamPreviewData,
+    AnalysisStage, CandidateDiagnostics, CrossfadeCurve, LoopCandidate, ProgressCallback,
+    RenderedLoop, SeamMetrics, SeamPreviewData,
 };
 
 pub fn find_musical_loops(
     data: &AudioData,
     cancel: &AtomicBool,
-    on_progress: &(dyn Fn(f32, &str) + Sync),
+    on_progress: &dyn ProgressCallback,
 ) -> Result<AnalysisResult, AppError> {
     find_musical_loops_with_config(data, &AnalysisConfig::default(), cancel, on_progress)
 }
@@ -38,7 +38,7 @@ pub fn find_musical_loops_with_config(
     data: &AudioData,
     config: &AnalysisConfig,
     cancel: &AtomicBool,
-    on_progress: &(dyn Fn(f32, &str) + Sync),
+    on_progress: &dyn ProgressCallback,
 ) -> Result<AnalysisResult, AppError> {
     if data.channels.is_empty() || data.channels[0].is_empty() || data.sample_rate == 0 {
         return Err(AppError::NoAudioLoaded);

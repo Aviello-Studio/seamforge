@@ -1,21 +1,22 @@
-use std::sync::{Arc, mpsc};
+use std::sync::Arc;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{
     FromSample, I24, OutputCallbackInfo, SampleFormat, SizedSample, Stream, StreamConfig,
-    SupportedStreamConfig, U24,
+    SupportedStreamConfig,
 };
 
 use crate::error::AppError;
 
 use super::atomics::PlaybackAtomics;
 use super::engine::{
-    AudioEngineState, GarbageConsumer, GarbageProducer, SequencedCommand, garbage_queue,
+    AudioEngineState, COMMAND_QUEUE_CAPACITY, GarbageConsumer, GarbageProducer, SequencedCommand,
+    garbage_queue,
 };
 
 pub(super) struct OutputStreamHandle {
     pub stream: Stream,
-    pub cb_tx: mpsc::Sender<SequencedCommand>,
+    pub cb_tx: rtrb::Producer<SequencedCommand>,
     pub garbage_rx: GarbageConsumer,
 }
 
@@ -24,7 +25,7 @@ impl OutputStreamHandle {
         let Self {
             stream,
             cb_tx,
-            garbage_rx,
+            mut garbage_rx,
         } = self;
         drop(cb_tx);
         let _ = stream.pause();
@@ -109,8 +110,6 @@ fn select_fallback_output_config(device: &cpal::Device) -> Option<SupportedStrea
             SampleFormat::I32 => 35,
             SampleFormat::I24 => 30,
             SampleFormat::F64 => 25,
-            SampleFormat::U16 | SampleFormat::U24 | SampleFormat::U32 => 20,
-            SampleFormat::I8 | SampleFormat::U8 | SampleFormat::I64 | SampleFormat::U64 => 10,
             _ => continue,
         };
 
@@ -149,22 +148,15 @@ fn open_stream_with_config(
 ) -> Result<OutputStreamHandle, AppError> {
     let sample_format = supported.sample_format();
     let config: StreamConfig = supported.into();
-    let (cb_tx, cb_rx) = mpsc::channel::<SequencedCommand>();
+    let (cb_tx, cb_rx) = rtrb::RingBuffer::new(COMMAND_QUEUE_CAPACITY);
     let (garbage_tx, garbage_rx) = garbage_queue();
 
     let stream = match sample_format {
         SampleFormat::F32 => build_typed_stream::<f32>(device, config, cb_rx, atomics, garbage_tx)?,
         SampleFormat::F64 => build_typed_stream::<f64>(device, config, cb_rx, atomics, garbage_tx)?,
-        SampleFormat::I8 => build_typed_stream::<i8>(device, config, cb_rx, atomics, garbage_tx)?,
-        SampleFormat::U8 => build_typed_stream::<u8>(device, config, cb_rx, atomics, garbage_tx)?,
         SampleFormat::I16 => build_typed_stream::<i16>(device, config, cb_rx, atomics, garbage_tx)?,
-        SampleFormat::U16 => build_typed_stream::<u16>(device, config, cb_rx, atomics, garbage_tx)?,
         SampleFormat::I24 => build_typed_stream::<I24>(device, config, cb_rx, atomics, garbage_tx)?,
-        SampleFormat::U24 => build_typed_stream::<U24>(device, config, cb_rx, atomics, garbage_tx)?,
         SampleFormat::I32 => build_typed_stream::<i32>(device, config, cb_rx, atomics, garbage_tx)?,
-        SampleFormat::U32 => build_typed_stream::<u32>(device, config, cb_rx, atomics, garbage_tx)?,
-        SampleFormat::I64 => build_typed_stream::<i64>(device, config, cb_rx, atomics, garbage_tx)?,
-        SampleFormat::U64 => build_typed_stream::<u64>(device, config, cb_rx, atomics, garbage_tx)?,
         other => {
             return Err(AppError::AudioDevice(format!(
                 "Unsupported output sample format: {other:?}"
@@ -185,7 +177,7 @@ fn open_stream_with_config(
 fn build_typed_stream<T>(
     device: &cpal::Device,
     config: StreamConfig,
-    cb_rx: mpsc::Receiver<SequencedCommand>,
+    mut cb_rx: rtrb::Consumer<SequencedCommand>,
     atomics: Arc<PlaybackAtomics>,
     garbage_tx: GarbageProducer,
 ) -> Result<Stream, AppError>
@@ -195,13 +187,14 @@ where
     let device_sr = (config.sample_rate as f64).max(1.0);
     let out_channels = (config.channels as usize).max(1);
     let err_atomics = Arc::clone(&atomics);
-    let mut engine = AudioEngineState::new(device_sr, out_channels, atomics, garbage_tx);
+    let writer = atomics.create_snapshot_writer();
+    let mut engine = AudioEngineState::new(device_sr, out_channels, writer, garbage_tx);
 
     device
         .build_output_stream(
             config,
             move |data: &mut [T], _info: &OutputCallbackInfo| {
-                while let Ok(sequenced) = cb_rx.try_recv() {
+                while let Ok(sequenced) = cb_rx.pop() {
                     engine.handle_sequenced_command(sequenced);
                 }
                 engine.render(data);

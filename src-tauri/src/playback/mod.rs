@@ -491,17 +491,17 @@ impl Drop for PlaybackController {
 }
 
 trait StreamEndpoint {
-    fn sender(&self) -> &mpsc::Sender<SequencedCommand>;
-    fn drain_garbage(&self);
+    fn sender(&mut self) -> &mut rtrb::Producer<SequencedCommand>;
+    fn drain_garbage(&mut self);
     fn stop_and_drop(self);
 }
 
 impl StreamEndpoint for device::OutputStreamHandle {
-    fn sender(&self) -> &mpsc::Sender<SequencedCommand> {
-        &self.cb_tx
+    fn sender(&mut self) -> &mut rtrb::Producer<SequencedCommand> {
+        &mut self.cb_tx
     }
 
-    fn drain_garbage(&self) {
+    fn drain_garbage(&mut self) {
         self.garbage_rx.drain();
     }
 
@@ -511,15 +511,30 @@ impl StreamEndpoint for device::OutputStreamHandle {
 }
 
 fn forward_callback_command(
-    cb_tx: &mpsc::Sender<SequencedCommand>,
-    cb_cmd: SequencedCommand,
+    cb_tx: &mut rtrb::Producer<SequencedCommand>,
+    mut cb_cmd: SequencedCommand,
     atomics: &PlaybackAtomics,
 ) -> bool {
-    if cb_tx.send(cb_cmd).is_err() {
-        atomics.mark_unavailable_if_no_error("Audio output stream stopped accepting commands");
-        return false;
+    let deadline = Instant::now() + GARBAGE_DRAIN_POLL_INTERVAL;
+    loop {
+        if cb_tx.is_abandoned() {
+            atomics.mark_unavailable_if_no_error("Audio output stream stopped accepting commands");
+            return false;
+        }
+        match cb_tx.push(cb_cmd) {
+            Ok(()) => return true,
+            Err(rtrb::PushError::Full(unsent)) => {
+                if Instant::now() >= deadline {
+                    atomics.mark_unavailable_if_no_error(
+                        "Audio output command queue overflowed (stream stalled)",
+                    );
+                    return false;
+                }
+                cb_cmd = unsent;
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
     }
-    true
 }
 
 fn audio_controller_loop(rx: mpsc::Receiver<ControllerCommand>, atomics: Arc<PlaybackAtomics>) {
@@ -557,7 +572,7 @@ fn run_controller_loop_with_factory<E, F>(
             match rx.recv_timeout(GARBAGE_DRAIN_POLL_INTERVAL) {
                 Ok(cmd) => cmd,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if let Some(ref ep) = endpoint {
+                    if let Some(ref mut ep) = endpoint {
                         ep.drain_garbage();
                     }
                     continue;
@@ -565,7 +580,7 @@ fn run_controller_loop_with_factory<E, F>(
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
         } else {
-            if let Some(ref ep) = endpoint {
+            if let Some(ref mut ep) = endpoint {
                 ep.drain_garbage();
             }
             match rx.recv() {
@@ -576,7 +591,7 @@ fn run_controller_loop_with_factory<E, F>(
 
         match next_cmd {
             ControllerCommand::Forward(cb_cmd) => {
-                let failed = if let Some(ref ep) = endpoint {
+                let failed = if let Some(ref mut ep) = endpoint {
                     ep.drain_garbage();
                     let throttle_deadline = Instant::now() + GARBAGE_DRAIN_POLL_INTERVAL;
                     while last_sent_seq.saturating_sub(atomics.applied_cmd_seq())
@@ -615,27 +630,30 @@ fn run_controller_loop_with_factory<E, F>(
 
 #[cfg(test)]
 mod tests {
+    use super::atomics::EngineSnapshot;
     use super::*;
     use crate::error::AppError;
     use crate::playback::engine::tests::{make_test_audio, make_test_loop};
-    use crate::playback::engine::{AudioEngineState, GarbageConsumer, garbage_queue};
+    use crate::playback::engine::{
+        AudioEngineState, COMMAND_QUEUE_CAPACITY, GarbageConsumer, garbage_queue,
+    };
     use std::sync::Barrier;
 
     struct MockEndpoint {
-        cb_tx: mpsc::Sender<SequencedCommand>,
+        cb_tx: rtrb::Producer<SequencedCommand>,
         garbage_rx: GarbageConsumer,
     }
 
     impl StreamEndpoint for MockEndpoint {
-        fn sender(&self) -> &mpsc::Sender<SequencedCommand> {
-            &self.cb_tx
+        fn sender(&mut self) -> &mut rtrb::Producer<SequencedCommand> {
+            &mut self.cb_tx
         }
 
-        fn drain_garbage(&self) {
+        fn drain_garbage(&mut self) {
             self.garbage_rx.drain();
         }
 
-        fn stop_and_drop(self) {
+        fn stop_and_drop(mut self) {
             drop(self.cb_tx);
             self.garbage_rx.drain();
         }
@@ -685,13 +703,21 @@ mod tests {
     fn disconnected_stream_channel_marks_audio_unavailable_and_stops_playing() {
         let atomics = Arc::new(PlaybackAtomics::new());
         atomics.mark_available();
-        atomics.store_all(true, PlaybackMode::Loop, 1.5, 0.5, 4.0, 1);
+        let mut writer = atomics.create_snapshot_writer();
+        writer.publish(EngineSnapshot {
+            playing: true,
+            mode: PlaybackMode::Loop,
+            position_sec: 1.5,
+            loop_offset_sec: 0.5,
+            loop_duration_sec: 4.0,
+            applied_cmd_seq: 1,
+        });
 
-        let (cb_tx, cb_rx) = mpsc::channel::<SequencedCommand>();
+        let (mut cb_tx, cb_rx) = rtrb::RingBuffer::<SequencedCommand>::new(COMMAND_QUEUE_CAPACITY);
         drop(cb_rx);
 
         let forwarded = forward_callback_command(
-            &cb_tx,
+            &mut cb_tx,
             SequencedCommand {
                 seq: 2,
                 command: CallbackCommand::Pause,
@@ -766,7 +792,7 @@ mod tests {
 
         let init_gate = Arc::new(Barrier::new(2));
         let init_gate_bg = Arc::clone(&init_gate);
-        let (cb_tx, cb_rx) = mpsc::channel::<SequencedCommand>();
+        let (cb_tx, mut cb_rx) = rtrb::RingBuffer::<SequencedCommand>::new(COMMAND_QUEUE_CAPACITY);
         let (garbage_tx, garbage_rx) = garbage_queue();
         let atomics_bg = Arc::clone(&atomics);
 
@@ -789,11 +815,20 @@ mod tests {
 
         // Release stream initialization and run the simulated audio callback.
         init_gate.wait();
-        let mut engine = AudioEngineState::new(48_000.0, 2, Arc::clone(&atomics), garbage_tx);
+        let mut engine =
+            AudioEngineState::new(48_000.0, 2, atomics.create_snapshot_writer(), garbage_tx);
         for _ in 0..2 {
-            let cmd = cb_rx
-                .recv_timeout(Duration::from_secs(2))
-                .expect("queued command must be forwarded after init");
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let cmd = loop {
+                if let Ok(cmd) = cb_rx.pop() {
+                    break cmd;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "queued command must be forwarded after init"
+                );
+                thread::sleep(Duration::from_millis(2));
+            };
             engine.handle_sequenced_command(cmd);
         }
 

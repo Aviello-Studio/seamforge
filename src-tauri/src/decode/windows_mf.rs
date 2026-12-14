@@ -1,15 +1,18 @@
+// Windows Media Foundation is a Win32 COM API; FFI calls require narrow `unsafe` blocks.
+#![allow(unsafe_code)]
+
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use windows::Win32::Media::MediaFoundation::{
-    IMFMediaType, IMFSourceReader, MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_NUM_CHANNELS,
-    MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_SOURCE_READER_ALL_STREAMS,
-    MF_SOURCE_READER_FIRST_AUDIO_STREAM, MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED,
-    MF_SOURCE_READERF_ENDOFSTREAM, MF_VERSION, MFAudioFormat_Float, MFAudioFormat_PCM,
-    MFCreateMediaType, MFCreateSourceReaderFromURL, MFMediaType_Audio, MFSTARTUP_LITE, MFShutdown,
-    MFStartup,
+    IMFMediaBuffer, IMFMediaType, IMFSourceReader, MF_MT_AUDIO_BITS_PER_SAMPLE,
+    MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
+    MF_SOURCE_READER_ALL_STREAMS, MF_SOURCE_READER_FIRST_AUDIO_STREAM,
+    MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED, MF_SOURCE_READERF_ENDOFSTREAM, MF_VERSION,
+    MFAudioFormat_Float, MFAudioFormat_PCM, MFCreateMediaType, MFCreateSourceReaderFromURL,
+    MFMediaType_Audio, MFSTARTUP_LITE, MFShutdown, MFStartup,
 };
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows::core::{GUID, PCWSTR};
@@ -54,6 +57,7 @@ impl MfSampleEncoding {
     }
 }
 
+/// RAII guard for COM + Media Foundation lifetime on the current thread.
 struct MfGuard {
     com_initialized: bool,
     mf_started: bool,
@@ -61,48 +65,88 @@ struct MfGuard {
 
 impl MfGuard {
     fn init() -> Result<Self, AppError> {
-        unsafe {
-            let com_hr = CoInitializeEx(None, COINIT_MULTITHREADED);
-            let com_initialized = if com_hr.is_ok() {
-                true
-            } else if com_hr == RPC_E_CHANGED_MODE {
-                false
-            } else {
-                return Err(AppError::Decode(format!(
-                    "COM initialization failed: {com_hr:?}"
-                )));
-            };
+        // SAFETY: Standard Win32 COM initialization for this worker thread; matched in Drop.
+        let com_hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let com_initialized = if com_hr.is_ok() {
+            true
+        } else if com_hr == RPC_E_CHANGED_MODE {
+            false
+        } else {
+            return Err(AppError::Decode(format!(
+                "COM initialization failed: {com_hr:?}"
+            )));
+        };
 
-            let mut guard = Self {
-                com_initialized,
-                mf_started: false,
-            };
+        let mut guard = Self {
+            com_initialized,
+            mf_started: false,
+        };
 
-            MFStartup(MF_VERSION, MFSTARTUP_LITE)
-                .map_err(|err| AppError::Decode(format!("MFStartup: {err}")))?;
-            guard.mf_started = true;
-            Ok(guard)
-        }
+        // SAFETY: MFStartup pairs with MFShutdown in Drop once `mf_started` is set.
+        unsafe { MFStartup(MF_VERSION, MFSTARTUP_LITE) }
+            .map_err(|err| AppError::Decode(format!("MFStartup: {err}")))?;
+        guard.mf_started = true;
+        Ok(guard)
     }
 }
 
 impl Drop for MfGuard {
     fn drop(&mut self) {
-        unsafe {
-            if self.mf_started {
-                let _ = MFShutdown();
-            }
-            if self.com_initialized {
-                CoUninitialize();
-            }
+        if self.mf_started {
+            // SAFETY: Paired with successful MFStartup in `MfGuard::init`.
+            let _ = unsafe { MFShutdown() };
+        }
+        if self.com_initialized {
+            // SAFETY: Paired with successful CoInitializeEx on this thread.
+            unsafe { CoUninitialize() };
         }
     }
 }
 
-unsafe fn make_audio_media_type(
+/// RAII guard for a locked `IMFMediaBuffer`, ensuring `Unlock` runs even on early exit.
+struct LockedMediaBuffer<'a> {
+    buffer: &'a IMFMediaBuffer,
+    ptr: *const u8,
+    len: usize,
+}
+
+impl<'a> LockedMediaBuffer<'a> {
+    fn lock(buffer: &'a IMFMediaBuffer) -> Result<Self, AppError> {
+        let mut ptr = std::ptr::null_mut();
+        let mut current_len = 0u32;
+        // SAFETY: `buffer` is a valid COM interface pointer; `Lock` yields a readable byte range
+        // valid until `Unlock` is called in `Drop`.
+        unsafe { buffer.Lock(&mut ptr, None, Some(&mut current_len)) }
+            .map_err(|err| AppError::Decode(format!("Buffer::Lock: {err}")))?;
+        Ok(Self {
+            buffer,
+            ptr: ptr.cast_const(),
+            len: current_len as usize,
+        })
+    }
+
+    fn as_bytes(&self) -> &[u8] {
+        if self.ptr.is_null() || self.len == 0 {
+            return &[];
+        }
+        // SAFETY: `IMFMediaBuffer::Lock` guarantees `self.ptr` is valid for `self.len` readable
+        // bytes for the lifetime of `&self` (until `Unlock` in `Drop`).
+        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+    }
+}
+
+impl Drop for LockedMediaBuffer<'_> {
+    fn drop(&mut self) {
+        // SAFETY: Paired with successful `IMFMediaBuffer::Lock` in `LockedMediaBuffer::lock`.
+        let _ = unsafe { self.buffer.Unlock() };
+    }
+}
+
+fn make_audio_media_type(
     subtype: &GUID,
     bits_per_sample: Option<u32>,
 ) -> Result<IMFMediaType, AppError> {
+    // SAFETY: Standard Media Foundation COM property setters on a newly created IMFMediaType.
     unsafe {
         let mt = MFCreateMediaType()
             .map_err(|err| AppError::Decode(format!("MFCreateMediaType: {err}")))?;
@@ -118,48 +162,59 @@ unsafe fn make_audio_media_type(
     }
 }
 
-unsafe fn configure_output_media_type(
+fn configure_output_media_type(
     reader: &IMFSourceReader,
     audio_stream: u32,
 ) -> Result<(), AppError> {
-    unsafe {
-        // Prefer 32-bit float; fall back to 16-bit PCM for codecs whose MFT only outputs integer PCM.
-        let float_type = make_audio_media_type(&MFAudioFormat_Float, None)?;
-        if let Err(float_err) = reader.SetCurrentMediaType(audio_stream, None, &float_type) {
-            let pcm_type = make_audio_media_type(&MFAudioFormat_PCM, Some(16))?;
-            if let Err(pcm_err) = reader.SetCurrentMediaType(audio_stream, None, &pcm_type) {
-                return Err(AppError::Decode(format!(
-                    "Failed to decode audio codec: {float_err} (PCM fallback: {pcm_err})"
-                )));
-            }
+    // Prefer 32-bit float; fall back to 16-bit PCM for codecs whose MFT only outputs integer PCM.
+    let float_type = make_audio_media_type(&MFAudioFormat_Float, None)?;
+    // SAFETY: Valid COM interfaces (`reader`, `float_type`).
+    if let Err(float_err) = unsafe { reader.SetCurrentMediaType(audio_stream, None, &float_type) } {
+        let pcm_type = make_audio_media_type(&MFAudioFormat_PCM, Some(16))?;
+        // SAFETY: Valid COM interfaces (`reader`, `pcm_type`).
+        if let Err(pcm_err) = unsafe { reader.SetCurrentMediaType(audio_stream, None, &pcm_type) } {
+            return Err(AppError::Decode(format!(
+                "Failed to decode audio codec: {float_err} (PCM fallback: {pcm_err})"
+            )));
         }
-        Ok(())
     }
+    Ok(())
 }
 
-unsafe fn detect_encoding(mt: &IMFMediaType) -> Result<MfSampleEncoding, AppError> {
-    unsafe {
-        let subtype = mt
-            .GetGUID(&MF_MT_SUBTYPE)
-            .map_err(|err| AppError::Decode(format!("MF_MT_SUBTYPE: {err}")))?;
-        if subtype == MFAudioFormat_Float {
-            return Ok(MfSampleEncoding::Float32);
-        }
-        if subtype == MFAudioFormat_PCM {
-            let bits = mt.GetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE).unwrap_or(16);
-            return match bits {
-                16 => Ok(MfSampleEncoding::Pcm16),
-                24 => Ok(MfSampleEncoding::Pcm24),
-                32 => Ok(MfSampleEncoding::Pcm32),
-                other => Err(AppError::Decode(format!(
-                    "Unsupported Media Foundation PCM bit depth: {other}"
-                ))),
-            };
-        }
-        Err(AppError::Decode(
-            "Media Foundation returned an unsupported sample format".to_string(),
-        ))
+fn detect_encoding(mt: &IMFMediaType) -> Result<MfSampleEncoding, AppError> {
+    // SAFETY: `mt` is a valid COM interface returned by `GetCurrentMediaType`.
+    let subtype = unsafe { mt.GetGUID(&MF_MT_SUBTYPE) }
+        .map_err(|err| AppError::Decode(format!("MF_MT_SUBTYPE: {err}")))?;
+    if subtype == MFAudioFormat_Float {
+        return Ok(MfSampleEncoding::Float32);
     }
+    if subtype == MFAudioFormat_PCM {
+        // SAFETY: Querying standard UINT32 attribute on valid `mt`.
+        let bits = unsafe { mt.GetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE) }.unwrap_or(16);
+        return match bits {
+            16 => Ok(MfSampleEncoding::Pcm16),
+            24 => Ok(MfSampleEncoding::Pcm24),
+            32 => Ok(MfSampleEncoding::Pcm32),
+            other => Err(AppError::Decode(format!(
+                "Unsupported Media Foundation PCM bit depth: {other}"
+            ))),
+        };
+    }
+    Err(AppError::Decode(
+        "Media Foundation returned an unsupported sample format".to_string(),
+    ))
+}
+
+fn query_stream_params(mt: &IMFMediaType) -> Result<(MfSampleEncoding, u32, usize), AppError> {
+    let encoding = detect_encoding(mt)?;
+    // SAFETY: Querying standard audio format attributes on a valid `IMFMediaType`.
+    let sample_rate = unsafe { mt.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND) }
+        .map_err(|err| AppError::Decode(format!("sample_rate: {err}")))?;
+    // SAFETY: Querying channel count attribute on a valid `IMFMediaType`.
+    let num_channels = unsafe { mt.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS) }
+        .map_err(|err| AppError::Decode(format!("num_channels: {err}")))?
+        as usize;
+    Ok((encoding, sample_rate, num_channels))
 }
 
 fn append_decoded_bytes(
@@ -197,130 +252,117 @@ pub(super) fn decode_with_media_foundation(
     }
 
     let guard = MfGuard::init()?;
+    let wide_path: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
 
-    unsafe {
-        let wide_path: Vec<u16> = path
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
+    // SAFETY: `wide_path` is NUL-terminated UTF-16 and lives for the duration of the call.
+    let reader = unsafe { MFCreateSourceReaderFromURL(PCWSTR(wide_path.as_ptr()), None) }
+        .map_err(|err| AppError::Decode(format!("Unsupported container: {err}")))?;
 
-        let reader = MFCreateSourceReaderFromURL(PCWSTR(wide_path.as_ptr()), None)
-            .map_err(|err| AppError::Decode(format!("Unsupported container: {err}")))?;
+    let all_streams = MF_SOURCE_READER_ALL_STREAMS.0 as u32;
+    let audio_stream = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
 
-        let all_streams = MF_SOURCE_READER_ALL_STREAMS.0 as u32;
-        let audio_stream = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
+    // SAFETY: Standard stream selection on valid `IMFSourceReader`.
+    unsafe { reader.SetStreamSelection(all_streams, false) }
+        .map_err(|err| AppError::Decode(format!("SetStreamSelection(all): {err}")))?;
+    // SAFETY: Standard stream selection on valid `IMFSourceReader`.
+    unsafe { reader.SetStreamSelection(audio_stream, true) }
+        .map_err(|_| AppError::Decode("No audio track found in file".to_string()))?;
 
-        reader
-            .SetStreamSelection(all_streams, false)
-            .map_err(|err| AppError::Decode(format!("SetStreamSelection(all): {err}")))?;
-        reader
-            .SetStreamSelection(audio_stream, true)
-            .map_err(|_| AppError::Decode("No audio track found in file".to_string()))?;
+    configure_output_media_type(&reader, audio_stream)?;
 
-        configure_output_media_type(&reader, audio_stream)?;
+    // SAFETY: Reading negotiated output media type from valid `IMFSourceReader`.
+    let initial_type = unsafe { reader.GetCurrentMediaType(audio_stream) }
+        .map_err(|err| AppError::Decode(format!("GetCurrentMediaType: {err}")))?;
+    let (mut encoding, mut sample_rate, mut num_channels) = query_stream_params(&initial_type)?;
 
-        let mut actual_type = reader
-            .GetCurrentMediaType(audio_stream)
-            .map_err(|err| AppError::Decode(format!("GetCurrentMediaType: {err}")))?;
-        let mut encoding = detect_encoding(&actual_type)?;
-        let mut sample_rate = actual_type
-            .GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)
-            .map_err(|err| AppError::Decode(format!("sample_rate: {err}")))?;
-        let mut num_channels = actual_type
-            .GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)
-            .map_err(|err| AppError::Decode(format!("num_channels: {err}")))?
-            as usize;
-
-        if sample_rate == 0 || num_channels == 0 {
-            return Err(AppError::Decode(
-                "Invalid audio track parameters".to_string(),
-            ));
-        }
-
-        let mut channels: Vec<Vec<f32>> = (0..num_channels).map(|_| Vec::new()).collect();
-
-        loop {
-            if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
-                return Err(AppError::Cancelled);
-            }
-
-            let mut flags = 0u32;
-            let mut sample = None;
-            reader
-                .ReadSample(
-                    audio_stream,
-                    0,
-                    None,
-                    Some(&mut flags),
-                    None,
-                    Some(&mut sample),
-                )
-                .map_err(|err| AppError::Decode(format!("ReadSample: {err}")))?;
-
-            if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32) != 0 {
-                actual_type = reader
-                    .GetCurrentMediaType(audio_stream)
-                    .map_err(|err| AppError::Decode(format!("GetCurrentMediaType: {err}")))?;
-                encoding = detect_encoding(&actual_type).unwrap_or(encoding);
-                sample_rate = actual_type
-                    .GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)
-                    .unwrap_or(sample_rate);
-                num_channels = actual_type
-                    .GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)
-                    .unwrap_or(num_channels as u32) as usize;
-                if channels.is_empty() && num_channels > 0 {
-                    channels = (0..num_channels).map(|_| Vec::new()).collect();
-                }
-            }
-
-            if let Some(sample) = sample {
-                let buffer = sample
-                    .ConvertToContiguousBuffer()
-                    .map_err(|err| AppError::Decode(format!("ConvertToContiguousBuffer: {err}")))?;
-                let mut ptr = std::ptr::null_mut();
-                let mut current_len = 0u32;
-                buffer
-                    .Lock(&mut ptr, None, Some(&mut current_len))
-                    .map_err(|err| AppError::Decode(format!("Buffer::Lock: {err}")))?;
-
-                let bps = encoding.bytes_per_sample();
-                if !ptr.is_null() && current_len as usize >= bps {
-                    let bytes = std::slice::from_raw_parts(ptr, current_len as usize);
-                    append_decoded_bytes(bytes, encoding, num_channels, &mut channels);
-                }
-
-                let _ = buffer.Unlock();
-            }
-
-            if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
-                break;
-            }
-        }
-
-        // Release COM reader before MFShutdown runs inside MfGuard::drop.
-        drop(reader);
-        drop(guard);
-
-        if channels.is_empty() || channels[0].is_empty() {
-            return Err(AppError::Decode(
-                "Audio track is empty or contains no samples".to_string(),
-            ));
-        }
-
-        let duration = channels[0].len() as f64 / sample_rate as f64;
-        let (file_name, file_path, format_label) = path_metadata(path, "media", "MEDIA");
-
-        Ok(AudioData {
-            channels,
-            sample_rate,
-            duration,
-            file_name,
-            file_path,
-            bit_depth: None,
-            format_label,
-        })
+    if sample_rate == 0 || num_channels == 0 {
+        return Err(AppError::Decode(
+            "Invalid audio track parameters".to_string(),
+        ));
     }
+
+    let mut channels: Vec<Vec<f32>> = (0..num_channels).map(|_| Vec::new()).collect();
+
+    loop {
+        if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            return Err(AppError::Cancelled);
+        }
+
+        let mut flags = 0u32;
+        let mut sample = None;
+        // SAFETY: Passing valid mutable out-pointers to `IMFSourceReader::ReadSample`.
+        unsafe {
+            reader.ReadSample(
+                audio_stream,
+                0,
+                None,
+                Some(&mut flags),
+                None,
+                Some(&mut sample),
+            )
+        }
+        .map_err(|err| AppError::Decode(format!("ReadSample: {err}")))?;
+
+        if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32) != 0 {
+            // SAFETY: Reading updated negotiated output media type from valid `IMFSourceReader`.
+            let updated_type = unsafe { reader.GetCurrentMediaType(audio_stream) }
+                .map_err(|err| AppError::Decode(format!("GetCurrentMediaType: {err}")))?;
+            if let Ok((next_enc, next_sr, next_ch)) = query_stream_params(&updated_type) {
+                encoding = next_enc;
+                if next_sr > 0 {
+                    sample_rate = next_sr;
+                }
+                if next_ch > 0 {
+                    num_channels = next_ch;
+                    if channels.is_empty() {
+                        channels = (0..num_channels).map(|_| Vec::new()).collect();
+                    }
+                }
+            }
+        }
+
+        if let Some(sample) = sample {
+            // SAFETY: Converting valid `IMFSample` into a contiguous `IMFMediaBuffer`.
+            let buffer = unsafe { sample.ConvertToContiguousBuffer() }
+                .map_err(|err| AppError::Decode(format!("ConvertToContiguousBuffer: {err}")))?;
+            let locked = LockedMediaBuffer::lock(&buffer)?;
+            let bytes = locked.as_bytes();
+            if bytes.len() >= encoding.bytes_per_sample() {
+                append_decoded_bytes(bytes, encoding, num_channels, &mut channels);
+            }
+        }
+
+        if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
+            break;
+        }
+    }
+
+    // Release COM reader before MFShutdown runs inside MfGuard::drop.
+    drop(reader);
+    drop(guard);
+
+    if channels.is_empty() || channels[0].is_empty() {
+        return Err(AppError::Decode(
+            "Audio track is empty or contains no samples".to_string(),
+        ));
+    }
+
+    let duration = channels[0].len() as f64 / sample_rate as f64;
+    let (file_name, file_path, format_label) = path_metadata(path, "media", "MEDIA");
+
+    Ok(AudioData {
+        channels,
+        sample_rate,
+        duration,
+        file_name,
+        file_path,
+        bit_depth: None,
+        format_label,
+    })
 }
 
 #[cfg(test)]

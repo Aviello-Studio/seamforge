@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 pub mod audio_io;
 #[allow(clippy::needless_range_loop)]
 pub mod dsp;

@@ -1,6 +1,5 @@
-use std::cell::UnsafeCell;
-use std::mem::MaybeUninit;
 use std::sync::Arc;
+#[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use cpal::{FromSample, SizedSample};
@@ -8,9 +7,10 @@ use cpal::{FromSample, SizedSample};
 use seamforge_core::dsp::RenderedLoop;
 use seamforge_core::model::AudioData;
 
-use super::atomics::{PlaybackAtomics, PlaybackMode};
+use super::atomics::{EngineSnapshot, PlaybackMode, SnapshotWriter};
 
 const ANTI_CLICK_SEC: f64 = 0.004;
+pub(super) const COMMAND_QUEUE_CAPACITY: usize = 512;
 pub(super) const GARBAGE_QUEUE_CAPACITY: usize = 512;
 // Bounded spin budget before treating a full garbage ring as overflow. Spins are only
 // reached when the consumer thread is stalled, so this is the last-resort path.
@@ -54,121 +54,55 @@ enum RetiredBuffer {
     Audio(Arc<AudioData>),
 }
 
-// Pre-allocated lock-free SPSC ring buffer so the real-time CPAL callback never runs Arc::drop
-// or frees Vec<Vec<f32>> sample memory on the audio thread.
-struct SpscGarbageRing {
-    head: AtomicUsize,
-    tail: AtomicUsize,
-    overflow: AtomicUsize,
-    slots: [UnsafeCell<MaybeUninit<RetiredBuffer>>; GARBAGE_QUEUE_CAPACITY],
-}
-
-impl SpscGarbageRing {
-    fn new() -> Self {
-        const { assert!(GARBAGE_QUEUE_CAPACITY.is_power_of_two()) };
-        Self {
-            head: AtomicUsize::new(0),
-            tail: AtomicUsize::new(0),
-            overflow: AtomicUsize::new(0),
-            slots: std::array::from_fn(|_| UnsafeCell::new(MaybeUninit::uninit())),
-        }
-    }
-
-    // Real-time safe: single lock-free atomic store, no allocation or blocking.
-    fn record_overflow(&self) {
-        self.overflow.fetch_add(1, Ordering::Relaxed);
-    }
-
-    #[cfg(test)]
-    fn overflow_count(&self) -> usize {
-        self.overflow.load(Ordering::Relaxed)
-    }
-
-    fn try_push(&self, item: RetiredBuffer) -> Result<(), RetiredBuffer> {
-        let head = self.head.load(Ordering::Relaxed);
-        let tail = self.tail.load(Ordering::Acquire);
-        if head.wrapping_sub(tail) == GARBAGE_QUEUE_CAPACITY {
-            return Err(item);
-        }
-        let slot = head & (GARBAGE_QUEUE_CAPACITY - 1);
-        // SAFETY: Only the single GarbageProducer writes to `slots[slot]` after Acquire-observing
-        // `tail` has advanced past `slot`, and publishes initialization via Release store to `head`.
-        unsafe {
-            (*self.slots[slot].get()).write(item);
-        }
-        self.head.store(head.wrapping_add(1), Ordering::Release);
-        Ok(())
-    }
-
-    fn try_pop(&self) -> Option<RetiredBuffer> {
-        let tail = self.tail.load(Ordering::Relaxed);
-        let head = self.head.load(Ordering::Acquire);
-        if tail == head {
-            return None;
-        }
-        let slot = tail & (GARBAGE_QUEUE_CAPACITY - 1);
-        // SAFETY: Only the single GarbageConsumer reads `slots[slot]` after Acquire-observing
-        // `head != tail`, and frees the slot for reuse via Release store to `tail`.
-        let item = unsafe { (*self.slots[slot].get()).assume_init_read() };
-        self.tail.store(tail.wrapping_add(1), Ordering::Release);
-        Some(item)
-    }
-}
-
-impl Drop for SpscGarbageRing {
-    fn drop(&mut self) {
-        while self.try_pop().is_some() {}
-    }
-}
-
+// Pre-allocated wait-free SPSC ring buffer (via `rtrb`) so the real-time CPAL callback never
+// runs Arc::drop or frees Vec<Vec<f32>> sample memory on the audio thread.
 pub(super) struct GarbageProducer {
-    ring: Arc<SpscGarbageRing>,
+    tx: rtrb::Producer<RetiredBuffer>,
+    #[cfg(test)]
+    overflow: Arc<AtomicUsize>,
 }
-
-// SAFETY: GarbageProducer is not Clone or Sync, guaranteeing unique producer ownership across threads.
-unsafe impl Send for GarbageProducer {}
 
 impl GarbageProducer {
-    fn retire(&self, item: RetiredBuffer) {
+    fn retire(&mut self, item: RetiredBuffer) {
         // The controller throttles unapplied commands to <= GARBAGE_QUEUE_CAPACITY / 2, so the
         // ring normally has free capacity. If the consumer is stalled we spin briefly, then take
-        // the last resort: never free on the RT thread. Overflow is counted (observable via
-        // GarbageConsumer::overflow_count) and the Arc is intentionally leaked (bounded by the
-        // number of overflow events) instead of dropped inside the audio callback.
+        // the last resort: never free on the RT thread. On overflow the Arc is intentionally leaked
+        // instead of dropped inside the audio callback.
         let mut pending = Some(item);
         for _ in 0..OVERFLOW_SPIN_LIMIT {
             let Some(buf) = pending.take() else {
                 return;
             };
-            match self.ring.try_push(buf) {
+            match self.tx.push(buf) {
                 Ok(()) => return,
-                Err(buf) => {
+                Err(rtrb::PushError::Full(buf)) => {
                     pending = Some(buf);
                     std::hint::spin_loop();
                 }
             }
         }
         if let Some(buf) = pending {
-            self.ring.record_overflow();
+            #[cfg(test)]
+            self.overflow.fetch_add(1, Ordering::Relaxed);
             std::mem::forget(buf);
         }
     }
 
-    fn retire_loop(&self, buf: Arc<RenderedLoop>) {
+    fn retire_loop(&mut self, buf: Arc<RenderedLoop>) {
         self.retire(RetiredBuffer::Loop(buf));
     }
 
-    fn retire_audio(&self, audio: Arc<AudioData>) {
+    fn retire_audio(&mut self, audio: Arc<AudioData>) {
         self.retire(RetiredBuffer::Audio(audio));
     }
 
-    fn retire_opt_loop(&self, buf: Option<Arc<RenderedLoop>>) {
+    fn retire_opt_loop(&mut self, buf: Option<Arc<RenderedLoop>>) {
         if let Some(b) = buf {
             self.retire_loop(b);
         }
     }
 
-    fn retire_opt_audio(&self, audio: Option<Arc<AudioData>>) {
+    fn retire_opt_audio(&mut self, audio: Option<Arc<AudioData>>) {
         if let Some(a) = audio {
             self.retire_audio(a);
         }
@@ -176,16 +110,15 @@ impl GarbageProducer {
 }
 
 pub(super) struct GarbageConsumer {
-    ring: Arc<SpscGarbageRing>,
+    rx: rtrb::Consumer<RetiredBuffer>,
+    #[cfg(test)]
+    overflow: Arc<AtomicUsize>,
 }
 
-// SAFETY: GarbageConsumer is not Clone or Sync, guaranteeing unique consumer ownership across threads.
-unsafe impl Send for GarbageConsumer {}
-
 impl GarbageConsumer {
-    pub(super) fn drain(&self) -> usize {
+    pub(super) fn drain(&mut self) -> usize {
         let mut count = 0usize;
-        while let Some(retired) = self.ring.try_pop() {
+        while let Ok(retired) = self.rx.pop() {
             match retired {
                 RetiredBuffer::Loop(buf) => drop(buf),
                 RetiredBuffer::Audio(audio) => drop(audio),
@@ -197,20 +130,25 @@ impl GarbageConsumer {
 
     #[cfg(test)]
     pub(super) fn overflow_count(&self) -> usize {
-        self.ring.overflow_count()
+        self.overflow.load(Ordering::Relaxed)
     }
 }
 
-#[allow(clippy::arc_with_non_send_sync)]
 pub(super) fn garbage_queue() -> (GarbageProducer, GarbageConsumer) {
-    // SpscGarbageRing is intentionally !Sync; cross-thread sharing is mediated solely by the
-    // non-Clone GarbageProducer and GarbageConsumer handles.
-    let ring = Arc::new(SpscGarbageRing::new());
+    let (tx, rx) = rtrb::RingBuffer::new(GARBAGE_QUEUE_CAPACITY);
+    #[cfg(test)]
+    let overflow = Arc::new(AtomicUsize::new(0));
     (
         GarbageProducer {
-            ring: Arc::clone(&ring),
+            tx,
+            #[cfg(test)]
+            overflow: Arc::clone(&overflow),
         },
-        GarbageConsumer { ring },
+        GarbageConsumer {
+            rx,
+            #[cfg(test)]
+            overflow,
+        },
     )
 }
 
@@ -287,7 +225,7 @@ pub(super) struct AudioEngineState {
     device_sr: f64,
     out_channels: usize,
     fade_len: usize,
-    atomics: Arc<PlaybackAtomics>,
+    writer: SnapshotWriter,
     garbage: GarbageProducer,
     last_cmd_seq: u64,
 
@@ -316,16 +254,16 @@ impl AudioEngineState {
     pub(super) fn new(
         device_sr: f64,
         out_channels: usize,
-        atomics: Arc<PlaybackAtomics>,
+        writer: SnapshotWriter,
         garbage: GarbageProducer,
     ) -> Self {
         let fade_len = ((ANTI_CLICK_SEC * device_sr).round() as usize).max(1);
-        let init_vol = perceptual_gain(atomics.volume());
+        let init_vol = perceptual_gain(writer.volume());
         Self {
             device_sr,
             out_channels,
             fade_len,
-            atomics,
+            writer,
             garbage,
             last_cmd_seq: 0,
             mode: PlaybackMode::Idle,
@@ -558,7 +496,7 @@ impl AudioEngineState {
     where
         T: SizedSample + FromSample<f32>,
     {
-        if self.atomics.has_fatal_stream_error() {
+        if self.writer.has_fatal_stream_error() {
             if self.playing || self.mode != PlaybackMode::Idle {
                 self.reset_to_idle();
             }
@@ -593,7 +531,7 @@ impl AudioEngineState {
                 self.gain_ramp = (self.gain_ramp + self.gain_step).min(1.0);
             }
 
-            let target_vol = perceptual_gain(self.atomics.volume());
+            let target_vol = perceptual_gain(self.writer.volume());
             let delta = target_vol - self.smoothed_volume;
             if delta.abs() <= self.gain_step {
                 self.smoothed_volume = target_vol;
@@ -693,7 +631,7 @@ impl AudioEngineState {
         self.publish_atomics();
     }
 
-    fn publish_atomics(&self) {
+    fn publish_atomics(&mut self) {
         let is_playing = self.playing && !self.pausing;
         match self.mode {
             PlaybackMode::Loop => {
@@ -701,16 +639,16 @@ impl AudioEngineState {
                     let offset =
                         (self.src_pos / buf.sample_rate.max(1) as f64).clamp(0.0, buf.duration);
                     let pos = loop_offset_to_source_sec(buf, offset);
-                    self.atomics.store_all(
-                        is_playing,
-                        PlaybackMode::Loop,
-                        pos,
-                        offset,
-                        buf.duration,
-                        self.last_cmd_seq,
-                    );
+                    self.writer.publish(EngineSnapshot {
+                        playing: is_playing,
+                        mode: PlaybackMode::Loop,
+                        position_sec: pos,
+                        loop_offset_sec: offset,
+                        loop_duration_sec: buf.duration,
+                        applied_cmd_seq: self.last_cmd_seq,
+                    });
                 } else {
-                    self.atomics.store_idle(self.last_cmd_seq);
+                    self.writer.publish_idle(self.last_cmd_seq);
                 }
             }
             PlaybackMode::Trim => {
@@ -719,20 +657,20 @@ impl AudioEngineState {
                     let pos = (self.src_pos / sr).clamp(self.trim_start_sec, self.trim_end_sec);
                     let offset = (pos - self.trim_start_sec).max(0.0);
                     let dur = (self.trim_end_sec - self.trim_start_sec).max(0.0);
-                    self.atomics.store_all(
-                        is_playing,
-                        PlaybackMode::Trim,
-                        pos,
-                        offset,
-                        dur,
-                        self.last_cmd_seq,
-                    );
+                    self.writer.publish(EngineSnapshot {
+                        playing: is_playing,
+                        mode: PlaybackMode::Trim,
+                        position_sec: pos,
+                        loop_offset_sec: offset,
+                        loop_duration_sec: dur,
+                        applied_cmd_seq: self.last_cmd_seq,
+                    });
                 } else {
-                    self.atomics.store_idle(self.last_cmd_seq);
+                    self.writer.publish_idle(self.last_cmd_seq);
                 }
             }
             PlaybackMode::Idle => {
-                self.atomics.store_idle(self.last_cmd_seq);
+                self.writer.publish_idle(self.last_cmd_seq);
             }
         }
     }
@@ -813,6 +751,7 @@ fn sample_for_output_channel(
 
 #[cfg(test)]
 pub(super) mod tests {
+    use super::super::atomics::PlaybackAtomics;
     use super::*;
 
     pub(in crate::playback) fn make_test_loop(frames: usize) -> Arc<RenderedLoop> {
@@ -890,7 +829,8 @@ pub(super) mod tests {
         let atomics = Arc::new(PlaybackAtomics::new());
         atomics.set_volume(1.0);
         let (garbage_tx, _garbage_rx) = garbage_queue();
-        let mut engine = AudioEngineState::new(48_000.0, 2, Arc::clone(&atomics), garbage_tx);
+        let mut engine =
+            AudioEngineState::new(48_000.0, 2, atomics.create_snapshot_writer(), garbage_tx);
         let loop_buf = Arc::new(RenderedLoop {
             channels: vec![vec![0.5; 4410], vec![-0.5; 4410]],
             sample_rate: 44_100,
@@ -922,8 +862,9 @@ pub(super) mod tests {
     #[test]
     fn empty_buffer_play_loop_audition_seam_and_play_trim_reset_to_idle() {
         let atomics = Arc::new(PlaybackAtomics::new());
-        let (garbage_tx, garbage_rx) = garbage_queue();
-        let mut engine = AudioEngineState::new(48_000.0, 2, Arc::clone(&atomics), garbage_tx);
+        let (garbage_tx, mut garbage_rx) = garbage_queue();
+        let mut engine =
+            AudioEngineState::new(48_000.0, 2, atomics.create_snapshot_writer(), garbage_tx);
         let valid_loop = make_test_loop(4800);
         let empty_loop = make_test_loop(0);
         let empty_audio = make_test_audio(0);
@@ -991,7 +932,8 @@ pub(super) mod tests {
     fn play_loop_resume_maps_elapsed_time_through_the_old_buffers_sample_rate() {
         let atomics = Arc::new(PlaybackAtomics::new());
         let (garbage_tx, _garbage_rx) = garbage_queue();
-        let mut engine = AudioEngineState::new(48_000.0, 2, Arc::clone(&atomics), garbage_tx);
+        let mut engine =
+            AudioEngineState::new(48_000.0, 2, atomics.create_snapshot_writer(), garbage_tx);
 
         // Old loop: 48 kHz, 1.0 s, playhead parked at 0.5 s (frame 24_000).
         let old_buf = Arc::new(RenderedLoop {
@@ -1030,7 +972,7 @@ pub(super) mod tests {
 
     #[test]
     fn garbage_ring_overflow_never_frees_on_rt_thread_and_is_counted() {
-        let (producer, consumer) = garbage_queue();
+        let (mut producer, mut consumer) = garbage_queue();
         let mut weak_refs = Vec::with_capacity(GARBAGE_QUEUE_CAPACITY + 8);
 
         for _ in 0..(GARBAGE_QUEUE_CAPACITY + 8) {
@@ -1067,8 +1009,9 @@ pub(super) mod tests {
     #[test]
     fn retired_arc_buffers_keep_strong_count_until_garbage_queue_drains() {
         let atomics = Arc::new(PlaybackAtomics::new());
-        let (garbage_tx, garbage_rx) = garbage_queue();
-        let mut engine = AudioEngineState::new(48_000.0, 2, Arc::clone(&atomics), garbage_tx);
+        let (garbage_tx, mut garbage_rx) = garbage_queue();
+        let mut engine =
+            AudioEngineState::new(48_000.0, 2, atomics.create_snapshot_writer(), garbage_tx);
 
         let loop1 = make_test_loop(2400);
         let loop2 = make_test_loop(3600);

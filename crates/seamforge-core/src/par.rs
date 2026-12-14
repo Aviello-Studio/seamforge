@@ -1,22 +1,22 @@
-#[cfg(feature = "parallel")]
+#[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
 pub(crate) mod prelude {
     pub use rayon::prelude::*;
 }
 
-#[cfg(not(feature = "parallel"))]
+#[cfg(not(all(feature = "parallel", not(target_arch = "wasm32"))))]
 pub(crate) use seq as prelude;
 
-#[cfg(all(test, feature = "parallel"))]
+#[cfg(all(test, feature = "parallel", not(target_arch = "wasm32")))]
 pub(crate) fn current_num_threads() -> usize {
     rayon::current_num_threads()
 }
 
-#[cfg(all(test, not(feature = "parallel")))]
+#[cfg(all(test, not(all(feature = "parallel", not(target_arch = "wasm32")))))]
 pub(crate) fn current_num_threads() -> usize {
     1
 }
 
-#[cfg(any(not(feature = "parallel"), test))]
+#[cfg(any(not(all(feature = "parallel", not(target_arch = "wasm32"))), test))]
 pub(crate) mod seq {
     pub struct MapInit<I, T, F> {
         iter: I,

@@ -1,3 +1,5 @@
+#![deny(unsafe_code)]
+
 pub mod audio_io;
 mod commands;
 pub(crate) mod decode;
