@@ -18,24 +18,30 @@ import { createRequestSeq } from './requestSeq'
 const VOLUME_STORAGE_KEY = 'seamforge.volume'
 const MUTED_STORAGE_KEY = 'seamforge.muted'
 
-function readSavedVolume(): number {
+function readStorage(key: string): string | null {
   try {
-    const saved = window.localStorage.getItem(VOLUME_STORAGE_KEY)
-    const parsed = saved === null ? Number.NaN : Number(saved)
-    return Number.isFinite(parsed) ? clamp(parsed, 0, 1) : 0.85
+    return window.localStorage.getItem(key)
   } catch {
-    // localStorage may be unavailable in restricted webview contexts.
-    return 0.85
+    return null
   }
 }
 
-function readSavedMuted(): boolean {
+function writeStorage(key: string, value: string): void {
   try {
-    return window.localStorage.getItem(MUTED_STORAGE_KEY) === '1'
+    window.localStorage.setItem(key, value)
   } catch {
-    // localStorage may be unavailable in restricted webview contexts.
-    return false
+    // Ignore storage quota or restricted-context failures.
   }
+}
+
+function readSavedVolume(): number {
+  const saved = readStorage(VOLUME_STORAGE_KEY)
+  const parsed = saved === null ? Number.NaN : Number(saved)
+  return Number.isFinite(parsed) ? clamp(parsed, 0, 1) : 0.85
+}
+
+function readSavedMuted(): boolean {
+  return readStorage(MUTED_STORAGE_KEY) === '1'
 }
 
 // Matches Rust playback::engine::MAX_AUDITION_DURATION_FRAC (0.45).
@@ -153,19 +159,11 @@ export function usePlaybackTransport(options: PlaybackTransportOptions): Playbac
   // Volume sync runs on mount and slider ticks; ignore backend errors when audio is unavailable.
   useEffect(() => {
     void setPlaybackVolume(muted ? 0 : volume).catch(() => undefined)
-    try {
-      window.localStorage.setItem(VOLUME_STORAGE_KEY, volume.toFixed(2))
-    } catch {
-      // Ignore storage quota or restricted-context failures.
-    }
+    writeStorage(VOLUME_STORAGE_KEY, volume.toFixed(2))
   }, [muted, volume])
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(MUTED_STORAGE_KEY, muted ? '1' : '0')
-    } catch {
-      // Ignore storage quota or restricted-context failures.
-    }
+    writeStorage(MUTED_STORAGE_KEY, muted ? '1' : '0')
   }, [muted])
 
   // Poll playhead into refs so playback does not re-render the app on every tick.
@@ -207,6 +205,11 @@ export function usePlaybackTransport(options: PlaybackTransportOptions): Playbac
     }
   }, [isPlaying])
 
+  const ensureSeamSynced = async (opts: PlaybackTransportOptions): Promise<boolean> => {
+    if (!opts.isSeamRenderPending()) return true
+    return opts.syncSeamNow(opts.start, opts.end, opts.effectiveCrossfadeMs, opts.curve)
+  }
+
   const handleTogglePlay = useCallback(async () => {
     const opts = optionsRef.current
     if (!opts.hasAudio) return
@@ -214,16 +217,7 @@ export function usePlaybackTransport(options: PlaybackTransportOptions): Playbac
       if (isPlaying && playbackMode === 'loop') {
         applyPlaybackState(await pausePlayback())
       } else {
-        // Preview-only boundary syncs leave the committed render stale; finish it before playing.
-        if (opts.isSeamRenderPending()) {
-          const synced = await opts.syncSeamNow(
-            opts.start,
-            opts.end,
-            opts.effectiveCrossfadeMs,
-            opts.curve,
-          )
-          if (!synced) return
-        }
+        if (!(await ensureSeamSynced(opts))) return
         const from =
           playheadRef.current >= opts.start && playheadRef.current < opts.end
             ? playheadRef.current
@@ -239,16 +233,7 @@ export function usePlaybackTransport(options: PlaybackTransportOptions): Playbac
     const opts = optionsRef.current
     if (!opts.hasAudio) return
     try {
-      // Preview-only boundary syncs leave the committed render stale; finish it before auditioning.
-      if (opts.isSeamRenderPending()) {
-        const synced = await opts.syncSeamNow(
-          opts.start,
-          opts.end,
-          opts.effectiveCrossfadeMs,
-          opts.curve,
-        )
-        if (!synced) return
-      }
+      if (!(await ensureSeamSynced(opts))) return
       applyPlaybackState(await auditionSeam(DEFAULT_AUDITION_LEAD_SEC))
       opts.onAuditionSuccess()
     } catch (error) {

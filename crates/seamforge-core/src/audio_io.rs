@@ -496,14 +496,12 @@ fn prepare_loop_export<'a>(
     })
 }
 
-pub fn export_loop_audio(
-    output_path: &Path,
-    active: Option<&AudioData>,
-    rendered: Option<&RenderedLoop>,
-    format: WavFormat,
-    mode: ExportMode,
+fn emit_prepared_export<K>(
+    prepared: PreparedExport<'_>,
+    single_target: K,
+    split_targets: impl FnOnce() -> (K, K),
+    mut emit: impl FnMut(&K, &[Vec<f32>], Option<(u64, u64)>) -> Result<String, AppError>,
 ) -> Result<ExportResult, AppError> {
-    let prepared = prepare_loop_export(active, rendered, mode)?;
     let sample_rate = prepared.sample_rate;
     let loop_len = prepared.loop_length_samples;
 
@@ -512,10 +510,13 @@ pub fn export_loop_audio(
             channels,
             loop_start_sample,
         } => {
-            export_wav(output_path, &channels, sample_rate, format)?;
-            append_wav_loop_metadata(output_path, sample_rate, loop_start_sample, loop_len)?;
+            let label = emit(
+                &single_target,
+                &channels,
+                Some((loop_start_sample, loop_len)),
+            )?;
             Ok(ExportResult {
-                files: vec![output_path.to_string_lossy().to_string()],
+                files: vec![label],
                 loop_start_sample,
                 loop_length_samples: loop_len,
                 sample_rate,
@@ -526,18 +527,12 @@ pub fn export_loop_audio(
             loop_channels,
             loop_start_sample,
         } => {
-            let (intro_path, loop_path) = derive_split_export_paths(output_path);
+            let (intro_target, loop_target) = split_targets();
             let mut files = Vec::with_capacity(2);
-
             if let Some(intro) = intro_channels {
-                export_wav(&intro_path, &intro, sample_rate, format)?;
-                files.push(intro_path.to_string_lossy().to_string());
+                files.push(emit(&intro_target, &intro, None)?);
             }
-
-            export_wav(&loop_path, loop_channels, sample_rate, format)?;
-            append_wav_loop_metadata(&loop_path, sample_rate, 0, loop_len)?;
-            files.push(loop_path.to_string_lossy().to_string());
-
+            files.push(emit(&loop_target, loop_channels, Some((0, loop_len)))?);
             Ok(ExportResult {
                 files,
                 loop_start_sample,
@@ -546,6 +541,29 @@ pub fn export_loop_audio(
             })
         }
     }
+}
+
+pub fn export_loop_audio(
+    output_path: &Path,
+    active: Option<&AudioData>,
+    rendered: Option<&RenderedLoop>,
+    format: WavFormat,
+    mode: ExportMode,
+) -> Result<ExportResult, AppError> {
+    let prepared = prepare_loop_export(active, rendered, mode)?;
+    let sample_rate = prepared.sample_rate;
+    emit_prepared_export(
+        prepared,
+        output_path.to_path_buf(),
+        || derive_split_export_paths(output_path),
+        |path, channels, loop_tags| {
+            export_wav(path, channels, sample_rate, format)?;
+            if let Some((loop_start, loop_len)) = loop_tags {
+                append_wav_loop_metadata(path, sample_rate, loop_start, loop_len)?;
+            }
+            Ok(path.to_string_lossy().to_string())
+        },
+    )
 }
 
 pub fn export_loop_bytes(
@@ -557,56 +575,21 @@ pub fn export_loop_bytes(
 ) -> Result<(ExportResult, Vec<Vec<u8>>), AppError> {
     let prepared = prepare_loop_export(active, rendered, mode)?;
     let sample_rate = prepared.sample_rate;
-    let loop_len = prepared.loop_length_samples;
-
-    match prepared.kind {
-        PreparedExportKind::SingleTagged {
-            channels,
-            loop_start_sample,
-        } => {
-            let mut bytes = export_wav_bytes(&channels, sample_rate, format)?;
-            append_wav_loop_metadata_bytes(&mut bytes, sample_rate, loop_start_sample, loop_len)?;
-            Ok((
-                ExportResult {
-                    files: vec![output_name.to_string()],
-                    loop_start_sample,
-                    loop_length_samples: loop_len,
-                    sample_rate,
-                },
-                vec![bytes],
-            ))
-        }
-        PreparedExportKind::Split {
-            intro_channels,
-            loop_channels,
-            loop_start_sample,
-        } => {
-            let (intro_name, loop_name) = derive_split_export_names(output_name);
-            let mut files = Vec::with_capacity(2);
-            let mut payloads = Vec::with_capacity(2);
-
-            if let Some(intro) = intro_channels {
-                let intro_bytes = export_wav_bytes(&intro, sample_rate, format)?;
-                files.push(intro_name);
-                payloads.push(intro_bytes);
+    let mut payloads = Vec::with_capacity(2);
+    let result = emit_prepared_export(
+        prepared,
+        output_name.to_string(),
+        || derive_split_export_names(output_name),
+        |name, channels, loop_tags| {
+            let mut bytes = export_wav_bytes(channels, sample_rate, format)?;
+            if let Some((loop_start, loop_len)) = loop_tags {
+                append_wav_loop_metadata_bytes(&mut bytes, sample_rate, loop_start, loop_len)?;
             }
-
-            let mut loop_bytes = export_wav_bytes(loop_channels, sample_rate, format)?;
-            append_wav_loop_metadata_bytes(&mut loop_bytes, sample_rate, 0, loop_len)?;
-            files.push(loop_name);
-            payloads.push(loop_bytes);
-
-            Ok((
-                ExportResult {
-                    files,
-                    loop_start_sample,
-                    loop_length_samples: loop_len,
-                    sample_rate,
-                },
-                payloads,
-            ))
-        }
-    }
+            payloads.push(bytes);
+            Ok(name.clone())
+        },
+    )?;
+    Ok((result, payloads))
 }
 
 #[inline]

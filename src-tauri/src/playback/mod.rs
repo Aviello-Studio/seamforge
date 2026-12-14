@@ -12,7 +12,7 @@ use seamforge_core::model::AudioData;
 
 pub use self::atomics::{PlaybackMode, PlaybackState};
 
-use self::atomics::PlaybackAtomics;
+use self::atomics::{EngineSnapshot, PlaybackAtomics};
 use self::device::create_output_stream;
 use self::engine::{
     CallbackCommand, GARBAGE_QUEUE_CAPACITY, LoopTiming, SequencedCommand, compute_audition_offset,
@@ -29,32 +29,9 @@ enum ControllerCommand {
     Shutdown,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct PendingState {
-    seq: u64,
-    playing: bool,
-    mode: PlaybackMode,
-    position_sec: f64,
-    loop_offset_sec: f64,
-    loop_duration_sec: f64,
-}
-
-impl PendingState {
-    fn idle(seq: u64) -> Self {
-        Self {
-            seq,
-            playing: false,
-            mode: PlaybackMode::Idle,
-            position_sec: 0.0,
-            loop_offset_sec: 0.0,
-            loop_duration_sec: 0.0,
-        }
-    }
-}
-
 #[derive(Default)]
 struct ControllerMirror {
-    pending: Option<PendingState>,
+    pending: Option<EngineSnapshot>,
     loop_timing: Option<LoopTiming>,
     trim_range: Option<(f64, f64)>,
 }
@@ -108,43 +85,21 @@ impl PlaybackController {
         }
     }
 
-    fn set_pending(&self, state: PendingState) {
-        if let Ok(mut mirror) = self.mirror.lock() {
-            mirror.pending = Some(state);
-        }
+    fn with_mirror<R>(&self, f: impl FnOnce(&mut ControllerMirror) -> R) -> Option<R> {
+        self.mirror.lock().ok().map(|mut guard| f(&mut guard))
     }
 
-    fn set_loop_timing(&self, timing: Option<LoopTiming>) {
-        if let Ok(mut mirror) = self.mirror.lock() {
-            mirror.loop_timing = timing;
-        }
-    }
-
-    fn set_trim_range(&self, range: Option<(f64, f64)>) {
-        if let Ok(mut mirror) = self.mirror.lock() {
-            mirror.trim_range = range;
-        }
-    }
-
-    fn clear_pending(&self) {
-        if let Ok(mut mirror) = self.mirror.lock() {
-            mirror.pending = None;
-        }
-    }
-
-    fn clear_mirror(&self) {
-        if let Ok(mut mirror) = self.mirror.lock() {
-            mirror.pending = None;
-            mirror.loop_timing = None;
-            mirror.trim_range = None;
+    fn dispatch_with_pending(&self, command: CallbackCommand, mut next: EngineSnapshot) {
+        if let Some(seq) = self.send(command) {
+            next.applied_cmd_seq = seq;
+            self.with_mirror(|m| m.pending = Some(next));
         }
     }
 
     fn compute_optimistic_seek(&self, current: &PlaybackState, clamped_pos: f64) -> (f64, f64) {
-        let (loop_timing, trim_range) = match self.mirror.lock() {
-            Ok(mirror) => (mirror.loop_timing, mirror.trim_range),
-            Err(_) => (None, None),
-        };
+        let (loop_timing, trim_range) = self
+            .with_mirror(|m| (m.loop_timing, m.trim_range))
+            .unwrap_or((None, None));
 
         match current.mode {
             PlaybackMode::Loop => {
@@ -184,7 +139,7 @@ impl PlaybackController {
         })) {
             Ok(()) => Some(seq),
             Err(_) => {
-                self.clear_pending();
+                self.with_mirror(|m| m.pending = None);
                 self.atomics
                     .mark_unavailable_if_no_error("Audio controller thread is not running");
                 None
@@ -195,13 +150,13 @@ impl PlaybackController {
     pub fn get_state(&self) -> PlaybackState {
         let (snap, applied_seq) = self.atomics.snapshot_with_seq();
         if !snap.audio_available {
-            self.clear_pending();
+            self.with_mirror(|m| m.pending = None);
             return snap;
         }
         if let Ok(mut mirror) = self.mirror.lock()
             && let Some(expected) = mirror.pending
         {
-            if applied_seq >= expected.seq {
+            if applied_seq >= expected.applied_cmd_seq {
                 mirror.pending = None;
             } else {
                 return PlaybackState {
@@ -224,18 +179,19 @@ impl PlaybackController {
         start_from_sec: Option<f64>,
     ) -> PlaybackState {
         if !self.atomics.is_audio_available() {
-            self.clear_pending();
+            self.with_mirror(|m| m.pending = None);
             return self.atomics.snapshot();
         }
         let loop_frames = buffer.channels.first().map_or(0, Vec::len);
         if loop_frames == 0 || buffer.sample_rate == 0 {
-            self.set_loop_timing(None);
-            if let Some(seq) = self.send(CallbackCommand::PlayLoop {
-                buffer,
-                start_from_sec,
-            }) {
-                self.set_pending(PendingState::idle(seq));
-            }
+            self.with_mirror(|m| m.loop_timing = None);
+            self.dispatch_with_pending(
+                CallbackCommand::PlayLoop {
+                    buffer,
+                    start_from_sec,
+                },
+                EngineSnapshot::idle(0),
+            );
             return self.get_state();
         }
         let timing = LoopTiming::from_rendered(&buffer);
@@ -250,22 +206,22 @@ impl PlaybackController {
                 }
             }
         };
-        let pos_sec = timing.offset_to_source_sec(offset);
         let duration = buffer.duration;
-        self.set_loop_timing(Some(timing));
-        if let Some(seq) = self.send(CallbackCommand::PlayLoop {
-            buffer,
-            start_from_sec,
-        }) {
-            self.set_pending(PendingState {
-                seq,
+        self.with_mirror(|m| m.loop_timing = Some(timing));
+        self.dispatch_with_pending(
+            CallbackCommand::PlayLoop {
+                buffer,
+                start_from_sec,
+            },
+            EngineSnapshot {
                 playing: true,
                 mode: PlaybackMode::Loop,
-                position_sec: pos_sec,
+                position_sec: timing.offset_to_source_sec(offset),
                 loop_offset_sec: offset,
                 loop_duration_sec: duration,
-            });
-        }
+                applied_cmd_seq: 0,
+            },
+        );
         self.get_state()
     }
 
@@ -274,81 +230,78 @@ impl PlaybackController {
         let loop_frames = buffer.channels.first().map_or(0, Vec::len);
         let valid = loop_frames > 0 && buffer.sample_rate > 0;
         let timing = valid.then(|| LoopTiming::from_rendered(&buffer));
-        self.set_loop_timing(timing);
+        self.with_mirror(|m| m.loop_timing = timing);
 
         let next_pending = if current.mode == PlaybackMode::Loop {
             if !valid {
-                PendingState::idle(0)
+                EngineSnapshot::idle(0)
             } else {
                 let offset = if buffer.duration > 0.0 {
                     current.loop_offset_sec.rem_euclid(buffer.duration)
                 } else {
                     0.0
                 };
-                let pos = loop_offset_to_source_sec(&buffer, offset);
-                PendingState {
-                    seq: 0,
+                EngineSnapshot {
                     playing: current.playing,
                     mode: PlaybackMode::Loop,
-                    position_sec: pos,
+                    position_sec: loop_offset_to_source_sec(&buffer, offset),
                     loop_offset_sec: offset,
                     loop_duration_sec: buffer.duration,
+                    applied_cmd_seq: 0,
                 }
             }
         } else {
-            PendingState {
-                seq: 0,
+            EngineSnapshot {
                 playing: current.playing,
                 mode: current.mode,
                 position_sec: current.position_sec,
                 loop_offset_sec: current.loop_offset_sec,
                 loop_duration_sec: buffer.duration,
+                applied_cmd_seq: 0,
             }
         };
-        if let Some(seq) = self.send(CallbackCommand::UpdateLoopBuffer { buffer })
-            && current.audio_available
-        {
-            self.set_pending(PendingState {
-                seq,
-                ..next_pending
-            });
+        if current.audio_available {
+            self.dispatch_with_pending(CallbackCommand::UpdateLoopBuffer { buffer }, next_pending);
+        } else {
+            let _ = self.send(CallbackCommand::UpdateLoopBuffer { buffer });
         }
     }
 
     pub fn audition_seam(&self, buffer: Arc<RenderedLoop>, lead_seconds: f64) -> PlaybackState {
         if !self.atomics.is_audio_available() {
-            self.clear_pending();
+            self.with_mirror(|m| m.pending = None);
             return self.atomics.snapshot();
         }
         let loop_frames = buffer.channels.first().map_or(0, Vec::len);
         if loop_frames == 0 || buffer.sample_rate == 0 {
-            self.set_loop_timing(None);
-            if let Some(seq) = self.send(CallbackCommand::AuditionSeam {
-                buffer,
-                lead_seconds,
-            }) {
-                self.set_pending(PendingState::idle(seq));
-            }
+            self.with_mirror(|m| m.loop_timing = None);
+            self.dispatch_with_pending(
+                CallbackCommand::AuditionSeam {
+                    buffer,
+                    lead_seconds,
+                },
+                EngineSnapshot::idle(0),
+            );
             return self.get_state();
         }
         let timing = LoopTiming::from_rendered(&buffer);
         let offset = compute_audition_offset(&buffer, lead_seconds);
-        let pos = timing.offset_to_source_sec(offset);
         let duration = buffer.duration;
-        self.set_loop_timing(Some(timing));
-        if let Some(seq) = self.send(CallbackCommand::AuditionSeam {
-            buffer,
-            lead_seconds,
-        }) {
-            self.set_pending(PendingState {
-                seq,
+        self.with_mirror(|m| m.loop_timing = Some(timing));
+        self.dispatch_with_pending(
+            CallbackCommand::AuditionSeam {
+                buffer,
+                lead_seconds,
+            },
+            EngineSnapshot {
                 playing: true,
                 mode: PlaybackMode::Loop,
-                position_sec: pos,
+                position_sec: timing.offset_to_source_sec(offset),
                 loop_offset_sec: offset,
                 loop_duration_sec: duration,
-            });
-        }
+                applied_cmd_seq: 0,
+            },
+        );
         self.get_state()
     }
 
@@ -360,19 +313,20 @@ impl PlaybackController {
         from_sec: Option<f64>,
     ) -> PlaybackState {
         if !self.atomics.is_audio_available() {
-            self.clear_pending();
+            self.with_mirror(|m| m.pending = None);
             return self.atomics.snapshot();
         }
         if audio.frame_count() == 0 || audio.sample_rate == 0 {
-            self.set_trim_range(None);
-            if let Some(seq) = self.send(CallbackCommand::PlayTrim {
-                audio,
-                start_sec,
-                end_sec,
-                from_sec,
-            }) {
-                self.set_pending(PendingState::idle(seq));
-            }
+            self.with_mirror(|m| m.trim_range = None);
+            self.dispatch_with_pending(
+                CallbackCommand::PlayTrim {
+                    audio,
+                    start_sec,
+                    end_sec,
+                    from_sec,
+                },
+                EngineSnapshot::idle(0),
+            );
             return self.get_state();
         }
         let s = start_sec.clamp(0.0, audio.duration);
@@ -382,38 +336,42 @@ impl PlaybackController {
             Some(f) if f >= s && f < e => f,
             _ => s,
         };
-        self.set_trim_range(Some((s, e)));
-        if let Some(seq) = self.send(CallbackCommand::PlayTrim {
-            audio,
-            start_sec: s,
-            end_sec: e,
-            from_sec,
-        }) {
-            self.set_pending(PendingState {
-                seq,
+        self.with_mirror(|m| m.trim_range = Some((s, e)));
+        self.dispatch_with_pending(
+            CallbackCommand::PlayTrim {
+                audio,
+                start_sec: s,
+                end_sec: e,
+                from_sec,
+            },
+            EngineSnapshot {
                 playing: true,
                 mode: PlaybackMode::Trim,
                 position_sec: pos,
                 loop_offset_sec: (pos - s).max(0.0),
                 loop_duration_sec: dur,
-            });
-        }
+                applied_cmd_seq: 0,
+            },
+        );
         self.get_state()
     }
 
     pub fn pause(&self) -> PlaybackState {
         let current = self.get_state();
-        if let Some(seq) = self.send(CallbackCommand::Pause)
-            && current.audio_available
-        {
-            self.set_pending(PendingState {
-                seq,
-                playing: false,
-                mode: current.mode,
-                position_sec: current.position_sec,
-                loop_offset_sec: current.loop_offset_sec,
-                loop_duration_sec: current.loop_duration_sec,
-            });
+        if current.audio_available {
+            self.dispatch_with_pending(
+                CallbackCommand::Pause,
+                EngineSnapshot {
+                    playing: false,
+                    mode: current.mode,
+                    position_sec: current.position_sec,
+                    loop_offset_sec: current.loop_offset_sec,
+                    loop_duration_sec: current.loop_duration_sec,
+                    applied_cmd_seq: 0,
+                },
+            );
+        } else {
+            let _ = self.send(CallbackCommand::Pause);
         }
         self.get_state()
     }
@@ -425,18 +383,24 @@ impl PlaybackController {
             0.0
         };
         let current = self.get_state();
-        if let Some(seq) = self.send(CallbackCommand::Seek {
-            position_sec: clamped,
-        }) && current.audio_available
-        {
+        if current.audio_available {
             let (next_pos, next_offset) = self.compute_optimistic_seek(&current, clamped);
-            self.set_pending(PendingState {
-                seq,
-                playing: current.playing,
-                mode: current.mode,
-                position_sec: next_pos,
-                loop_offset_sec: next_offset,
-                loop_duration_sec: current.loop_duration_sec,
+            self.dispatch_with_pending(
+                CallbackCommand::Seek {
+                    position_sec: clamped,
+                },
+                EngineSnapshot {
+                    playing: current.playing,
+                    mode: current.mode,
+                    position_sec: next_pos,
+                    loop_offset_sec: next_offset,
+                    loop_duration_sec: current.loop_duration_sec,
+                    applied_cmd_seq: 0,
+                },
+            );
+        } else {
+            let _ = self.send(CallbackCommand::Seek {
+                position_sec: clamped,
             });
         }
         self.get_state()
@@ -447,19 +411,20 @@ impl PlaybackController {
     }
 
     pub fn reset(&self) {
-        self.set_loop_timing(None);
-        self.set_trim_range(None);
-        if let Some(seq) = self.send(CallbackCommand::Reset) {
-            if self.atomics.is_audio_available() {
-                self.set_pending(PendingState::idle(seq));
-            } else {
-                self.clear_pending();
-            }
+        self.with_mirror(|m| {
+            m.loop_timing = None;
+            m.trim_range = None;
+        });
+        if self.atomics.is_audio_available() {
+            self.dispatch_with_pending(CallbackCommand::Reset, EngineSnapshot::idle(0));
+        } else {
+            let _ = self.send(CallbackCommand::Reset);
+            self.with_mirror(|m| m.pending = None);
         }
     }
 
     pub fn shutdown(&self) {
-        self.clear_mirror();
+        self.with_mirror(|m| *m = ControllerMirror::default());
         self.atomics.mark_stopped();
         let _ = self.tx.send(ControllerCommand::Shutdown);
         if let Ok(mut guard) = self.thread_handle.lock()
@@ -630,7 +595,6 @@ fn run_controller_loop_with_factory<E, F>(
 
 #[cfg(test)]
 mod tests {
-    use super::atomics::EngineSnapshot;
     use super::*;
     use crate::error::AppError;
     use crate::playback::engine::tests::{make_test_audio, make_test_loop};
