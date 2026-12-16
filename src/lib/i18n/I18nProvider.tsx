@@ -10,7 +10,9 @@ import {
 import { de } from './locales/de'
 import { en } from './locales/en'
 import { es } from './locales/es'
+import { hi } from './locales/hi'
 import { ja } from './locales/ja'
+import { ko } from './locales/ko'
 import { ru } from './locales/ru'
 import { zh } from './locales/zh'
 import type { I18nContextValue, Locale, TranslationMap } from './types'
@@ -20,6 +22,8 @@ export const TRANSLATIONS: Record<Locale, TranslationMap> = {
   ru,
   zh,
   ja,
+  ko,
+  hi,
   es,
   de,
 }
@@ -30,7 +34,7 @@ export function isSupportedLocale(value: string): value is Locale {
   return Object.hasOwn(TRANSLATIONS, value)
 }
 
-export function detectInitialLocale(): Locale {
+function detectInitialLocale(): Locale {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       const saved = window.localStorage.getItem(STORAGE_KEY)

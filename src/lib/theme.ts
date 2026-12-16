@@ -1,19 +1,15 @@
 export const CANVAS_THEME = {
-  bgInset: '#080a0f',
-  bgWellMid: '#0d111a',
-  bgTopBar: '#12151d',
-  bgRuler: '#0e1118',
+  bgInset: '#0a0c10',
+  bgTopBar: '#12151c',
+  bgRuler: '#0f1218',
 
-  textPrimary: '#f0f3f8',
-  textSecondary: '#a4aec0',
-  textMuted: '#6e788a',
+  textPrimary: '#eef1f6',
+  textMuted: '#848fa4',
 
   accent: '#e89d3e',
-  accentLabel: '#f2c17d',
   accentInk: '#17120a',
   accentFillSoft: 'rgba(232, 157, 62, 0.06)',
   accentTopBarFill: 'rgba(232, 157, 62, 0.18)',
-  accentTopBarLine: 'rgba(232, 157, 62, 0.65)',
 
   seamTail: '#e89d3e',
   seamHead: '#5ba4e5',
@@ -64,9 +60,11 @@ export const CANVAS_THEME = {
   beatLine: 'rgba(240, 243, 248, 0.055)',
   rulerTick: '#323845',
 
-  badgeBg: 'rgba(20, 23, 32, 0.9)',
-  badgeBorder: 'rgba(232, 157, 62, 0.44)',
-  pillBg: 'rgba(20, 23, 32, 0.88)',
+  badgeBg: 'rgba(18, 21, 28, 0.92)',
+  badgeBorder: 'rgba(232, 157, 62, 0.46)',
+  headBadgeBorder: 'rgba(91, 164, 229, 0.56)',
+  tailBadgeBorder: 'rgba(232, 157, 62, 0.56)',
+  pillBg: 'rgba(18, 21, 28, 0.92)',
   pillBorder: 'rgba(241, 244, 249, 0.16)',
 
   playhead: '#ffffff',

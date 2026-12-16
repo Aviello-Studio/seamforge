@@ -7,7 +7,6 @@ export {
   translateAnalysisStage,
 } from './formatters'
 export {
-  detectInitialLocale,
   I18nProvider,
   isSupportedLocale,
   TRANSLATIONS,

@@ -30,15 +30,15 @@ export function ShortcutsDialog({ onClose }: ShortcutsDialogProps) {
     return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [onClose])
 
-  const rows: { keys: string; desc: string }[] = [
-    { keys: 'Space', desc: t.helpRowPlay },
-    { keys: 'S', desc: t.helpRowSeam },
-    { keys: 'M', desc: t.helpRowMute },
-    { keys: '1–8', desc: t.helpRowCandidates },
-    { keys: 'Ctrl+O', desc: t.helpRowOpen },
-    { keys: 'Ctrl+S', desc: t.helpRowExport },
-    { keys: 'Wheel', desc: t.helpRowZoom },
-    { keys: 'Shift+Wheel', desc: t.helpRowPan },
+  const rows: { id: string; keys: string; desc: string }[] = [
+    { id: 'play', keys: t.keySpace, desc: t.helpRowPlay },
+    { id: 'seam', keys: 'S', desc: t.helpRowSeam },
+    { id: 'mute', keys: 'M', desc: t.helpRowMute },
+    { id: 'candidates', keys: '1–8', desc: t.helpRowCandidates },
+    { id: 'open', keys: 'Ctrl+O', desc: t.helpRowOpen },
+    { id: 'export', keys: 'Ctrl+S', desc: t.helpRowExport },
+    { id: 'zoom', keys: t.keyWheel, desc: t.helpRowZoom },
+    { id: 'pan', keys: t.keyShiftWheel, desc: t.helpRowPan },
   ]
 
   return (
@@ -81,7 +81,7 @@ export function ShortcutsDialog({ onClose }: ShortcutsDialogProps) {
           </p>
           <ul className="shortcuts-list">
             {rows.map((row) => (
-              <li key={row.keys} className="shortcuts-row">
+              <li key={row.id} className="shortcuts-row">
                 <kbd className="kbd">{formatShortcutTooltip(row.keys, isMac)}</kbd>
                 <span>{row.desc}</span>
               </li>

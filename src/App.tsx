@@ -1,13 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import {
-  analyzeLoops,
-  cancelAnalysis,
-  onAnalysisProgress,
-  parseBackendError,
-  playLoop,
-  snapToZeroCrossing,
-} from './api/backend'
-import type { AnalysisMode, CrossfadeCurve, LoopCandidate } from './api/types'
+import { useCallback, useState } from 'react'
 import { CandidateSidebar } from './components/CandidateSidebar'
 import { ConfirmDialog } from './components/ConfirmDialog'
 import { EmptyDropzone } from './components/EmptyDropzone'
@@ -17,446 +8,223 @@ import { TitleBar } from './components/TitleBar'
 import { TransportBar } from './components/TransportBar'
 import { TrimModal } from './components/TrimModal'
 import { WaveformCanvas } from './components/WaveformCanvas'
-import { MIN_CROSSFADE_MS, MIN_LOOP_GAP_SEC } from './lib/analysis'
-import { clamp } from './lib/format'
+import { MIN_LOOP_GAP_SEC } from './lib/analysis'
 import { interpolate, useI18n } from './lib/i18n'
-import { createRequestSeq } from './lib/requestSeq'
+import { useAnalysisController } from './lib/useAnalysisController'
 import { useLoopSession } from './lib/useLoopSession'
-import { defaultAuditionPoint, usePlaybackTransport } from './lib/usePlaybackTransport'
+import { usePlaybackTransport } from './lib/usePlaybackTransport'
 import { useProjectFiles } from './lib/useProjectFiles'
 import { useShortcuts } from './lib/useShortcuts'
 import { useStatusBanner } from './lib/useStatusBanner'
 
 function App() {
   const { t } = useI18n()
-
   const [showBeats, setShowBeats] = useState(true)
   const [showShortcuts, setShowShortcuts] = useState(false)
+  const [exportMenuOpen, setExportMenuOpen] = useState(false)
   const { statusText, setStatus, flashStatus } = useStatusBanner()
-  const [snapSeq] = useState(createRequestSeq)
 
-  const handleSeamSyncError = useCallback(
-    (message: string) => {
-      setStatus(`${t.errorSeamRecalcPrefix}: ${message}`)
-    },
-    [setStatus, t.errorSeamRecalcPrefix],
-  )
-
-  const {
-    session,
-    dispatch,
-    candidates,
-    beatTimes,
-    duration,
-    maxCrossfadeMs,
-    effectiveCrossfadeMs,
-    loopDuration,
-    activeSeamMetrics,
-    invalidateSeamSync,
-    nextAnalysisRunId,
-    isCurrentAnalysisRun,
-    syncSeamNow,
-    scheduleSeamSync,
-    isSeamRenderPending,
-    updateBounds,
-    commitBounds,
-  } = useLoopSession(handleSeamSyncError)
-
-  const {
-    audio,
-    pendingAudio,
-    isLoadingFile,
-    loadError,
-    start,
-    end,
-    curve,
-    seamPreview,
-    analyzing,
-    analysisMode,
-    progress,
-    progressStage,
-    analysis,
-    selectedCandidateId,
-  } = session
-
-  const audioRef = useRef(audio)
-  audioRef.current = audio
-
-  const reportPlaybackError = useCallback(
-    (message: string) => {
-      setStatus(`${t.errorPlaybackPrefix}: ${message}`)
-    },
-    [setStatus, t],
-  )
-
-  const reportAuditionError = useCallback(
-    (message: string) => {
-      flashStatus(`${t.errorAuditionPrefix}: ${message}`, 4500)
-    },
-    [flashStatus, t],
-  )
-
-  const reportTrimPreviewError = useCallback(
-    (message: string) => {
-      setStatus(`${t.errorAuditionPrefix}: ${message}`)
-    },
-    [setStatus, t],
-  )
+  const loop = useLoopSession({ setStatus, flashStatus })
+  const { session } = loop
+  const { audio, pendingAudio, start, end, analyzing } = session
 
   const transport = usePlaybackTransport({
     start,
     end,
-    curve,
-    effectiveCrossfadeMs,
-    loopDuration,
+    curve: session.curve,
+    effectiveCrossfadeMs: loop.effectiveCrossfadeMs,
+    loopDuration: loop.loopDuration,
     hasAudio: audio !== null,
-    isSeamRenderPending,
-    syncSeamNow,
-    reportPlaybackError,
-    reportAuditionError,
-    reportTrimPreviewError,
-    onAuditionSuccess: () => setStatus(''),
-  })
-
-  const {
-    isPlaying,
-    playbackMode,
-    audioAvailable,
-    audioError,
-    volume,
-    muted,
-    playheadStore,
-    applyPlaybackState,
-    bumpSeekSeq,
-    resetTransport,
-    handleChangeVolume,
-    handleToggleMute,
-    handleTogglePlay,
-    handleAuditionSeam,
-    handleSeek,
-    handleTrimSeekPreview,
-    handleTrimPlayPreview,
-    handleTrimPausePreview,
-  } = transport
-
-  const {
-    confirmAction,
-    setConfirmAction,
-    isDragging,
-    exportMode,
-    setExportMode,
-    exportFormat,
-    setExportFormat,
-    exporting,
-    handleOpenFile,
-    handleConfirmAction,
-    handleCancelTrim,
-    handleConfirmTrim,
-    handleExport,
-  } = useProjectFiles({
-    audio,
-    pendingAudio,
-    isLoadingFile,
-    analyzing,
-    start,
-    end,
-    effectiveCrossfadeMs,
-    curve,
-    dispatch,
-    playheadStore,
-    nextAnalysisRunId,
-    invalidateSeamSync,
-    isSeamRenderPending,
-    syncSeamNow,
-    bumpSeekSeq,
-    resetTransport,
+    isSeamRenderPending: loop.isSeamRenderPending,
+    syncSeamNow: loop.syncSeamNow,
     setStatus,
     flashStatus,
   })
 
-  const applyCandidate = useCallback(
-    async (candidate: LoopCandidate): Promise<{ ok: boolean; auditionPoint: number }> => {
-      invalidateSeamSync()
-      snapSeq.invalidate()
-      dispatch({ type: 'CANDIDATE_APPLIED', candidate })
-      const ok = await syncSeamNow(
-        candidate.start,
-        candidate.end,
-        candidate.crossfadeMs,
-        candidate.curve,
-      )
-      const auditionPoint = defaultAuditionPoint(candidate.start, candidate.end)
-      if (ok) {
-        bumpSeekSeq()
-        playheadStore.set(auditionPoint, Math.max(0, auditionPoint - candidate.start))
-      }
-      return { ok, auditionPoint }
-    },
-    [bumpSeekSeq, dispatch, invalidateSeamSync, playheadStore, snapSeq, syncSeamNow],
+  const files = useProjectFiles({
+    audio,
+    pendingAudio,
+    isLoadingFile: session.isLoadingFile,
+    analyzing,
+    start,
+    end,
+    effectiveCrossfadeMs: loop.effectiveCrossfadeMs,
+    curve: session.curve,
+    dispatch: loop.dispatch,
+    playheadStore: transport.playheadStore,
+    nextAnalysisRunId: loop.nextAnalysisRunId,
+    invalidateSeamSync: loop.invalidateSeamSync,
+    invalidateSnapSeq: loop.invalidateSnapSeq,
+    isSeamRenderPending: loop.isSeamRenderPending,
+    syncSeamNow: loop.syncSeamNow,
+    bumpSeekSeq: transport.bumpSeekSeq,
+    resetTransport: transport.resetTransport,
+    setStatus,
+    flashStatus,
+  })
+
+  const analysisCtrl = useAnalysisController({
+    audio,
+    analyzing,
+    analysisMode: session.analysisMode,
+    hasAnalysis: session.analysis !== null,
+    dispatch: loop.dispatch,
+    playheadStore: transport.playheadStore,
+    nextAnalysisRunId: loop.nextAnalysisRunId,
+    isCurrentAnalysisRun: loop.isCurrentAnalysisRun,
+    invalidateSeamSync: loop.invalidateSeamSync,
+    invalidateSnapSeq: loop.invalidateSnapSeq,
+    syncSeamNow: loop.syncSeamNow,
+    bumpSeekSeq: transport.bumpSeekSeq,
+    isPlayingNow: transport.isPlayingNow,
+    playLoopFrom: transport.playLoopFrom,
+    setStatus,
+    flashStatus,
+  })
+
+  const isLoopPlaying = transport.isPlaying && transport.playbackMode === 'loop'
+  const boundsSyncMode = isLoopPlaying ? 'commit' : 'preview'
+
+  const handleClearFile = useCallback(
+    () => files.setConfirmAction({ type: 'clear' }),
+    [files.setConfirmAction],
   )
-
-  useEffect(() => {
-    let active = true
-    let unlisten: (() => void) | undefined
-    void onAnalysisProgress((payload) => {
-      if (!active) return
-      dispatch({
-        type: 'ANALYSIS_PROGRESS',
-        progress: payload.progress,
-        stage: payload.stage,
-      })
-    })
-      .then((fn) => {
-        if (!active) fn()
-        else unlisten = fn
-      })
-      .catch(() => undefined)
-    return () => {
-      active = false
-      unlisten?.()
-    }
-  }, [dispatch])
-
-  const handleSelectCandidate = useCallback(
-    async (candidate: LoopCandidate) => {
-      const { ok, auditionPoint } = await applyCandidate(candidate)
-      if (!ok) return
-      if (isPlaying) {
-        try {
-          const state = await playLoop(auditionPoint)
-          applyPlaybackState(state)
-          setStatus('')
-        } catch (error) {
-          setStatus(`${t.errorPlaybackPrefix}: ${parseBackendError(error).message}`)
-        }
-      } else {
-        setStatus('')
-      }
-    },
-    [applyCandidate, applyPlaybackState, isPlaying, setStatus, t],
+  const handleShowHelp = useCallback(() => setShowShortcuts(true), [])
+  const handleToggleBeats = useCallback(() => setShowBeats((prev) => !prev), [])
+  const handleChangeStart = useCallback(
+    (nextStart: number) =>
+      loop.updateBounds(Math.min(nextStart, end - MIN_LOOP_GAP_SEC), end, boundsSyncMode),
+    [boundsSyncMode, end, loop.updateBounds],
   )
-
-  const handleAnalyze = async (modeOverride?: AnalysisMode) => {
-    if (!audio || analyzing) return
-    const effectiveMode = modeOverride ?? analysisMode
-    const runId = nextAnalysisRunId()
-    dispatch({ type: 'ANALYSIS_STARTED', mode: effectiveMode })
-    setStatus(t.statusAnalyzingAudio)
-    try {
-      const result = await analyzeLoops({ mode: effectiveMode })
-      if (!isCurrentAnalysisRun(runId)) return
-      dispatch({ type: 'ANALYSIS_SUCCEEDED', result })
-      if (result.candidates.length > 0) {
-        const { ok } = await applyCandidate(result.candidates[0])
-        if (ok) setStatus('')
-      } else {
-        flashStatus(t.statusNoSeamsFound, 4000)
-      }
-    } catch (error) {
-      if (isCurrentAnalysisRun(runId)) {
-        const parsed = parseBackendError(error)
-        if (parsed.kind === 'cancelled') {
-          setStatus(t.statusAnalysisCancelled)
-        } else {
-          setStatus(`${t.errorAnalysisPrefix}: ${parsed.message}`)
-        }
-      }
-    } finally {
-      if (isCurrentAnalysisRun(runId)) {
-        dispatch({ type: 'ANALYSIS_STOPPED' })
-      }
-    }
-  }
-
-  const handleChangeAnalysisMode = (nextMode: AnalysisMode) => {
-    if (nextMode === analysisMode) return
-    dispatch({ type: 'ANALYSIS_MODE_CHANGED', mode: nextMode })
-    if (audio && analysis !== null && !analyzing) {
-      void handleAnalyze(nextMode)
-    }
-  }
-
-  const handleCancelAnalysis = async () => {
-    nextAnalysisRunId()
-    dispatch({ type: 'ANALYSIS_STOPPED' })
-    try {
-      await cancelAnalysis()
-      setStatus(t.statusAnalysisCancelled)
-    } catch (error) {
-      setStatus(`${t.errorAnalysisPrefix}: ${parseBackendError(error).message}`)
-    }
-  }
-
-  const isLoopPlaying = isPlaying && playbackMode === 'loop'
-
-  const handleChangeStart = (nextStart: number) => {
-    updateBounds(
-      Math.min(nextStart, end - MIN_LOOP_GAP_SEC),
-      end,
-      isLoopPlaying ? 'commit' : 'preview',
-    )
-  }
-
-  const handleChangeEnd = (nextEnd: number) => {
-    updateBounds(
-      start,
-      Math.max(nextEnd, start + MIN_LOOP_GAP_SEC),
-      isLoopPlaying ? 'commit' : 'preview',
-    )
-  }
-
-  const handleSnapBoundary = async (which: 'start' | 'end') => {
-    const capturedAudio = audio
-    if (!capturedAudio) return
-    const reqId = snapSeq.next()
-    try {
-      const snapped = await snapToZeroCrossing(which === 'start' ? start : end, which === 'end')
-      if (!snapSeq.isCurrent(reqId) || audioRef.current !== capturedAudio) return
-      const nextStart = which === 'start' ? Math.min(snapped, end - MIN_LOOP_GAP_SEC) : start
-      const nextEnd = which === 'end' ? Math.max(snapped, start + MIN_LOOP_GAP_SEC) : end
-      commitBounds(nextStart, nextEnd)
-      flashStatus(t.statusSnappedZeroCrossing, 2200)
-    } catch (error) {
-      if (snapSeq.isCurrent(reqId) && audioRef.current === capturedAudio) {
-        flashStatus(`${t.errorSnapPrefix}: ${parseBackendError(error).message}`, 4000)
-      }
-    }
-  }
-
-  const handleChangeCrossfade = (ms: number) => {
-    const clamped = clamp(ms, MIN_CROSSFADE_MS, maxCrossfadeMs)
-    dispatch({ type: 'CROSSFADE_CHANGED', crossfadeMs: clamped })
-    scheduleSeamSync(start, end, clamped, curve)
-  }
-
-  const handleCommitCrossfade = (ms: number) => {
-    const clamped = clamp(ms, MIN_CROSSFADE_MS, maxCrossfadeMs)
-    void syncSeamNow(start, end, clamped, curve)
-  }
-
-  const handleChangeCurve = (nextCurve: CrossfadeCurve) => {
-    if (nextCurve === curve) return
-    dispatch({ type: 'CURVE_CHANGED', curve: nextCurve })
-    void syncSeamNow(start, end, effectiveCrossfadeMs, nextCurve)
-  }
+  const handleChangeEnd = useCallback(
+    (nextEnd: number) =>
+      loop.updateBounds(start, Math.max(nextEnd, start + MIN_LOOP_GAP_SEC), boundsSyncMode),
+    [boundsSyncMode, loop.updateBounds, start],
+  )
+  const handleAnalyzeClick = useCallback(() => {
+    void analysisCtrl.handleAnalyze()
+  }, [analysisCtrl.handleAnalyze])
 
   useShortcuts({
-    blocked: Boolean(pendingAudio) || confirmAction !== null || showShortcuts,
+    blocked:
+      Boolean(pendingAudio) || files.confirmAction !== null || showShortcuts || exportMenuOpen,
     hasAudio: audio !== null,
-    candidates,
-    openFile: () => void handleOpenFile(),
-    exportLoop: () => void handleExport(),
-    togglePlay: () => void handleTogglePlay(),
-    auditionSeam: () => void handleAuditionSeam(),
-    toggleMute: handleToggleMute,
-    selectCandidate: (candidate) => void handleSelectCandidate(candidate),
-    openHelp: () => setShowShortcuts(true),
+    candidates: loop.candidates,
+    openFile: files.handleOpenFile,
+    exportLoop: files.handleExport,
+    togglePlay: transport.handleTogglePlay,
+    auditionSeam: transport.handleAuditionSeam,
+    toggleMute: transport.handleToggleMute,
+    selectCandidate: analysisCtrl.handleSelectCandidate,
+    openHelp: handleShowHelp,
   })
 
   return (
-    <div className={`app-shell ${isDragging ? 'is-dragging' : ''}`}>
+    <div className={`app-shell ${files.isDragging ? 'is-dragging' : ''}`}>
       <TitleBar
         audio={audio}
-        onOpenFile={() => void handleOpenFile()}
-        onClearFile={() => setConfirmAction({ type: 'clear' })}
-        onShowHelp={() => setShowShortcuts(true)}
-        disabled={isLoadingFile}
+        onOpenFile={files.handleOpenFile}
+        onClearFile={handleClearFile}
+        onShowHelp={handleShowHelp}
+        disabled={session.isLoadingFile}
       />
 
       {!audio ? (
         <main className="workspace workspace--empty">
           <EmptyDropzone
-            isDragging={isDragging}
-            isLoading={isLoadingFile}
-            errorMessage={loadError}
-            onOpenFile={() => void handleOpenFile()}
+            isDragging={files.isDragging}
+            isLoading={session.isLoadingFile}
+            errorMessage={session.loadError}
+            onOpenFile={files.handleOpenFile}
           />
         </main>
       ) : (
         <>
           <main className="workspace">
+            <h1 className="sr-only">{t.workspaceHeading}</h1>
             <div className="workspace-main">
               <WaveformCanvas
                 peaks={audio.peaks}
-                duration={duration}
+                duration={loop.duration}
                 start={start}
                 end={end}
-                crossfadeMs={effectiveCrossfadeMs}
-                playheadStore={playheadStore}
-                beatTimes={beatTimes}
-                beatsPerBar={analysis?.beatsPerBar ?? null}
-                downbeatOffset={analysis?.downbeatOffset ?? 0}
-                regime={analysis?.regime ?? null}
+                crossfadeMs={loop.effectiveCrossfadeMs}
+                playheadStore={transport.playheadStore}
+                beatTimes={loop.beatTimes}
+                beatsPerBar={session.analysis?.beatsPerBar ?? null}
+                downbeatOffset={session.analysis?.downbeatOffset ?? 0}
+                regime={session.analysis?.regime ?? null}
                 showBeats={showBeats}
                 disabled={analyzing}
-                onChangeBounds={updateBounds}
-                onCommitBounds={commitBounds}
-                onSeek={(timeSec) => void handleSeek(timeSec)}
-                onToggleBeats={() => setShowBeats((prev) => !prev)}
+                onChangeBounds={loop.updateBounds}
+                onCommitBounds={loop.commitBounds}
+                onSeek={transport.handleSeek}
+                onToggleBeats={handleToggleBeats}
               />
 
               <SeamInspector
-                preview={seamPreview}
-                seamMetrics={activeSeamMetrics}
+                preview={session.seamPreview}
+                seamMetrics={loop.activeSeamMetrics}
                 start={start}
                 end={end}
-                duration={duration}
-                crossfadeMs={effectiveCrossfadeMs}
-                curve={curve}
+                duration={loop.duration}
+                crossfadeMs={loop.effectiveCrossfadeMs}
+                curve={session.curve}
                 disabled={analyzing}
                 onChangeStart={handleChangeStart}
                 onChangeEnd={handleChangeEnd}
-                onSnapBoundary={(which) => void handleSnapBoundary(which)}
-                onChangeCrossfade={handleChangeCrossfade}
-                onCommitCrossfade={handleCommitCrossfade}
-                onChangeCurve={handleChangeCurve}
+                onSnapBoundary={loop.handleSnapBoundary}
+                onChangeCrossfade={loop.handleChangeCrossfade}
+                onCommitCrossfade={loop.handleCommitCrossfade}
+                onChangeCurve={loop.handleChangeCurve}
               />
             </div>
 
             <aside className="workspace-sidebar">
               <CandidateSidebar
-                candidates={candidates}
-                selectedId={selectedCandidateId}
+                candidates={loop.candidates}
+                selectedId={session.selectedCandidateId}
                 analyzing={analyzing}
-                progress={progress}
-                progressStage={progressStage}
-                bpm={analysis?.bpm ?? null}
-                beatsPerBar={analysis?.beatsPerBar ?? null}
-                analysisMode={analysisMode}
-                regime={analysis?.regime ?? null}
-                meterConfidence={analysis?.meterConfidence ?? null}
-                bpmConfidence={analysis?.bpmConfidence ?? null}
-                onChangeAnalysisMode={handleChangeAnalysisMode}
-                onAnalyze={() => void handleAnalyze()}
-                onCancelAnalysis={() => void handleCancelAnalysis()}
-                onSelectCandidate={(candidate) => void handleSelectCandidate(candidate)}
+                progress={session.progress}
+                progressStage={session.progressStage}
+                bpm={session.analysis?.bpm ?? null}
+                beatsPerBar={session.analysis?.beatsPerBar ?? null}
+                analysisMode={session.analysisMode}
+                regime={session.analysis?.regime ?? null}
+                meterConfidence={session.analysis?.meterConfidence ?? null}
+                bpmConfidence={session.analysis?.bpmConfidence ?? null}
+                onChangeAnalysisMode={analysisCtrl.handleChangeAnalysisMode}
+                onAnalyze={handleAnalyzeClick}
+                onCancelAnalysis={analysisCtrl.handleCancelAnalysis}
+                onSelectCandidate={analysisCtrl.handleSelectCandidate}
               />
             </aside>
           </main>
 
           <TransportBar
             isPlaying={isLoopPlaying}
-            audioAvailable={audioAvailable}
-            audioError={audioError}
-            playheadStore={playheadStore}
+            audioAvailable={transport.audioAvailable}
+            audioError={transport.audioError}
+            playheadStore={transport.playheadStore}
             start={start}
             end={end}
-            loopDuration={loopDuration}
-            volume={volume}
-            muted={muted}
-            exportMode={exportMode}
-            exportFormat={exportFormat}
-            exporting={exporting}
+            loopDuration={loop.loopDuration}
+            volume={transport.volume}
+            muted={transport.muted}
+            exportMode={files.exportMode}
+            exportFormat={files.exportFormat}
+            exporting={files.exporting}
             disabled={analyzing}
             statusText={statusText}
-            onTogglePlay={() => void handleTogglePlay()}
-            onAuditionSeam={() => void handleAuditionSeam()}
-            onSeek={(timeSec) => void handleSeek(timeSec)}
-            onChangeVolume={handleChangeVolume}
-            onToggleMute={handleToggleMute}
-            onChangeExportMode={setExportMode}
-            onChangeExportFormat={setExportFormat}
-            onExport={() => void handleExport()}
+            onTogglePlay={transport.handleTogglePlay}
+            onAuditionSeam={transport.handleAuditionSeam}
+            onSeek={transport.handleSeek}
+            onChangeVolume={transport.handleChangeVolume}
+            onToggleMute={transport.handleToggleMute}
+            onChangeExportMode={files.setExportMode}
+            onChangeExportFormat={files.setExportFormat}
+            onExport={files.handleExport}
+            onExportMenuOpenChange={setExportMenuOpen}
           />
         </>
       )}
@@ -464,48 +232,48 @@ function App() {
       {pendingAudio && (
         <TrimModal
           pending={pendingAudio}
-          isPlaying={isPlaying && playbackMode === 'trim'}
-          playheadStore={playheadStore}
-          volume={volume}
-          muted={muted}
-          shortcutsDisabled={Boolean(confirmAction)}
-          onChangeVolume={handleChangeVolume}
-          onToggleMute={handleToggleMute}
-          onPlayPreview={(s, e, from) => void handleTrimPlayPreview(s, e, from)}
-          onPausePreview={() => void handleTrimPausePreview()}
-          onSeekPreview={handleTrimSeekPreview}
-          onCancel={() => void handleCancelTrim()}
-          onConfirm={(s, e) => void handleConfirmTrim(s, e)}
+          isPlaying={transport.isPlaying && transport.playbackMode === 'trim'}
+          playheadStore={transport.playheadStore}
+          volume={transport.volume}
+          muted={transport.muted}
+          shortcutsDisabled={Boolean(files.confirmAction)}
+          onChangeVolume={transport.handleChangeVolume}
+          onToggleMute={transport.handleToggleMute}
+          onPlayPreview={(s, e, from) => void transport.handleTrimPlayPreview(s, e, from)}
+          onPausePreview={() => void transport.handleTrimPausePreview()}
+          onSeekPreview={transport.handleTrimSeekPreview}
+          onCancel={() => void files.handleCancelTrim()}
+          onConfirm={(s, e) => void files.handleConfirmTrim(s, e)}
         />
       )}
 
-      {confirmAction && (
+      {files.confirmAction && (
         <ConfirmDialog
-          title={confirmAction.type === 'clear' ? t.confirmClearTitle : t.confirmReplaceTitle}
+          title={files.confirmAction.type === 'clear' ? t.confirmClearTitle : t.confirmReplaceTitle}
           description={
-            confirmAction.type === 'clear'
+            files.confirmAction.type === 'clear'
               ? interpolate(t.confirmClearDesc, { fileName: audio?.fileName ?? '' })
               : interpolate(t.confirmReplaceDesc, {
                   fileName: audio?.fileName ?? pendingAudio?.fileName ?? '',
                 })
           }
           detail={
-            confirmAction.type === 'replace'
-              ? interpolate(t.confirmReplaceDetail, { fileName: confirmAction.fileName })
+            files.confirmAction.type === 'replace'
+              ? interpolate(t.confirmReplaceDetail, { fileName: files.confirmAction.fileName })
               : undefined
           }
           confirmLabel={
-            confirmAction.type === 'clear' ? t.confirmClearAction : t.confirmReplaceAction
+            files.confirmAction.type === 'clear' ? t.confirmClearAction : t.confirmReplaceAction
           }
-          danger={confirmAction.type === 'clear'}
-          onCancel={() => setConfirmAction(null)}
-          onConfirm={() => void handleConfirmAction()}
+          danger={files.confirmAction.type === 'clear'}
+          onCancel={() => files.setConfirmAction(null)}
+          onConfirm={() => void files.handleConfirmAction()}
         />
       )}
 
       {showShortcuts && <ShortcutsDialog onClose={() => setShowShortcuts(false)} />}
 
-      {isDragging && audio && (
+      {files.isDragging && audio && (
         <div className="drop-overlay" aria-hidden="true">
           <div className="drop-overlay-card">{t.dropOverlayText}</div>
         </div>

@@ -13,7 +13,7 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 
 use seamforge_core::error::AppError;
-use seamforge_core::model::{AudioData, finite_or_zero, path_metadata};
+use seamforge_core::model::{AudioData, path_metadata};
 
 const MAX_PREALLOC_SAMPLES: u64 = 20_000_000;
 const MAX_CONSECUTIVE_DECODE_ERRORS: usize = 64;
@@ -167,7 +167,7 @@ pub(super) fn decode_with_symphonia(
 
         for (idx, ch) in channels.iter_mut().enumerate() {
             let plane = &planar[idx % decoded_channels];
-            ch.extend(plane.iter().copied().map(finite_or_zero));
+            ch.extend_from_slice(plane);
         }
     }
 
@@ -177,18 +177,15 @@ pub(super) fn decode_with_symphonia(
         ));
     }
 
-    let duration = channels[0].len() as f64 / sample_rate as f64;
     let (file_name, file_path, format_label) = path_metadata(path, "audio", "AUDIO");
-
-    Ok(AudioData {
+    AudioData::from_planar(
         channels,
         sample_rate,
-        duration,
         file_name,
         file_path,
-        bit_depth,
         format_label,
-    })
+        bit_depth,
+    )
 }
 
 #[cfg(test)]

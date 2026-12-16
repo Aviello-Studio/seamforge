@@ -185,9 +185,20 @@ pub(super) fn compute_unbiased_acf(signal: &[f64], max_lag: usize) -> Vec<f64> {
         if len < 8 {
             break;
         }
-        let mut sum = 0.0f64;
-        for i in 0..len {
-            sum += centered[i] * centered[i + lag];
+        let left = &centered[..len];
+        let right = &centered[lag..lag + len];
+        let (mut s0, mut s1, mut s2, mut s3) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+        let (l_chunks, l_rem) = left.as_chunks::<4>();
+        let (r_chunks, r_rem) = right.as_chunks::<4>();
+        for (a, b) in l_chunks.iter().zip(r_chunks.iter()) {
+            s0 += a[0] * b[0];
+            s1 += a[1] * b[1];
+            s2 += a[2] * b[2];
+            s3 += a[3] * b[3];
+        }
+        let mut sum = (s0 + s1) + (s2 + s3);
+        for (&a, &b) in l_rem.iter().zip(r_rem.iter()) {
+            sum += a * b;
         }
         acf[lag] = (sum / len as f64) / var;
     }

@@ -1,6 +1,6 @@
 use super::nms::stratified_pool_with_nms;
 use super::similarity::{
-    SuperFrame, apply_vocal_hook_rebate, contrast_similarity, energy_similarity,
+    SuperFrame, SymMatrix, apply_vocal_hook_rebate, contrast_similarity, energy_similarity,
     log_band_similarity, mfcc_similarity, recurrence_path_score_weighted, sub_bass_similarity,
     superframe_similarity,
 };
@@ -42,18 +42,18 @@ pub(super) fn downsample_superframes(
 
         for fi in lo..hi {
             let f = &feat.frames[fi];
-            for c in 0..12 {
-                chroma[c] += f.cens_chroma[c] as f64;
+            for (acc, &v) in chroma.iter_mut().zip(&f.cens_chroma) {
+                *acc += v as f64;
             }
             for m in 0..NUM_MFCC {
                 mfcc[m] += f.mfcc[m] as f64;
                 dmfcc[m] += f.delta_mfcc[m] as f64;
             }
-            for k in 0..NUM_CONTRAST {
-                contrast[k] += f.contrast[k] as f64;
+            for (acc, &v) in contrast.iter_mut().zip(&f.contrast) {
+                *acc += v as f64;
             }
-            for b in 0..NUM_BANDS {
-                log_bands[b] += f.log_bands[b] as f64;
+            for (acc, &v) in log_bands.iter_mut().zip(&f.log_bands) {
+                *acc += v as f64;
             }
             rms_db += f.rms_db as f64;
             sub_db += f.sub_bass_db as f64;
@@ -101,27 +101,15 @@ pub(super) fn downsample_superframes(
     sframes
 }
 
-pub(super) fn build_superframe_ssm(sframes: &[SuperFrame]) -> Vec<Vec<f32>> {
-    let n_super = sframes.len();
-    (0..n_super)
-        .into_par_iter()
-        .map(|i| {
-            let mut row = vec![0.0f32; n_super];
-            for j in 0..n_super {
-                row[j] = if i == j {
-                    1.0
-                } else {
-                    superframe_similarity(&sframes[i], &sframes[j]) as f32
-                };
-            }
-            row
-        })
-        .collect()
+pub(super) fn build_superframe_ssm(sframes: &[SuperFrame]) -> SymMatrix {
+    SymMatrix::build(sframes.len(), |i, j| {
+        superframe_similarity(&sframes[i], &sframes[j]) as f32
+    })
 }
 
 // Diagonal checkerboard novelty where lower values mark stationary regions.
-pub(super) fn compute_checkerboard_novelty(ssm: &[Vec<f32>], nov_half: isize) -> Vec<f64> {
-    let n_super = ssm.len();
+pub(super) fn compute_checkerboard_novelty(ssm: &SymMatrix, nov_half: isize) -> Vec<f64> {
+    let n_super = ssm.dim();
     let mut novelty = vec![0.0f64; n_super];
     for (i, slot) in novelty.iter_mut().enumerate() {
         let mut same = 0.0f64;
@@ -138,7 +126,7 @@ pub(super) fn compute_checkerboard_novelty(ssm: &[Vec<f32>], nov_half: isize) ->
                 if ib < 0 || ib >= n_super as isize || b == 0 {
                     continue;
                 }
-                let val = ssm[ia as usize][ib as usize] as f64;
+                let val = ssm.get(ia as usize, ib as usize) as f64;
                 if (a < 0) == (b < 0) {
                     same += val;
                     same_cnt += 1.0;
@@ -161,7 +149,7 @@ pub(super) fn compute_checkerboard_novelty(ssm: &[Vec<f32>], nov_half: isize) ->
 
 struct BeatlessEvalCtx<'a> {
     sframes: &'a [SuperFrame],
-    ssm: &'a [Vec<f32>],
+    ssm: &'a SymMatrix,
     novelty: &'a [f64],
     active_prefix: &'a [u32],
     cfg: &'a CandidateSearchCfg,
@@ -329,7 +317,7 @@ pub(super) fn collect_beatless_candidates(
     let all_candidates: Vec<RawCandidate> = (i_lo..i_hi)
         .into_par_iter()
         .flat_map_iter(|i| {
-            let mut local = Vec::new();
+            let mut local = Vec::with_capacity(j_hi.saturating_sub(i + min_steps));
             let i_silent = !cfg.track_is_silent && sframes[i].rms_db < quiet_threshold;
             for j in (i + min_steps)..j_hi {
                 let dur = sframes[j].time_sec - sframes[i].time_sec;

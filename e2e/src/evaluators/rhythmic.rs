@@ -181,7 +181,9 @@ impl<'a> RhythmicRefContext<'a> {
         let sr = query.sample_rate;
         let n = query.channels[0].len();
         let mono = mono_mix(query.channels);
-        let w_100 = ((WINDOW_100MS_SEC * sr as f64).round() as usize).clamp(2, n / 2);
+        let max_w100 = (n / 2).max(1);
+        let min_w100 = 2usize.min(max_w100);
+        let w_100 = ((WINDOW_100MS_SEC * sr as f64).round() as usize).clamp(min_w100, max_w100);
         let base_fft = if sr > HIGH_SR_THRESHOLD_HZ {
             4096
         } else {
@@ -828,7 +830,10 @@ impl<'a> RhythmicRefContext<'a> {
 }
 
 pub(super) fn rhythmic_downbeat_reference_metrics(query: RhythmicRefQuery<'_>) -> (f64, f64, f64) {
-    if !query.bpm.is_finite() || query.bpm <= 0.0 {
+    if !query.bpm.is_finite()
+        || query.bpm <= 0.0
+        || !is_valid_planar(query.channels, 64, query.sample_rate)
+    {
         return (
             query.direct.rms_100_db,
             query.direct.vocal_shape_db,

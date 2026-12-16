@@ -2,6 +2,7 @@ use super::onset::compute_unbiased_acf;
 use super::types::{OdfBank, TempoEstimate, max_in_range, mean_square, slice_median, smoothstep};
 use crate::dsp::features::FrameFeatures;
 use crate::dsp::math::{parabolic_offset, quantile_in_place};
+use crate::par::prelude::*;
 
 pub(super) fn beat_physical_impulse_score(
     mel_int: &[f64],
@@ -88,10 +89,10 @@ pub(super) fn best_acf_around(
     let hi = (target_lag + rad).min(max_lag);
     let mut best_l = lo;
     let mut best_v = f64::NEG_INFINITY;
-    for l in lo..=hi {
-        if acf[l] > best_v {
-            best_v = acf[l];
-            best_l = l;
+    for (offset, &val) in acf[lo..=hi].iter().enumerate() {
+        if val > best_v {
+            best_v = val;
+            best_l = lo + offset;
         }
     }
     (best_l, best_v)
@@ -323,6 +324,7 @@ pub(super) fn estimate_tempo_octave_aware(
         period_frames: 60.0 * frames_per_sec / default_bpm,
         regularity: 0.0,
         conf_peak: 0.0,
+        low_acf: Vec::new(),
     };
     if n < 16 {
         return default_est;
@@ -330,8 +332,8 @@ pub(super) fn estimate_tempo_octave_aware(
 
     let min_lag = (frames_per_sec * 60.0 / 220.0).floor().max(2.0) as usize;
     let tau_40 = (frames_per_sec * 60.0 / 40.0).ceil();
-    let max_lag = (tau_40.min((n * 3 / 4).max(min_lag + 1) as f64)) as usize;
     let max_acf_lag = ((tau_40 * 2.05).ceil() as usize).min(n.saturating_sub(8));
+    let max_lag = ((tau_40.min((n * 3 / 4).max(min_lag + 1) as f64)) as usize).min(max_acf_lag);
     if max_lag <= min_lag + 2 || max_acf_lag <= min_lag {
         return default_est;
     }
@@ -342,10 +344,14 @@ pub(super) fn estimate_tempo_octave_aware(
         frames_per_sec,
     };
 
-    let a_mix = compute_unbiased_acf(odfs.mix, max_acf_lag);
-    let a_mel = compute_unbiased_acf(odfs.mel, max_acf_lag);
-    let a_low = compute_unbiased_acf(odfs.low, max_acf_lag);
-    let a_drum = compute_unbiased_acf(odfs.drum, max_acf_lag);
+    let acf_inputs = [odfs.mix, odfs.mel, odfs.low, odfs.drum];
+    let acfs: Vec<Vec<f64>> = acf_inputs
+        .par_iter()
+        .map(|sig| compute_unbiased_acf(sig, max_acf_lag))
+        .collect();
+    let [a_mix, a_mel, a_low, a_drum]: [Vec<f64>; 4] = acfs
+        .try_into()
+        .unwrap_or_else(|_| std::array::from_fn(|_| Vec::new()));
     let drum_rms = mean_square(odfs.drum).sqrt();
     let drum_weight = smoothstep((drum_rms - 0.04) / 0.08);
 
@@ -402,6 +408,7 @@ pub(super) fn estimate_tempo_octave_aware(
         period_frames,
         regularity,
         conf_peak,
+        low_acf: a_low,
     }
 }
 
@@ -420,12 +427,13 @@ fn compute_acf_peak_confidence(
         .min(best_lag.saturating_sub(1).max(val_lo));
     let sub_anchors = [best_lag / 2, best_lag / 3, (best_lag * 2) / 3, best_lag / 4];
     let mut valley = f64::INFINITY;
-    for l in val_lo..=val_hi {
+    for (offset, &val) in a_mix[val_lo..=val_hi].iter().enumerate() {
+        let l = val_lo + offset;
         let near_sub = sub_anchors
             .iter()
             .any(|&a| a >= 2 && (l as isize - a as isize).abs() <= sub_rad);
-        if !near_sub && a_mix[l] < valley {
-            valley = a_mix[l];
+        if !near_sub && val < valley {
+            valley = val;
         }
     }
     if !valley.is_finite() {

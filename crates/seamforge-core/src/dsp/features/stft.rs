@@ -1,8 +1,9 @@
 use std::f64::consts::PI;
+use std::sync::Arc;
 
 use rustfft::{Fft, FftPlanner, num_complex::Complex};
 
-use super::hpss::{
+use super::filterbank::{
     HPSS_BASE_HZ, HPSS_BINS, HpssProjBin, build_dct_matrix, build_hpss_projection,
     build_mel_filterbank, compute_log_band_edges,
 };
@@ -25,56 +26,77 @@ pub(super) const HTK_DELTA_WINDOW: isize = 2;
 // HTK regression denominator for N = 2: 2 * sum_{n=1..=N} n^2 = 2 * (1 + 4) = 10.
 pub(super) const HTK_DELTA_DENOM: f64 = 10.0;
 
-pub(super) struct RealFftWorker {
+pub(super) struct SharedRealFftPlan {
     half: usize,
-    fft: std::sync::Arc<dyn Fft<f32>>,
-    scratch: Vec<Complex<f32>>,
-    buf: Vec<Complex<f32>>,
-    twiddles: Vec<Complex<f32>>,
-    out: Vec<Complex<f32>>,
+    fft: Arc<dyn Fft<f32>>,
+    twiddles: Arc<[Complex<f32>]>,
+    scratch_len: usize,
 }
 
-impl RealFftWorker {
+impl SharedRealFftPlan {
     pub(super) fn new(planner: &mut FftPlanner<f32>, n: usize) -> Self {
         let half = n / 2;
         let fft = planner.plan_fft_forward(half);
-        let scratch = vec![Complex::new(0.0, 0.0); fft.get_inplace_scratch_len()];
-        let buf = vec![Complex::new(0.0, 0.0); half];
-        let twiddles = (0..half)
+        let scratch_len = fft.get_inplace_scratch_len();
+        let twiddles: Vec<Complex<f32>> = (0..half)
             .map(|k| {
                 let angle = -2.0 * PI * k as f64 / n as f64;
                 Complex::new(angle.cos() as f32, angle.sin() as f32)
             })
             .collect();
-        let out = vec![Complex::new(0.0, 0.0); half + 1];
         Self {
             half,
             fft,
-            scratch,
-            buf,
-            twiddles,
-            out,
+            twiddles: Arc::from(twiddles),
+            scratch_len,
+        }
+    }
+}
+
+pub(super) struct RealFftWorker {
+    half: usize,
+    fft: Arc<dyn Fft<f32>>,
+    scratch: Vec<Complex<f32>>,
+    buf: Vec<Complex<f32>>,
+    twiddles: Arc<[Complex<f32>]>,
+    out: Vec<Complex<f32>>,
+}
+
+impl RealFftWorker {
+    pub(super) fn from_plan(plan: &SharedRealFftPlan) -> Self {
+        Self {
+            half: plan.half,
+            fft: Arc::clone(&plan.fft),
+            scratch: vec![Complex::new(0.0, 0.0); plan.scratch_len],
+            buf: vec![Complex::new(0.0, 0.0); plan.half],
+            twiddles: Arc::clone(&plan.twiddles),
+            out: vec![Complex::new(0.0, 0.0); plan.half + 1],
         }
     }
 
     pub(super) fn forward(&mut self, windowed_real: &[f32]) -> &[Complex<f32>] {
-        for m in 0..self.half {
-            self.buf[m] = Complex::new(windowed_real[2 * m], windowed_real[2 * m + 1]);
+        let (pairs, _) = windowed_real.as_chunks::<2>();
+        for (dst, pair) in self.buf.iter_mut().zip(pairs.iter()) {
+            *dst = Complex::new(pair[0], pair[1]);
         }
         self.fft
             .process_with_scratch(&mut self.buf, &mut self.scratch);
 
+        let half = self.half;
         let z0 = self.buf[0];
         self.out[0] = Complex::new(z0.re + z0.im, 0.0);
-        self.out[self.half] = Complex::new(z0.re - z0.im, 0.0);
+        self.out[half] = Complex::new(z0.re - z0.im, 0.0);
 
-        for k in 1..self.half {
-            let a = self.buf[k];
-            let b = self.buf[self.half - k].conj();
+        let buf = &self.buf;
+        let twiddles = &self.twiddles;
+        let out = &mut self.out;
+        for k in 1..half {
+            let a = buf[k];
+            let b = buf[half - k].conj();
             let even = Complex::new(0.5 * (a.re + b.re), 0.5 * (a.im + b.im));
             let diff = a - b;
             let odd = Complex::new(0.5 * diff.im, -0.5 * diff.re);
-            self.out[k] = even + self.twiddles[k] * odd;
+            out[k] = even + twiddles[k] * odd;
         }
         &self.out
     }
@@ -223,7 +245,10 @@ pub(super) struct StftGrid {
     pub(super) acf_tau_min: usize,
     pub(super) acf_tau_max: usize,
     pub(super) acf_dec_win: usize,
-    pub(super) acf_eff_tau_max: usize,
+    pub(super) fft_plan_main: SharedRealFftPlan,
+    pub(super) fft_plan_long: SharedRealFftPlan,
+    pub(super) fft_plan_acf: SharedRealFftPlan,
+    pub(super) acf_n_fft: usize,
 }
 
 impl StftGrid {
@@ -233,7 +258,11 @@ impl StftGrid {
         let frame_size_long = frame_size_main * 2;
         let hop_size = frame_size_main / 4;
         let frames_per_sec = sr / hop_size as f64;
-        let num_frames = (total_frames - frame_size_main) / hop_size + 1;
+        let num_frames = if total_frames >= frame_size_main {
+            (total_frames - frame_size_main) / hop_size + 1
+        } else {
+            0
+        };
 
         let hann_main = hann_window(frame_size_main);
         let hann_long = hann_window(frame_size_long);
@@ -299,6 +328,14 @@ impl StftGrid {
             .rfind(|&k| bin_freq_main[k] <= (0.48 * sr).min(8000.0))
             .unwrap_or(half_main - 1);
 
+        let acf_n_fft = (acf_dec_win + acf_eff_tau_max + 2)
+            .next_power_of_two()
+            .max(64);
+        let mut planner = FftPlanner::<f32>::new();
+        let fft_plan_main = SharedRealFftPlan::new(&mut planner, frame_size_main);
+        let fft_plan_long = SharedRealFftPlan::new(&mut planner, frame_size_long);
+        let fft_plan_acf = SharedRealFftPlan::new(&mut planner, acf_n_fft);
+
         Self {
             sr,
             total_frames,
@@ -328,7 +365,10 @@ impl StftGrid {
             acf_tau_min,
             acf_tau_max,
             acf_dec_win,
-            acf_eff_tau_max,
+            fft_plan_main,
+            fft_plan_long,
+            fft_plan_acf,
+            acf_n_fft,
         }
     }
 }

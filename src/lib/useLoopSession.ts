@@ -1,238 +1,30 @@
-import { useCallback, useEffect, useEffectEvent, useReducer, useRef, useState } from 'react'
+import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import {
   isTauriRuntime,
   parseBackendError,
   previewSeamParams,
+  snapToZeroCrossing,
   updateLoopParams,
 } from '../api/backend'
-import type {
-  AnalysisMode,
-  AnalysisResult,
-  AnalysisStageKey,
-  AudioSummary,
-  CrossfadeCurve,
-  LoopCandidate,
-  SeamMetrics,
-  SeamPreviewData,
-} from '../api/types'
-import {
-  computeMaxCrossfadeMs,
-  DEFAULT_CROSSFADE_MS,
-  isWithinVocalRiskTolerance,
-  MIN_CROSSFADE_MS,
-  MIN_LOOP_GAP_SEC,
-} from './analysis'
+import type { CrossfadeCurve, LoopCandidate } from '../api/types'
+import { computeMaxCrossfadeMs, MIN_CROSSFADE_MS, MIN_LOOP_GAP_SEC } from './analysis'
 import { clamp } from './format'
+import { useI18n } from './i18n'
+import {
+  INITIAL_LOOP_SESSION_STATE,
+  loopSessionReducer,
+  type LoopSessionAction,
+  type LoopSessionState,
+  type SeamMetricAnchor,
+} from './loopSessionReducer'
 import { createRequestSeq } from './requestSeq'
 
-export interface SeamMetricAnchor {
-  start: number
-  end: number
-  seamMetrics: SeamMetrics
-}
-
-export interface LoopSessionState {
-  audio: AudioSummary | null
-  pendingAudio: AudioSummary | null
-  isLoadingFile: boolean
-  loadError: string | null
-  start: number
-  end: number
-  crossfadeMs: number
-  curve: CrossfadeCurve
-  seamPreview: SeamPreviewData | null
-  analyzing: boolean
-  analysisMode: AnalysisMode
-  progress: number
-  progressStage: AnalysisStageKey | ''
-  analysis: AnalysisResult | null
-  selectedCandidateId: number | null
-  metricAnchor: SeamMetricAnchor | null
-}
-
-export const INITIAL_LOOP_SESSION_STATE: LoopSessionState = {
-  audio: null,
-  pendingAudio: null,
-  isLoadingFile: false,
-  loadError: null,
-  start: 0,
-  end: 0,
-  crossfadeMs: DEFAULT_CROSSFADE_MS,
-  curve: 'equalPower',
-  seamPreview: null,
-  analyzing: false,
-  analysisMode: 'auto',
-  progress: 0,
-  progressStage: '',
-  analysis: null,
-  selectedCandidateId: null,
-  metricAnchor: null,
-}
-
-export type LoopSessionAction =
-  | { type: 'FILE_LOAD_STARTED' }
-  | { type: 'FILE_LOAD_SUCCEEDED'; summary: AudioSummary }
-  | { type: 'FILE_LOAD_FAILED'; error: string }
-  | { type: 'LOAD_ERROR_SET'; error: string | null }
-  | { type: 'TRIM_CANCELLED' }
-  | { type: 'TRIM_APPLIED'; audio: AudioSummary }
-  | { type: 'PROJECT_CLEARED' }
-  | { type: 'ANALYSIS_MODE_CHANGED'; mode: AnalysisMode }
-  | { type: 'ANALYSIS_STARTED'; mode: AnalysisMode }
-  | { type: 'ANALYSIS_PROGRESS'; progress: number; stage: AnalysisStageKey }
-  | { type: 'ANALYSIS_SUCCEEDED'; result: AnalysisResult }
-  | { type: 'ANALYSIS_STOPPED' }
-  | { type: 'CANDIDATE_APPLIED'; candidate: LoopCandidate }
-  | { type: 'BOUNDS_CHANGED'; start: number; end: number; crossfadeMs: number }
-  | { type: 'CROSSFADE_CHANGED'; crossfadeMs: number }
-  | { type: 'CURVE_CHANGED'; curve: CrossfadeCurve }
-  | { type: 'SEAM_PREVIEW_UPDATED'; preview: SeamPreviewData | null }
-
-export function loopSessionReducer(
-  state: LoopSessionState,
-  action: LoopSessionAction,
-): LoopSessionState {
-  switch (action.type) {
-    case 'FILE_LOAD_STARTED':
-      return {
-        ...state,
-        isLoadingFile: true,
-        loadError: null,
-        analyzing: false,
-        progress: 0,
-        progressStage: '',
-      }
-    case 'FILE_LOAD_SUCCEEDED':
-      return {
-        ...state,
-        isLoadingFile: false,
-        loadError: null,
-        pendingAudio: action.summary,
-      }
-    case 'FILE_LOAD_FAILED':
-      return {
-        ...state,
-        isLoadingFile: false,
-        loadError: action.error,
-      }
-    case 'LOAD_ERROR_SET':
-      return {
-        ...state,
-        loadError: action.error,
-      }
-    case 'TRIM_CANCELLED':
-      return {
-        ...state,
-        pendingAudio: null,
-      }
-    case 'TRIM_APPLIED':
-      return {
-        ...state,
-        pendingAudio: null,
-        audio: action.audio,
-        loadError: null,
-        start: 0,
-        end: action.audio.duration,
-        crossfadeMs: DEFAULT_CROSSFADE_MS,
-        curve: 'equalPower',
-        seamPreview: null,
-        analyzing: false,
-        progress: 0,
-        progressStage: '',
-        analysis: null,
-        selectedCandidateId: null,
-        metricAnchor: null,
-      }
-    case 'PROJECT_CLEARED':
-      return {
-        ...INITIAL_LOOP_SESSION_STATE,
-        analysisMode: state.analysisMode,
-      }
-    case 'ANALYSIS_MODE_CHANGED':
-      return {
-        ...state,
-        analysisMode: action.mode,
-      }
-    case 'ANALYSIS_STARTED':
-      return {
-        ...state,
-        analysisMode: action.mode,
-        analyzing: true,
-        progress: 0.02,
-        progressStage: 'preparing',
-      }
-    case 'ANALYSIS_PROGRESS':
-      if (!state.analyzing) return state
-      return {
-        ...state,
-        progress: action.progress,
-        progressStage: action.stage,
-      }
-    case 'ANALYSIS_SUCCEEDED':
-      return {
-        ...state,
-        analysis: action.result,
-        ...(action.result.candidates.length === 0
-          ? { selectedCandidateId: null, metricAnchor: null }
-          : null),
-      }
-    case 'ANALYSIS_STOPPED':
-      return {
-        ...state,
-        analyzing: false,
-        progress: 0,
-        progressStage: '',
-      }
-    case 'CANDIDATE_APPLIED':
-      return {
-        ...state,
-        selectedCandidateId: action.candidate.id,
-        start: action.candidate.start,
-        end: action.candidate.end,
-        crossfadeMs: action.candidate.crossfadeMs,
-        curve: action.candidate.curve,
-        metricAnchor: {
-          start: action.candidate.start,
-          end: action.candidate.end,
-          seamMetrics: action.candidate.seamMetrics,
-        },
-      }
-    case 'BOUNDS_CHANGED': {
-      const keepMetrics =
-        state.metricAnchor !== null &&
-        isWithinVocalRiskTolerance(
-          action.start,
-          action.end,
-          state.metricAnchor.start,
-          state.metricAnchor.end,
-        )
-      return {
-        ...state,
-        start: action.start,
-        end: action.end,
-        crossfadeMs: action.crossfadeMs,
-        selectedCandidateId: null,
-        metricAnchor: keepMetrics ? state.metricAnchor : null,
-      }
-    }
-    case 'CROSSFADE_CHANGED':
-      return {
-        ...state,
-        crossfadeMs: action.crossfadeMs,
-        selectedCandidateId: null,
-      }
-    case 'CURVE_CHANGED':
-      return {
-        ...state,
-        curve: action.curve,
-        selectedCandidateId: null,
-      }
-    case 'SEAM_PREVIEW_UPDATED':
-      return {
-        ...state,
-        seamPreview: action.preview,
-      }
-  }
+export {
+  INITIAL_LOOP_SESSION_STATE,
+  loopSessionReducer,
+  type LoopSessionAction,
+  type LoopSessionState,
+  type SeamMetricAnchor,
 }
 
 const EMPTY_CANDIDATES: LoopCandidate[] = []
@@ -241,15 +33,25 @@ const SEAM_DEBOUNCE_MS = 45
 
 export type BoundsSyncMode = 'preview' | 'commit' | 'immediate'
 
-export function useLoopSession(onSeamError: (message: string) => void) {
+export interface UseLoopSessionOptions {
+  setStatus: (next: string | ((prev: string) => string)) => void
+  flashStatus: (text: string, durationMs: number) => void
+}
+
+export function useLoopSession({ setStatus, flashStatus }: UseLoopSessionOptions) {
+  const { t } = useI18n()
   const [session, dispatch] = useReducer(loopSessionReducer, INITIAL_LOOP_SESSION_STATE)
   const [analysisSeq] = useState(createRequestSeq)
   const seamUpdateTimerRef = useRef<number | null>(null)
   const [seamSeq] = useState(createRequestSeq)
+  const [snapSeq] = useState(createRequestSeq)
   // True while a preview-only (metrics-only) sync is pending, meaning the committed loop render
   // is stale and a full render must happen before playback starts.
   const seamRenderPendingRef = useRef(false)
-  const emitSeamError = useEffectEvent(onSeamError)
+  const audioRef = useRef(session.audio)
+  audioRef.current = session.audio
+  const labelsRef = useRef(t)
+  labelsRef.current = t
 
   const clearSeamTimer = useCallback(() => {
     if (seamUpdateTimerRef.current !== null) {
@@ -263,6 +65,10 @@ export function useLoopSession(onSeamError: (message: string) => void) {
     seamRenderPendingRef.current = false
     clearSeamTimer()
   }, [clearSeamTimer, seamSeq])
+
+  const invalidateSnapSeq = useCallback(() => {
+    snapSeq.invalidate()
+  }, [snapSeq])
 
   const nextAnalysisRunId = useCallback(() => analysisSeq.next(), [analysisSeq])
 
@@ -282,6 +88,7 @@ export function useLoopSession(onSeamError: (message: string) => void) {
     ): Promise<boolean> => {
       clearSeamTimer()
       if (!isTauriRuntime()) return true
+      seamRenderPendingRef.current = true
       const reqId = seamSeq.next()
       try {
         const preview = await updateLoopParams(nextStart, nextEnd, nextFadeMs, nextCurve)
@@ -293,12 +100,12 @@ export function useLoopSession(onSeamError: (message: string) => void) {
         return false
       } catch (error) {
         if (seamSeq.isCurrent(reqId)) {
-          emitSeamError(parseBackendError(error).message)
+          setStatus(`${labelsRef.current.errorSeamRecalcPrefix}: ${parseBackendError(error).message}`)
         }
         return false
       }
     },
-    [clearSeamTimer, seamSeq],
+    [clearSeamTimer, seamSeq, setStatus],
   )
 
   // Metrics-only sync for debounced boundary drags: avoids the full loop-render cost per tick.
@@ -321,11 +128,11 @@ export function useLoopSession(onSeamError: (message: string) => void) {
         }
       } catch (error) {
         if (seamSeq.isCurrent(reqId)) {
-          emitSeamError(parseBackendError(error).message)
+          setStatus(`${labelsRef.current.errorSeamRecalcPrefix}: ${parseBackendError(error).message}`)
         }
       }
     },
-    [clearSeamTimer, seamSeq],
+    [clearSeamTimer, seamSeq, setStatus],
   )
 
   const scheduleSeamSync = useCallback(
@@ -373,6 +180,7 @@ export function useLoopSession(onSeamError: (message: string) => void) {
   const updateBounds = useCallback(
     (nextStart: number, nextEnd: number, mode: BoundsSyncMode = 'preview') => {
       if (!session.audio) return
+      snapSeq.invalidate()
       const s = clamp(nextStart, 0, Math.max(0, session.audio.duration - MIN_LOOP_GAP_SEC))
       const e = clamp(nextEnd, s + MIN_LOOP_GAP_SEC, session.audio.duration)
       const nextFade = clamp(session.crossfadeMs, MIN_CROSSFADE_MS, computeMaxCrossfadeMs(s, e))
@@ -383,7 +191,7 @@ export function useLoopSession(onSeamError: (message: string) => void) {
         scheduleSeamSync(s, e, nextFade, session.curve, mode === 'commit')
       }
     },
-    [scheduleSeamSync, session.audio, session.crossfadeMs, session.curve, syncSeamNow],
+    [scheduleSeamSync, session.audio, session.crossfadeMs, session.curve, snapSeq, syncSeamNow],
   )
 
   const commitBounds = useCallback(
@@ -391,6 +199,58 @@ export function useLoopSession(onSeamError: (message: string) => void) {
       updateBounds(nextStart, nextEnd, 'immediate')
     },
     [updateBounds],
+  )
+
+  const handleSnapBoundary = useCallback(
+    async (which: 'start' | 'end') => {
+      const capturedAudio = session.audio
+      if (!capturedAudio) return
+      const reqId = snapSeq.next()
+      try {
+        const snapped = await snapToZeroCrossing(
+          which === 'start' ? session.start : session.end,
+          which === 'end',
+        )
+        if (!snapSeq.isCurrent(reqId) || audioRef.current !== capturedAudio) return
+        const nextStart =
+          which === 'start' ? Math.min(snapped, session.end - MIN_LOOP_GAP_SEC) : session.start
+        const nextEnd =
+          which === 'end' ? Math.max(snapped, session.start + MIN_LOOP_GAP_SEC) : session.end
+        commitBounds(nextStart, nextEnd)
+        flashStatus(labelsRef.current.statusSnappedZeroCrossing, 2200)
+      } catch (error) {
+        if (snapSeq.isCurrent(reqId) && audioRef.current === capturedAudio) {
+          flashStatus(`${labelsRef.current.errorSnapPrefix}: ${parseBackendError(error).message}`, 4000)
+        }
+      }
+    },
+    [commitBounds, flashStatus, session.audio, session.end, session.start, snapSeq],
+  )
+
+  const handleChangeCrossfade = useCallback(
+    (ms: number) => {
+      const clamped = clamp(ms, MIN_CROSSFADE_MS, maxCrossfadeMs)
+      dispatch({ type: 'CROSSFADE_CHANGED', crossfadeMs: clamped })
+      scheduleSeamSync(session.start, session.end, clamped, session.curve)
+    },
+    [maxCrossfadeMs, scheduleSeamSync, session.curve, session.end, session.start],
+  )
+
+  const handleCommitCrossfade = useCallback(
+    (ms: number) => {
+      const clamped = clamp(ms, MIN_CROSSFADE_MS, maxCrossfadeMs)
+      void syncSeamNow(session.start, session.end, clamped, session.curve)
+    },
+    [maxCrossfadeMs, session.curve, session.end, session.start, syncSeamNow],
+  )
+
+  const handleChangeCurve = useCallback(
+    (nextCurve: CrossfadeCurve) => {
+      if (nextCurve === session.curve) return
+      dispatch({ type: 'CURVE_CHANGED', curve: nextCurve })
+      void syncSeamNow(session.start, session.end, effectiveCrossfadeMs, nextCurve)
+    },
+    [effectiveCrossfadeMs, session.curve, session.end, session.start, syncSeamNow],
   )
 
   return {
@@ -404,6 +264,7 @@ export function useLoopSession(onSeamError: (message: string) => void) {
     loopDuration,
     activeSeamMetrics,
     invalidateSeamSync,
+    invalidateSnapSeq,
     nextAnalysisRunId,
     isCurrentAnalysisRun,
     syncSeamNow,
@@ -411,5 +272,9 @@ export function useLoopSession(onSeamError: (message: string) => void) {
     isSeamRenderPending,
     updateBounds,
     commitBounds,
+    handleSnapBoundary,
+    handleChangeCrossfade,
+    handleCommitCrossfade,
+    handleChangeCurve,
   }
 }

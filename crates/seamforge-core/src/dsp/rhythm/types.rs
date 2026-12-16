@@ -78,6 +78,7 @@ pub(super) struct TempoEstimate {
     pub(super) period_frames: f64,
     pub(super) regularity: f64,
     pub(super) conf_peak: f64,
+    pub(super) low_acf: Vec<f64>,
 }
 
 #[inline]
@@ -92,6 +93,10 @@ pub(super) fn mean_square(vals: &[f64]) -> f64 {
 
 #[inline]
 pub(super) fn max_in_range(slice: &[f64], lo: usize, hi: usize) -> f64 {
+    let hi = hi.min(slice.len());
+    if lo >= hi {
+        return 0.0;
+    }
     slice[lo..hi].iter().copied().fold(0.0f64, f64::max)
 }
 

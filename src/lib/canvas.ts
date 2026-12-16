@@ -20,8 +20,42 @@ export function prepareCanvas2d(
   return ctx
 }
 
+export type PeakBarsContext = Pick<
+  CanvasRenderingContext2D,
+  'beginPath' | 'rect' | 'fill' | 'fillStyle'
+>
+
+export type Canvas2dContext = Pick<
+  CanvasRenderingContext2D,
+  | 'beginPath'
+  | 'closePath'
+  | 'moveTo'
+  | 'lineTo'
+  | 'rect'
+  | 'roundRect'
+  | 'clip'
+  | 'fill'
+  | 'stroke'
+  | 'fillRect'
+  | 'clearRect'
+  | 'save'
+  | 'restore'
+  | 'setLineDash'
+  | 'fillText'
+  | 'measureText'
+  | 'createLinearGradient'
+  | 'fillStyle'
+  | 'strokeStyle'
+  | 'lineWidth'
+  | 'lineJoin'
+  | 'lineCap'
+  | 'font'
+  | 'textAlign'
+  | 'textBaseline'
+>
+
 export function drawRoundedRect(
-  ctx: CanvasRenderingContext2D,
+  ctx: Pick<CanvasRenderingContext2D, 'beginPath' | 'roundRect'>,
   x: number,
   y: number,
   w: number,
@@ -48,7 +82,7 @@ export interface PeakBarsOptions {
   inactiveFill: string
 }
 
-export function drawPeakBars(ctx: CanvasRenderingContext2D, opts: PeakBarsOptions) {
+export function drawPeakBars(ctx: PeakBarsContext, opts: PeakBarsOptions) {
   const {
     peaks,
     plotLeft,
@@ -64,10 +98,31 @@ export function drawPeakBars(ctx: CanvasRenderingContext2D, opts: PeakBarsOption
     inactiveFill,
   } = opts
   const peakCount = peaks.length
-  if (peakCount === 0 || plotWidth <= 0) return
+  if (peakCount === 0 || plotWidth <= 0 || totalDuration <= 0 || viewDuration <= 0) return
 
-  let prevActive: boolean | null = null
-  for (let iPx = 0; iPx < plotWidth; iPx += 1) {
+  const midTime = (iPx: number) => viewStart + ((iPx + 0.5) / plotWidth) * viewDuration
+
+  let firstActive = plotWidth
+  let endActive = plotWidth
+  if (activeEnd >= activeStart) {
+    firstActive = clamp(
+      Math.ceil(((activeStart - viewStart) / viewDuration) * plotWidth - 0.5),
+      0,
+      plotWidth,
+    )
+    while (firstActive > 0 && midTime(firstActive - 1) >= activeStart) firstActive -= 1
+    while (firstActive < plotWidth && midTime(firstActive) < activeStart) firstActive += 1
+
+    endActive = clamp(
+      Math.floor(((activeEnd - viewStart) / viewDuration) * plotWidth - 0.5) + 1,
+      firstActive,
+      plotWidth,
+    )
+    while (endActive < plotWidth && midTime(endActive) <= activeEnd) endActive += 1
+    while (endActive > firstActive && midTime(endActive - 1) > activeEnd) endActive -= 1
+  }
+
+  const addPeakRect = (iPx: number) => {
     const t0 = viewStart + (iPx / plotWidth) * viewDuration
     const t1 = viewStart + ((iPx + 1) / plotWidth) * viewDuration
     const idx0 = clamp(Math.floor((t0 / totalDuration) * peakCount), 0, peakCount - 1)
@@ -85,16 +140,24 @@ export function drawPeakBars(ctx: CanvasRenderingContext2D, opts: PeakBarsOption
       maxVal = 0
     }
 
-    const midT = (t0 + t1) * 0.5
-    const isActive = midT >= activeStart && midT <= activeEnd
-    if (isActive !== prevActive) {
-      ctx.fillStyle = isActive ? activeFill : inactiveFill
-      prevActive = isActive
-    }
-
     const yHi = midY - clamp(maxVal, -1, 1) * halfH
     const yLo = midY - clamp(minVal, -1, 1) * halfH
-    ctx.fillRect(plotLeft + iPx, yHi, 1, Math.max(1, yLo - yHi))
+    ctx.rect(plotLeft + iPx, yHi, 1, Math.max(1, yLo - yHi))
+  }
+
+  if (firstActive > 0 || endActive < plotWidth) {
+    ctx.beginPath()
+    for (let iPx = 0; iPx < firstActive; iPx += 1) addPeakRect(iPx)
+    for (let iPx = endActive; iPx < plotWidth; iPx += 1) addPeakRect(iPx)
+    ctx.fillStyle = inactiveFill
+    ctx.fill()
+  }
+
+  if (endActive > firstActive) {
+    ctx.beginPath()
+    for (let iPx = firstActive; iPx < endActive; iPx += 1) addPeakRect(iPx)
+    ctx.fillStyle = activeFill
+    ctx.fill()
   }
 }
 
@@ -106,10 +169,22 @@ export interface TimecodeBadgesOptions {
   endSec: number
   startX: number
   endX: number
+  startBorderColor?: string
+  endBorderColor?: string
 }
 
 export function drawTimecodeBadges(ctx: CanvasRenderingContext2D, opts: TimecodeBadgesOptions) {
-  const { width, badgeY, offsetX, startSec, endSec, startX, endX } = opts
+  const {
+    width,
+    badgeY,
+    offsetX,
+    startSec,
+    endSec,
+    startX,
+    endX,
+    startBorderColor = CANVAS_THEME.badgeBorder,
+    endBorderColor = CANVAS_THEME.badgeBorder,
+  } = opts
   const padX = 6
   const badgeH = 17
   const gap = 4
@@ -137,11 +212,11 @@ export function drawTimecodeBadges(ctx: CanvasRenderingContext2D, opts: Timecode
     }
   }
 
-  const drawBadge = (x: number, w: number, text: string) => {
-    drawRoundedRect(ctx, x, badgeY, w, badgeH, 4)
+  const drawBadge = (x: number, w: number, text: string, borderColor: string) => {
+    drawRoundedRect(ctx, x, badgeY, w, badgeH, 3)
     ctx.fillStyle = CANVAS_THEME.badgeBg
     ctx.fill()
-    ctx.strokeStyle = CANVAS_THEME.badgeBorder
+    ctx.strokeStyle = borderColor
     ctx.lineWidth = 1
     ctx.stroke()
 
@@ -151,8 +226,8 @@ export function drawTimecodeBadges(ctx: CanvasRenderingContext2D, opts: Timecode
     ctx.fillText(text, x + padX, badgeY + badgeH / 2 + 0.5)
   }
 
-  if (showStart) drawBadge(startBadgeX, startW, startLabel)
-  if (showEnd) drawBadge(endBadgeX, endW, endLabel)
+  if (showStart) drawBadge(startBadgeX, startW, startLabel, startBorderColor)
+  if (showEnd) drawBadge(endBadgeX, endW, endLabel, endBorderColor)
 }
 
 export interface BoundaryHandleOptions {
@@ -164,14 +239,25 @@ export interface BoundaryHandleOptions {
   pillHeight: number
   pillRadius: number
   gripInsetY: number
+  color?: string
 }
 
 export function drawBoundaryHandle(ctx: CanvasRenderingContext2D, opts: BoundaryHandleOptions) {
-  const { x, width, lineBottom, lineWidth, pillY, pillHeight, pillRadius, gripInsetY } = opts
+  const {
+    x,
+    width,
+    lineBottom,
+    lineWidth,
+    pillY,
+    pillHeight,
+    pillRadius,
+    gripInsetY,
+    color = CANVAS_THEME.accent,
+  } = opts
   if (x < -12 || x > width + 12) return
 
   const crispX = Math.round(x) + 0.5
-  ctx.strokeStyle = CANVAS_THEME.accent
+  ctx.strokeStyle = color
   ctx.lineWidth = lineWidth
   ctx.beginPath()
   ctx.moveTo(crispX, 0)
@@ -181,7 +267,7 @@ export function drawBoundaryHandle(ctx: CanvasRenderingContext2D, opts: Boundary
   const pillW = 9
   const pillX = clamp(x - pillW / 2, 0.5, width - pillW - 0.5)
   drawRoundedRect(ctx, pillX, pillY, pillW, pillHeight, pillRadius)
-  ctx.fillStyle = CANVAS_THEME.accent
+  ctx.fillStyle = color
   ctx.fill()
 
   ctx.strokeStyle = CANVAS_THEME.accentInk

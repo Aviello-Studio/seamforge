@@ -2,7 +2,11 @@ use std::path::Path;
 
 use serde::Serialize;
 
+use crate::dsp::{
+    CrossfadeCurve, RenderedLoop, SeamPreviewData, compute_seam_preview, render_loop_and_preview,
+};
 use crate::error::AppError;
+use crate::par::prelude::*;
 
 pub const DEFAULT_WAVEFORM_BUCKETS: usize = 1800;
 
@@ -31,6 +35,35 @@ pub struct AudioSummary {
 }
 
 impl AudioData {
+    pub fn from_planar(
+        mut channels: Vec<Vec<f32>>,
+        sample_rate: u32,
+        file_name: String,
+        file_path: String,
+        format_label: String,
+        bit_depth: Option<u32>,
+    ) -> Result<Self, AppError> {
+        let frame_count = validate_uniform_channels(&channels)?;
+        if channels.is_empty() || frame_count == 0 || sample_rate == 0 {
+            return Err(AppError::Decode("Empty audio buffer".to_string()));
+        }
+        for ch in &mut channels {
+            for sample in ch.iter_mut() {
+                *sample = finite_or_zero(*sample);
+            }
+        }
+        let duration = frame_count as f64 / sample_rate as f64;
+        Ok(Self {
+            channels,
+            sample_rate,
+            duration,
+            file_name,
+            file_path,
+            bit_depth,
+            format_label,
+        })
+    }
+
     pub fn frame_count(&self) -> usize {
         self.channels.first().map_or(0, Vec::len)
     }
@@ -47,11 +80,58 @@ impl AudioData {
             peaks: compute_waveform_peaks(&self.channels, max_buckets),
         }
     }
+
+    pub fn render_loop_and_preview(
+        &self,
+        start_sec: f64,
+        end_sec: f64,
+        crossfade_ms: f64,
+        curve: CrossfadeCurve,
+    ) -> Result<(RenderedLoop, SeamPreviewData), AppError> {
+        render_loop_and_preview(
+            &self.channels,
+            self.sample_rate,
+            start_sec,
+            end_sec,
+            crossfade_ms,
+            curve,
+        )
+    }
+
+    pub fn compute_seam_preview(
+        &self,
+        start_sec: f64,
+        end_sec: f64,
+        crossfade_ms: f64,
+        curve: CrossfadeCurve,
+    ) -> Result<SeamPreviewData, AppError> {
+        compute_seam_preview(
+            &self.channels,
+            self.sample_rate,
+            start_sec,
+            end_sec,
+            crossfade_ms,
+            curve,
+        )
+    }
 }
 
 #[inline]
 pub fn finite_or_zero(sample: f32) -> f32 {
     if sample.is_finite() { sample } else { 0.0 }
+}
+
+pub(crate) fn validate_uniform_channels(channels: &[Vec<f32>]) -> Result<usize, AppError> {
+    let Some(first) = channels.first() else {
+        return Ok(0);
+    };
+    let expected_len = first.len();
+    if channels.iter().any(|ch| ch.len() != expected_len) {
+        return Err(AppError::InvalidRange(
+            "Audio channels must have identical frame counts".to_string(),
+        ));
+    }
+    Ok(expected_len)
 }
 
 pub fn path_metadata(
@@ -81,14 +161,19 @@ pub fn trim_audio(data: &AudioData, start_sec: f64, end_sec: f64) -> Result<Audi
         ));
     }
 
-    let total_frames = data.frame_count();
+    let total_frames = validate_uniform_channels(&data.channels)?;
     if total_frames == 0 || data.sample_rate == 0 {
         return Err(AppError::NoAudioLoaded);
     }
 
     let sr = data.sample_rate as f64;
-    let start_clamped = start_sec.clamp(0.0, data.duration);
-    let end_clamped = end_sec.clamp(0.0, data.duration);
+    let max_dur = if data.duration.is_finite() {
+        data.duration.max(0.0)
+    } else {
+        total_frames as f64 / sr
+    };
+    let start_clamped = start_sec.clamp(0.0, max_dur);
+    let end_clamped = end_sec.clamp(0.0, max_dur);
 
     let start_idx = ((start_clamped * sr).round() as usize).min(total_frames);
     let end_idx = ((end_clamped * sr).round() as usize).min(total_frames);
@@ -102,7 +187,13 @@ pub fn trim_audio(data: &AudioData, start_sec: f64, end_sec: f64) -> Result<Audi
     let channels: Vec<Vec<f32>> = data
         .channels
         .iter()
-        .map(|ch| ch[start_idx..end_idx].to_vec())
+        .map(|ch| {
+            ch[start_idx..end_idx]
+                .iter()
+                .copied()
+                .map(finite_or_zero)
+                .collect()
+        })
         .collect();
     let duration = (end_idx - start_idx) as f64 / sr;
 
@@ -117,45 +208,55 @@ pub fn trim_audio(data: &AudioData, start_sec: f64, end_sec: f64) -> Result<Audi
     })
 }
 
+pub fn trim_and_summarize(
+    source: &AudioData,
+    start_sec: f64,
+    end_sec: f64,
+) -> Result<(AudioData, AudioSummary), AppError> {
+    let trimmed = trim_audio(source, start_sec, end_sec)?;
+    let summary = trimmed.summary(DEFAULT_WAVEFORM_BUCKETS);
+    Ok((trimmed, summary))
+}
+
 pub fn compute_waveform_peaks(channels: &[Vec<f32>], max_buckets: usize) -> Vec<[f32; 2]> {
     if channels.is_empty() || max_buckets == 0 {
         return Vec::new();
     }
-    let total_frames = channels[0].len();
-    if total_frames == 0 {
+    let min_len = channels.iter().map(Vec::len).min().unwrap_or(0);
+    if min_len == 0 {
         return Vec::new();
     }
 
-    let buckets = max_buckets.min(total_frames);
-    let mut peaks = Vec::with_capacity(buckets);
-
-    for b in 0..buckets {
-        // Compute in u64 so 32-bit wasm32 targets cannot overflow `b * total_frames`.
-        let start = ((b as u64 * total_frames as u64) / buckets as u64) as usize;
-        let end = ((((b + 1) as u64 * total_frames as u64) / buckets as u64) as usize)
+    let buckets = max_buckets.min(min_len);
+    let compute_bucket = |b: usize| -> [f32; 2] {
+        // Compute in u64 so 32-bit wasm32 targets cannot overflow `b * min_len`.
+        let start = ((b as u64 * min_len as u64) / buckets as u64) as usize;
+        let end = ((((b + 1) as u64 * min_len as u64) / buckets as u64) as usize)
             .max(start + 1)
-            .min(total_frames);
+            .min(min_len);
 
         let mut min_v = f32::INFINITY;
         let mut max_v = f32::NEG_INFINITY;
 
         for ch in channels {
             for &s in &ch[start..end] {
-                if s < min_v {
-                    min_v = s;
-                }
-                if s > max_v {
-                    max_v = s;
+                if s.is_finite() {
+                    min_v = min_v.min(s);
+                    max_v = max_v.max(s);
                 }
             }
         }
 
         if !min_v.is_finite() || !max_v.is_finite() {
-            peaks.push([0.0, 0.0]);
+            [0.0, 0.0]
         } else {
-            peaks.push([min_v.clamp(-1.0, 1.0), max_v.clamp(-1.0, 1.0)]);
+            [min_v.clamp(-1.0, 1.0), max_v.clamp(-1.0, 1.0)]
         }
-    }
+    };
 
-    peaks
+    if min_len >= 65_536 && buckets >= 64 {
+        (0..buckets).into_par_iter().map(compute_bucket).collect()
+    } else {
+        (0..buckets).map(compute_bucket).collect()
+    }
 }

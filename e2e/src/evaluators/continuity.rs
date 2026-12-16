@@ -17,8 +17,10 @@ pub fn measure_click_and_dc(channels: &[Vec<f32>], sample_rate: u32) -> ClickAnd
     }
     let n = channels[0].len();
 
-    let w_25ms = ((0.025 * sample_rate as f64).round() as usize).clamp(4, n / 2);
-    let w_200ms = ((0.200 * sample_rate as f64).round() as usize).clamp(4, n / 2);
+    let max_w = (n / 2).max(1);
+    let min_w = 4usize.min(max_w);
+    let w_25ms = ((0.025 * sample_rate as f64).round() as usize).clamp(min_w, max_w);
+    let w_200ms = ((0.200 * sample_rate as f64).round() as usize).clamp(min_w, max_w);
 
     let mut wrap_step = 0.0f64;
     let mut internal_max_step = 0.0f64;

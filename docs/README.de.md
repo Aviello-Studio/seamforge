@@ -7,13 +7,13 @@
 **Präzisions-Desktop-Studio für nahtlose musikalische Audio-Loops** · *von **Aviello Studio***
 
 [![CI](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml/badge.svg)](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v0.8.4-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
+[![Release](https://img.shields.io/badge/Release-v0.9.0-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-5da3e0.svg)](../LICENSE)
 ![Platform: Windows · macOS · Linux](https://img.shields.io/badge/Platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-272b33.svg)
 ![Stack: Tauri v2 + Rust](https://img.shields.io/badge/Stack-Tauri%20v2%20%2B%20Rust-191c21.svg)
-![Languages: 6](https://img.shields.io/badge/Languages-6-4ecb8d.svg)
+![Languages: 8](https://img.shields.io/badge/Languages-8-4ecb8d.svg)
 
-[English](../README.md) · [Русский](README.ru.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [Español](README.es.md) · **Deutsch**
+[English](../README.md) · [Русский](README.ru.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [हिन्दी](README.hi.md) · [Español](README.es.md) · **Deutsch**
 
 Offline-Rust-DSP · Game-Engine WAV-Loop-Tags & Intro+Loop-Export · Windows, macOS & Linux · 8.37 MB Windows-EXE
 
@@ -27,13 +27,13 @@ Offline-Rust-DSP · Game-Engine WAV-Loop-Tags & Intro+Loop-Export · Windows, ma
 
 ## Überblick
 
-**SeamForge v0.8** findet automatisch musikalisch stimmige Loop-Grenzen in Audio- und Videodateien über rhythmische, vokale, orchestrale und Ambient-Aufnahmen hinweg, richtet die Stereophase am Übergang präzise aus, zeigt die Schnittstelle live im Oszilloskop und exportiert saubere WAV-Dateien mit Game-Engine-Loop-Marken (`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`) oder getrennten `Intro + Loop`-Spuren in exakter Original-Abtastrate — 100 % offline unter **Windows, macOS und Linux** mit 6 integrierten UI-Sprachen.
+**SeamForge v0.9** findet automatisch musikalisch stimmige Loop-Grenzen in Audio- und Videodateien über rhythmische, vokale, orchestrale und Ambient-Aufnahmen hinweg, richtet die Stereophase am Übergang präzise aus, zeigt die Schnittstelle live im Oszilloskop und exportiert saubere WAV-Dateien mit Game-Engine-Loop-Marken (`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`) oder getrennten `Intro + Loop`-Spuren in exakter Original-Abtastrate — 100 % offline unter **Windows, macOS und Linux** mit 8 integrierten UI-Sprachen.
 
-Aufgebaut auf **Tauri v2 + Rust** (nutzt das systemeigene WebView2/WebKit statt Chromium mitzuliefern) wiegt der portable Windows-Build nur **8.37 MB** (`3.50 MB` als ZIP) und verarbeitet Audio über eine multithreaded Rust-STFT-Pipeline mit `hop = 512` (`11.6 ms` bei 44.1 kHz).
+Aufgebaut auf **Tauri v2 + Rust** (nutzt das systemeigene WebView2/WebKit statt Chromium mitzuliefern) wiegt der portable Windows-Build nur **8.37 MB** (`3.50 MB` als ZIP) und verarbeitet Audio über eine beschleunigte multithreaded Rust-STFT-Pipeline mit `hop = 512` (`11.6 ms` bei 44.1 kHz): 180 s Stereo-Audio bei 44.1 kHz werden multithreaded in `~273 ms` analysiert (`~1685 ms` Single-Thread/WASM).
 
 <div align="center">
 
-![SeamForge v0.8 Größen- und Rust-DSP-Übersicht](comparison-chart.svg)
+![SeamForge v0.9 Größen- und Rust-DSP-Übersicht](comparison-chart.svg)
 
 </div>
 
@@ -41,15 +41,15 @@ Aufgebaut auf **Tauri v2 + Rust** (nutzt das systemeigene WebView2/WebKit statt 
 
 ## Vergleich
 
-| Funktion | **SeamForge v0.8** | REAPER | PyMusicLooper | Audacity |
+| Funktion | **SeamForge v0.9** | REAPER | PyMusicLooper | Audacity |
 | :--- | :--- | :--- | :--- | :--- |
 | **Stack & Größe** | Tauri v2 + Rust (`8.37 MB` Einzel-EXE, `3.50 MB` ZIP; OS WebView2; macOS & Linux; MIT) | Native C++-DAW (`~70 MB` installiert; kommerzielle Lizenz: `$60` ermäßigt / `$225` kommerziell) | Python-CLI / opt. TUI (erfordert Python + NumPy/SciPy/librosa; MIT) | C++ / wxWidgets (`~120 MB` Desktop-Installation; GPL) |
-| **DSP-Analyse-Engine** | Multithreaded Rust (`rustfft` + `rayon`), `11.6 ms` Hop (`hop=512`), Auto / Rhythmus / Vokal / Ambient-Engine | Vollständige Mehrspur-DAW-Engine (FX, ReaScript, JSFX; manuelle Loop-Bearbeitung) | Python-Musikanalyse für Loops & Onsets (`librosa` / SciPy) | Allgemeiner Audioeditor (manuelle Loop-Suche) |
+| **DSP-Analyse-Engine** | Multithreaded Rust (`rustfft` + `rayon`), `11.6 ms` Hop (`hop=512`), `~273 ms` für 180 s Stereo; Auto / Rhythmus / Vokal / Ambient-Engine | Vollständige Mehrspur-DAW-Engine (FX, ReaScript, JSFX; manuelle Loop-Bearbeitung) | Python-Musikanalyse für Loops & Onsets (`librosa` / SciPy) | Allgemeiner Audioeditor (manuelle Loop-Suche) |
 | **Auto-Loop-Erkennung** | Bis zu 8 kompakte Kandidaten (Gesamtwert + Vokalschutz + Taktarten `2/4`–`12/8`, Rubato & beatlos) | Manuelles Schneiden mit DAW-Timeline, Markern, Regionen & Raster-Einrastung | Starke automatische musikalische Loop-Erkennung | Manuelle Auswahl (kein Beat-/Chroma-Rekurrenz-Ranking) |
-| **Naht-Oszilloskop** | Live-Nahtgraph mit Zonenbeschriftung, Crossfade-Kurven & einklappbarem Feintuning (±1/±10 ms, bis `1200 ms`) | Mehrspur-Timeline mit bearbeitbaren Item-Crossfade-Kurven (kein Live-Naht-Overlay) | Terminal-/CLI-Workflow (kein visuelles Oszilloskop) | Wellenform-Timeline (kein Live-Phasen-Overlay) |
+| **Naht-Oszilloskop** | Flache Split-Pane-DAW-Oberfläche mit farbcodierten Grenzen (Blau/Bernstein) zwischen Wellenform & Oszilloskop, Live-Crossfade-Kurven & einklappbarem Feintuning (±1/±10 ms, bis `1200 ms`) | Mehrspur-Timeline mit bearbeitbaren Item-Crossfade-Kurven (kein Live-Naht-Overlay) | Terminal-/CLI-Workflow (kein visuelles Oszilloskop) | Wellenform-Timeline (kein Live-Phasen-Overlay) |
 | **Direkter Video-Import** | Nativ via `symphonia` (`symphonia-opus`) + WMF (Windows) / CoreAudio `afconvert` (macOS) + opt. `ffmpeg` | Video-/Audio-Dekodierung über FFmpeg / VLC / OS-Backends | Audio-fokussierte CLI (nutzt externe Decoder-Backends) | Erfordert optionale FFmpeg-Bibliothek für die meisten Videos |
 | **Wiedergabe & Export** | Gapless WASAPI / CoreAudio / ALSA (`cpal`), `16/24/32-bit float` WAV + `smpl`+`ICMT`-Tags (`LOOPSTART`) + getrenntes `Intro + Loop` | Vollständige Mehrspur-Wiedergabe & Multi-Format-Rendering (WAV/FLAC/MP3/OGG + Cue-/Regionsmarker) | Vorschau & Export über Python-Audiobibliotheken | Vollständige Mehrspurbearbeitung & Export |
-| **UI-Sprachen** | 6 integriert (`EN`, `RU`, `ZH`, `JA`, `ES`, `DE`) | Englisch + Community-Sprachpakete | Englische CLI | Mehrsprachige Desktop-UI |
+| **UI-Sprachen** | 8 integriert (`EN`, `RU`, `ZH`, `JA`, `KO`, `HI`, `ES`, `DE`) | Englisch + Community-Sprachpakete | Englische CLI | Mehrsprachige Desktop-UI |
 
 ---
 
@@ -94,8 +94,8 @@ flowchart LR
     - **Intro + Loop (2 Dateien)** (`-intro.wav` + `-loop.wav`): empfohlen für einfaches `SoundWave` in Unreal Engine, Wwise Interactive Music, komprimierte Unity-Clips und OGG-Workflows im RPG Maker.
 - **Plattformübergreifend für Windows, macOS & Linux**
   - Native Audioausgabe über WASAPI / CoreAudio / ALSA, macOS-CoreAudio-Fallback via `afconvert` sowie automatisierte CI- und Release-Builds für alle drei Systeme (siehe [CROSS_PLATFORM.md](CROSS_PLATFORM.md)).
-- **6 integrierte UI-Sprachen**
-  - Direktes Umschalten zwischen English, Русский, 简体中文, 日本語, Español und Deutsch.
+- **8 integrierte UI-Sprachen**
+  - Direktes Umschalten zwischen English, Русский, 简体中文, 日本語, 한국어, हिन्दी, Español und Deutsch (WCAG 2.2 AA Barrierefreiheit).
 
 ---
 
@@ -126,8 +126,10 @@ Fertige Builds für **Windows**, **macOS** und **Linux** stehen unter **[GitHub 
 | `S` | Übergang vorhören (Sprung 2.5 s vor das Loop-Ende) |
 | `M` | Abhörton stummschalten / aktivieren |
 | `1–8` | Zwischen den gefundenen Loop-Kandidaten wechseln |
-| `Ctrl+O` | Audio- oder Videodatei öffnen |
-| `Ctrl+S` | Nahtlose WAV-Datei exportieren |
+| `Ctrl+O` (`Cmd+O`) | Audio- oder Videodatei öffnen |
+| `Ctrl+S` (`Cmd+S`) | Nahtlose WAV-Datei exportieren |
+| `?` | Tastenkürzel-Dialog öffnen / schließen |
+| Auf Wellenform ziehen | Neuen Loop-Bereich auswählen (einfacher Klick setzt Playhead) |
 | `Mausrad` | Wellenform vergrößern / verkleinern |
 | `Shift + Mausrad` | Bei aktivem Zoom horizontal scrollen |
 
@@ -140,22 +142,22 @@ crates/seamforge-core/
 └── src/                # Gemeinsame Pure-Rust-MIR-DSP-Engine, WAV/RIFF-smpl-Encoder & typisierte Fehler
 
 src-tauri/src/
-├── decode/             # Symphonia + Opus, Windows Media Foundation, macOS afconvert & ffmpeg-Decode
+├── decode/             # Symphonia + Opus, Windows Media Foundation, macOS afconvert, ffmpeg & Subprozess-Schutz
 ├── playback/           # Dedizierter WASAPI / CoreAudio / ALSA-Thread (cpal), Lock-Free-Status, Gapless-Loop
-├── platform_decode.rs  # Subprozess-Timeouts & RAII-Schutz für temporäre Dateien
-├── audio_io.rs         # Desktop-Audio-I/O-Re-Exporte & Decode-Roundtrip-Tests
-├── lib.rs              # Tauri-v2-IPC-Befehle, Session-Lebenszyklus, Analyse-Abbruch, sauberes Beenden
+├── runtime.rs          # AppState, Abbruch-Slots, Decode-Worker-Verwaltung & sauberes Beenden
+├── commands.rs         # Schlanke Tauri-v2-IPC-Befehlshandler
+├── lib.rs              # Tauri-Builder, Fenster-Lebenszyklus & dateiübergreifende Rust/TS-Vertragsprüfung
 └── main.rs             # Desktop-Einstiegspunkt
 
 src-wasm/
 ├── Cargo.toml          # WebAssembly-Target (wasm-bindgen + seamforge-core mit rustfft wasm_simd)
-└── src/                # Web-Worker-WASM-Bindings & In-Memory-Loop-Export über seamforge-core
+└── src/                # Web-Worker-WASM-Bindings über seamforge-core::session
 
 src/
 ├── api/                # Typisierte Tauri-IPC-Brücke, strukturierte Fehlerauswertung & Dateidialoge
-├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, TrimModal, TitleBar (+ DOM-Tests)
+├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, ExportControls, TrimModal, ShortcutsDialog, TitleBar (+ DOM-Tests)
 ├── lib/
-│   ├── i18n/           # Modulare 6-Sprachen-Kataloge (en, ru, zh, ja, es, de) + Paritätstests
+│   ├── i18n/           # Modulare 8-Sprachen-Kataloge (en, ru, zh, ja, ko, hi, es, de) + Paritätstests
 │   └── ...             # Session-/Theme-Hooks, Analyse-, Canvas-/DOM-Hilfsfunktionen & Unit-Tests
 └── styles/             # Modulare CSS-Schichten (tokens, primitives, per-panel, modals)
 

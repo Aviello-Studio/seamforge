@@ -7,13 +7,13 @@
 **Estudio de escritorio de precisión para bucles musicales sin cortes** · *por **Aviello Studio***
 
 [![CI](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml/badge.svg)](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v0.8.4-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
+[![Release](https://img.shields.io/badge/Release-v0.9.0-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-5da3e0.svg)](../LICENSE)
 ![Platform: Windows · macOS · Linux](https://img.shields.io/badge/Platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-272b33.svg)
 ![Stack: Tauri v2 + Rust](https://img.shields.io/badge/Stack-Tauri%20v2%20%2B%20Rust-191c21.svg)
-![Languages: 6](https://img.shields.io/badge/Languages-6-4ecb8d.svg)
+![Languages: 8](https://img.shields.io/badge/Languages-8-4ecb8d.svg)
 
-[English](../README.md) · [Русский](README.ru.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · **Español** · [Deutsch](README.de.md)
+[English](../README.md) · [Русский](README.ru.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [हिन्दी](README.hi.md) · **Español** · [Deutsch](README.de.md)
 
 DSP multihilo en Rust · Etiquetas WAV de bucle e Intro+Bucle · Windows, macOS y Linux · EXE portátil de 8.37 MB
 
@@ -27,13 +27,13 @@ DSP multihilo en Rust · Etiquetas WAV de bucle e Intro+Bucle · Windows, macOS 
 
 ## Descripción general
 
-**SeamForge v0.8** localiza automáticamente límites de bucle musicalmente coherentes en archivos de audio y vídeo sobre material rítmico, vocal, orquestal y ambiental, alinea la fase estéreo en el punto de corte, muestra el empalme en un osciloscopio en tiempo real y exporta archivos WAV limpios con marcadores de bucle para motores de videojuegos (`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`) o pistas separadas `Intro + Bucle` a la frecuencia de muestreo original exacta — 100 % sin conexión en **Windows, macOS y Linux**, con 6 idiomas de interfaz integrados.
+**SeamForge v0.9** localiza automáticamente límites de bucle musicalmente coherentes en archivos de audio y vídeo sobre material rítmico, vocal, orquestal y ambiental, alinea la fase estéreo en el punto de corte, muestra el empalme en un osciloscopio en tiempo real y exporta archivos WAV limpios con marcadores de bucle para motores de videojuegos (`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`) o pistas separadas `Intro + Bucle` a la frecuencia de muestreo original exacta — 100 % sin conexión en **Windows, macOS y Linux**, con 8 idiomas de interfaz integrados.
 
-Construido con **Tauri v2 + Rust** (aprovechando el WebView2/WebKit del sistema operativo en lugar de empaquetar Chromium), el ejecutable portátil de Windows pesa **8.37 MB** (`3.50 MB` en ZIP) y ejecuta un flujo STFT multihilo en Rust con `hop = 512` (`11.6 ms` a 44.1 kHz).
+Construido con **Tauri v2 + Rust** (aprovechando el WebView2/WebKit del sistema operativo en lugar de empaquetar Chromium), el ejecutable portátil de Windows pesa **8.37 MB** (`3.50 MB` en ZIP) y ejecuta un flujo STFT multihilo acelerado en Rust con `hop = 512` (`11.6 ms` a 44.1 kHz) que analiza 180 s de audio estéreo en `~273 ms` (`~1685 ms` en un hilo/WASM).
 
 <div align="center">
 
-![Comparativa de tamaño y rendimiento DSP de SeamForge v0.8](comparison-chart.svg)
+![Comparativa de tamaño y rendimiento DSP de SeamForge v0.9](comparison-chart.svg)
 
 </div>
 
@@ -41,15 +41,15 @@ Construido con **Tauri v2 + Rust** (aprovechando el WebView2/WebKit del sistema 
 
 ## Comparativa
 
-| Característica | **SeamForge v0.8** | REAPER | PyMusicLooper | Audacity |
+| Característica | **SeamForge v0.9** | REAPER | PyMusicLooper | Audacity |
 | :--- | :--- | :--- | :--- | :--- |
 | **Stack y tamaño** | Tauri v2 + Rust (`8.37 MB` EXE único, `3.50 MB` ZIP; WebView2 del SO; macOS y Linux; MIT) | DAW nativo en C++ (`~70 MB` instalado; licencia comercial: `$60` reducida / `$225` comercial) | CLI en Python / TUI opcional (requiere Python + NumPy/SciPy/librosa; MIT) | C++ / wxWidgets (`~120 MB` instalado; GPL) |
-| **Motor DSP** | Rust multihilo (`rustfft` + `rayon`), paso de `11.6 ms` (`hop=512`), modos Auto / Ritmo / Vocal / Ambiente | Motor DAW multipista completo (FX, ReaScript, JSFX; edición manual de bucles) | Análisis musical de bucles y ataques en Python (`librosa` / SciPy) | Editor de audio general (búsqueda manual de bucles) |
+| **Motor DSP** | Rust multihilo (`rustfft` + `rayon`), paso de `11.6 ms` (`hop=512`), `~273 ms` en 180 s estéreo; modos Auto / Ritmo / Vocal / Ambiente | Motor DAW multipista completo (FX, ReaScript, JSFX; edición manual de bucles) | Análisis musical de bucles y ataques en Python (`librosa` / SciPy) | Editor de audio general (búsqueda manual de bucles) |
 | **Búsqueda automática de bucles** | Hasta 8 candidatos compactos (puntuación global + protección vocal + compases `2/4`–`12/8`, tempo libre y sin ritmo) | Corte manual de ondas y bucles con línea de tiempo DAW, marcadores, regiones y ajuste a cuadrícula | Sólida detección automática de bucles musicales | Selección manual (sin ranking por matriz de recurrencia) |
-| **Osciloscopio de empalme** | Gráfico de empalme en vivo con zonas etiquetadas, curvas de crossfade y ajuste fino plegable (±1/±10 ms, hasta `1200 ms`) | Línea de tiempo multipista con curvas de crossfade editables (sin superposición de empalme en vivo) | Flujo en terminal / CLI (sin editor visual de osciloscopio) | Línea de tiempo de onda (sin superposición de fase en vivo) |
+| **Osciloscopio de empalme** | Interfaz DAW plana de panel dividido con límites coordinados en azul/ámbar entre onda y osciloscopio, curvas de crossfade y ajuste fino plegable (±1/±10 ms, hasta `1200 ms`) | Línea de tiempo multipista con curvas de crossfade editables (sin superposición de empalme en vivo) | Flujo en terminal / CLI (sin editor visual de osciloscopio) | Línea de tiempo de onda (sin superposición de fase en vivo) |
 | **Extracción directa de vídeo** | Nativa con `symphonia` (`symphonia-opus`) + WMF (Windows) / CoreAudio `afconvert` (macOS) + `ffmpeg` opcional | Decodificación de vídeo/audio mediante FFmpeg / VLC / backends del sistema | CLI orientado a audio (depende de decodificadores externos) | Requiere biblioteca FFmpeg opcional para la mayoría de vídeos |
 | **Reproducción y exportación** | WASAPI / CoreAudio / ALSA sin pausas (`cpal`), WAV `16/24/32-bit float` + etiquetas `smpl`+`ICMT` (`LOOPSTART`) + `Intro + Bucle` separado | Reproducción DAW multipista completa y exportación multiformato (WAV/FLAC/MP3/OGG + marcadores cue/región) | Previsualización y exportación vía bibliotecas Python | Edición multipista y exportación completa |
-| **Idiomas de interfaz** | 6 integrados (`EN`, `RU`, `ZH`, `JA`, `ES`, `DE`) | Inglés + paquetes de idioma de la comunidad | CLI en inglés | Interfaz de escritorio multilingüe |
+| **Idiomas de interfaz** | 8 integrados (`EN`, `RU`, `ZH`, `JA`, `KO`, `HI`, `ES`, `DE`) | Inglés + paquetes de idioma de la comunidad | CLI en inglés | Interfaz de escritorio multilingüe |
 
 ---
 
@@ -94,8 +94,8 @@ flowchart LR
     - **Intro + bucle (2 archivos)** (`-intro.wav` + `-loop.wav`): recomendado para `SoundWave` estándar de Unreal Engine, Wwise Interactive Music, clips comprimidos en Unity y flujos OGG en RPG Maker.
 - **Soporte de escritorio multiplataforma (Windows, macOS y Linux)**
   - Salida de audio nativa WASAPI / CoreAudio / ALSA, respaldo CoreAudio `afconvert` en macOS y compilaciones automatizadas de CI y lanzamientos para los 3 sistemas (consulta [CROSS_PLATFORM.md](CROSS_PLATFORM.md)).
-- **6 idiomas de interfaz integrados**
-  - Cambio instantáneo entre English, Русский, 简体中文, 日本語, Español y Deutsch.
+- **8 idiomas de interfaz integrados**
+  - Cambio instantáneo entre English, Русский, 简体中文, 日本語, 한국어, हिन्दी, Español y Deutsch (accesibilidad WCAG 2.2 AA).
 
 ---
 
@@ -126,8 +126,10 @@ Las compilaciones listas para ejecutar en **Windows**, **macOS** y **Linux** se 
 | `S` | Escuchar empalme (salta 2.5 s antes del final del bucle) |
 | `M` | Silenciar / activar el audio de monitorización |
 | `1–8` | Cambiar entre los candidatos de bucle encontrados |
-| `Ctrl+O` | Abrir archivo de audio o vídeo |
-| `Ctrl+S` | Exportar WAV sin cortes |
+| `Ctrl+O` (`Cmd+O`) | Abrir archivo de audio o vídeo |
+| `Ctrl+S` (`Cmd+S`) | Exportar WAV sin cortes |
+| `?` | Abrir / cerrar el diálogo de atajos de teclado |
+| Arrastrar en la onda | Seleccionar una nueva región de bucle (un clic mueve el cursor) |
 | `Rueda del ratón` | Acercar / alejar la forma de onda |
 | `Shift + rueda` | Desplazar horizontalmente la onda con zoom |
 
@@ -140,22 +142,22 @@ crates/seamforge-core/
 └── src/                # Motor MIR DSP compartido en Rust puro, codificador WAV/RIFF smpl y errores tipados
 
 src-tauri/src/
-├── decode/             # Decodificación Symphonia + Opus, Windows Media Foundation, macOS afconvert y ffmpeg
+├── decode/             # Decodificación Symphonia + Opus, Windows Media Foundation, macOS afconvert, ffmpeg y protección de subprocesos
 ├── playback/           # Hilo dedicado WASAPI / CoreAudio / ALSA (cpal), estado sin bloqueos y bucle continuo
-├── platform_decode.rs  # Control de tiempo límite de subprocesos y guardia RAII de archivos temporales
-├── audio_io.rs         # Reexportaciones de E/S de audio de escritorio y pruebas de decodificación
-├── lib.rs              # Comandos IPC de Tauri v2, ciclo de sesión, cancelación de análisis y cierre limpio
+├── runtime.rs          # AppState, ranuras de cancelación, seguimiento de decodificación y cierre limpio
+├── commands.rs         # Manejadores IPC ligeros de Tauri v2
+├── lib.rs              # Constructor de Tauri, ciclo de ventana y verificación de contrato Rust/TS
 └── main.rs             # Punto de entrada de escritorio
 
 src-wasm/
 ├── Cargo.toml          # Destino WebAssembly (wasm-bindgen + seamforge-core con rustfft wasm_simd)
-└── src/                # Enlaces WASM para Web Worker y exportación WAV en memoria sobre seamforge-core
+└── src/                # Enlaces WASM para Web Worker sobre seamforge-core::session
 
 src/
 ├── api/                # Puente IPC tipado con Tauri, errores estructurados y diálogos nativos
-├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, TrimModal, TitleBar (+ pruebas DOM)
+├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, ExportControls, TrimModal, ShortcutsDialog, TitleBar (+ pruebas DOM)
 ├── lib/
-│   ├── i18n/           # Catálogos modulares en 6 idiomas (en, ru, zh, ja, es, de) + pruebas de paridad
+│   ├── i18n/           # Catálogos modulares en 8 idiomas (en, ru, zh, ja, ko, hi, es, de) + pruebas de paridad
 │   └── ...             # Hooks de sesión/tema, utilidades de análisis, Canvas/DOM y pruebas unitarias
 └── styles/             # Capas CSS modulares (tokens, primitives, per-panel, modals)
 

@@ -1,10 +1,15 @@
 import { isBarlineBeat } from './analysis'
-import { drawBoundaryHandle, drawPeakBars, drawTimecodeBadges } from './canvas'
+import {
+  type Canvas2dContext,
+  drawBoundaryHandle,
+  drawPeakBars,
+  drawTimecodeBadges,
+} from './canvas'
 import { clamp, formatTime } from './format'
 import { CANVAS_THEME } from './theme'
 
 export const TOP_BAR_H = 22
-export const RULER_H = 20
+const RULER_H = 20
 export const PAD_X = 12
 
 const RULER_STEPS = [0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300]
@@ -66,11 +71,7 @@ export function drawWaveformBase(
   const waveMidY = (waveTop + waveBottom) / 2
   const waveHalfH = Math.max(8, (waveBottom - waveTop) * 0.39)
 
-  const wellGrad = ctx.createLinearGradient(0, waveTop, 0, waveBottom)
-  wellGrad.addColorStop(0, CANVAS_THEME.bgInset)
-  wellGrad.addColorStop(0.5, CANVAS_THEME.bgWellMid)
-  wellGrad.addColorStop(1, CANVAS_THEME.bgInset)
-  ctx.fillStyle = wellGrad
+  ctx.fillStyle = CANVAS_THEME.bgInset
   ctx.fillRect(0, 0, width, height)
 
   ctx.fillStyle = CANVAS_THEME.bgTopBar
@@ -225,21 +226,29 @@ export function drawWaveformBase(
   const barLeft = clamp(startX, plotLeft, plotRight)
   const barRight = clamp(endX, plotLeft, plotRight)
   if (barRight > barLeft) {
-    ctx.fillStyle = CANVAS_THEME.accentTopBarFill
+    const barFillGrad = ctx.createLinearGradient(barLeft, 0, barRight, 0)
+    barFillGrad.addColorStop(0, 'rgba(91, 164, 229, 0.16)')
+    barFillGrad.addColorStop(0.5, 'rgba(232, 157, 62, 0.12)')
+    barFillGrad.addColorStop(1, 'rgba(232, 157, 62, 0.18)')
+    ctx.fillStyle = barFillGrad
     ctx.fillRect(barLeft, 1, barRight - barLeft, TOP_BAR_H - 2)
-    ctx.fillStyle = CANVAS_THEME.accentTopBarLine
+
+    const barLineGrad = ctx.createLinearGradient(barLeft, 0, barRight, 0)
+    barLineGrad.addColorStop(0, CANVAS_THEME.seamHead)
+    barLineGrad.addColorStop(1, CANVAS_THEME.seamTail)
+    ctx.fillStyle = barLineGrad
     ctx.fillRect(barLeft, TOP_BAR_H - 2, barRight - barLeft, 1.5)
 
     if (barRight - barLeft >= 74) {
       ctx.font = `600 10px ${CANVAS_THEME.fontMono}`
-      ctx.fillStyle = CANVAS_THEME.accentLabel
+      ctx.fillStyle = CANVAS_THEME.textPrimary
       ctx.textAlign = 'center'
       ctx.textBaseline = 'middle'
       ctx.fillText(formatTime(Math.max(0, end - start)), (barLeft + barRight) / 2, TOP_BAR_H / 2)
     }
   }
 
-  const drawBoundaryLine = (x: number) =>
+  const drawBoundaryLine = (x: number, color: string) =>
     drawBoundaryHandle(ctx, {
       x,
       width,
@@ -247,12 +256,14 @@ export function drawWaveformBase(
       lineWidth: 1.5,
       pillY: 3,
       pillHeight: 16,
-      pillRadius: 3,
+      pillRadius: 2.5,
       gripInsetY: 3.5,
+      color,
     })
 
-  drawBoundaryLine(startX)
-  drawBoundaryLine(endX)
+  // Color-match waveform boundaries 1:1 with the Seam Scope: blue = loop start, amber = loop end.
+  drawBoundaryLine(startX, CANVAS_THEME.seamHead)
+  drawBoundaryLine(endX, CANVAS_THEME.seamTail)
 
   drawTimecodeBadges(ctx, {
     width,
@@ -262,11 +273,13 @@ export function drawWaveformBase(
     endSec: end,
     startX,
     endX,
+    startBorderColor: CANVAS_THEME.headBadgeBorder,
+    endBorderColor: CANVAS_THEME.tailBadgeBorder,
   })
 }
 
 export function drawWaveformOverlay(
-  ctx: CanvasRenderingContext2D,
+  ctx: Canvas2dContext,
   {
     width,
     height,
@@ -300,16 +313,30 @@ export function drawWaveformOverlay(
 
   const x = timeToX(playheadSec)
   const crispX = Math.round(x) + 0.5
+  const playheadBottom = Math.max(TOP_BAR_H, height - RULER_H)
 
   ctx.save()
-  ctx.shadowColor = CANVAS_THEME.playheadShadow
-  ctx.shadowBlur = 4
+  ctx.strokeStyle = CANVAS_THEME.playheadShadow
+  ctx.lineWidth = 4
+  ctx.beginPath()
+  ctx.moveTo(crispX, 0)
+  ctx.lineTo(crispX, playheadBottom)
+  ctx.stroke()
+
   ctx.strokeStyle = CANVAS_THEME.playhead
   ctx.lineWidth = 1.5
   ctx.beginPath()
   ctx.moveTo(crispX, 0)
-  ctx.lineTo(crispX, Math.max(TOP_BAR_H, height - RULER_H))
+  ctx.lineTo(crispX, playheadBottom)
   ctx.stroke()
+
+  ctx.fillStyle = CANVAS_THEME.playheadShadow
+  ctx.beginPath()
+  ctx.moveTo(x - 6.5, 0)
+  ctx.lineTo(x + 6.5, 0)
+  ctx.lineTo(x, 7.5)
+  ctx.closePath()
+  ctx.fill()
 
   ctx.fillStyle = CANVAS_THEME.playhead
   ctx.beginPath()

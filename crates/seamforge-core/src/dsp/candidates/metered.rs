@@ -1,7 +1,8 @@
 use super::nms::stratified_pool;
 use super::similarity::{
-    apply_vocal_hook_rebate, blend_seam_2, blend_seam_3, boundary_consonant, energy_similarity,
-    is_clean_phrase_entry, recurrence_path_score_weighted, sub_bass_similarity, timbre_similarity,
+    SymMatrix, apply_vocal_hook_rebate, blend_seam_2, blend_seam_3, boundary_consonant,
+    energy_similarity, is_clean_phrase_entry, recurrence_path_score_weighted, sub_bass_similarity,
+    timbre_similarity,
 };
 use super::{CandidateSearchCfg, RawCandidate};
 use crate::dsp::features::{ExtractedFeatures, chroma_cosine};
@@ -105,8 +106,9 @@ pub(super) fn compute_metered_drift_penalty(
     bpb: usize,
     regime: AnalysisRegime,
 ) -> f64 {
-    let n = beats.len();
-    if regime == AnalysisRegime::ElasticRubato || n < 8 || s + 1 >= n || e == 0 || e <= s {
+    let n = beats.len().min(beat_times.len());
+    if regime == AnalysisRegime::ElasticRubato || n < 8 || s + 1 >= n || e == 0 || e <= s || e >= n
+    {
         return 0.0;
     }
     let len_beats = e - s;
@@ -115,30 +117,38 @@ pub(super) fn compute_metered_drift_penalty(
     let bar_count = if bar_aligned { len_beats / bpb } else { 0 };
     let four_bar_mult = bar_count >= 4 && bar_count % 4 == 0;
 
-    let ibi_s = (beat_times[s + 1] - beat_times[s]).max(1e-4);
+    let len_f = len_beats.max(1) as f64;
+    let inv_med_ibi = 1.0 / med_ibi;
+    let t_s = beat_times[s];
+    let ibi_s = (beat_times[s + 1] - t_s).max(1e-4);
     let ibi_e = (beat_times[e] - beat_times[e - 1]).max(1e-4);
-    let local_mismatch = ((ibi_s - ibi_e).abs() / med_ibi).clamp(0.0, 0.5);
-    let grid_err = ((dur - len_beats as f64 * med_ibi).abs() / med_ibi).clamp(0.0, 0.50);
-    let loop_ibi = dur / (len_beats.max(1) as f64);
+    let local_mismatch = ((ibi_s - ibi_e).abs() * inv_med_ibi).clamp(0.0, 0.5);
+    let grid_err = ((dur - len_f * med_ibi).abs() * inv_med_ibi).clamp(0.0, 0.50);
+    let loop_ibi = dur / len_f;
     let mut phase_err_sum = 0.0f64;
-    for k in 1..len_beats {
-        let actual_t = beat_times[s + k] - beat_times[s];
-        let uniform_t = k as f64 * loop_ibi;
-        phase_err_sum += (actual_t - uniform_t).abs() / med_ibi;
+    let mut uniform_t = loop_ibi;
+    for &bt in &beat_times[s + 1..e] {
+        let actual_t = bt - t_s;
+        phase_err_sum += (actual_t - uniform_t).abs();
+        uniform_t += loop_ibi;
     }
-    let mean_phase_drift = (phase_err_sum / (len_beats.max(1) as f64)).clamp(0.0, 0.5);
+    let mean_phase_drift = ((phase_err_sum * inv_med_ibi) / len_f).clamp(0.0, 0.5);
     let (half_drift, half_rms_mismatch) = if len_beats >= 8 && len_beats.is_multiple_of(2) {
         let half = len_beats / 2;
+        let half_dur = 0.5 * dur;
         let mut h_sum = 0.0f64;
         let mut r_sum = 0.0f64;
-        for k in 0..half {
-            let h_dur = beat_times[s + k + half] - beat_times[s + k];
-            h_sum += (h_dur - 0.5 * dur).abs() / med_ibi;
-            r_sum += (beats[s + k].rms_db - beats[s + k + half].rms_db).abs() as f64;
+        for ((&bt0, &bt1), (b0, b1)) in beat_times[s..s + half]
+            .iter()
+            .zip(&beat_times[s + half..e])
+            .zip(beats[s..s + half].iter().zip(&beats[s + half..e]))
+        {
+            h_sum += ((bt1 - bt0) - half_dur).abs();
+            r_sum += (b0.rms_db - b1.rms_db).abs() as f64;
         }
         let half_f = half as f64;
         (
-            (h_sum / half_f).clamp(0.0, 0.5),
+            ((h_sum * inv_med_ibi) / half_f).clamp(0.0, 0.5),
             ((r_sum / half_f) / 12.0).clamp(0.0, 0.35),
         )
     } else {
@@ -164,7 +174,7 @@ pub(super) fn compute_metered_drift_penalty(
 pub(super) struct MeteredEvalCtx<'a> {
     pub(super) beats: &'a [BeatFeature],
     pub(super) beat_times: &'a [f64],
-    pub(super) recurrence: &'a [Vec<f32>],
+    pub(super) recurrence: &'a SymMatrix,
     pub(super) active_prefix: &'a [u32],
     pub(super) cfg: &'a CandidateSearchCfg,
     pub(super) bpb: usize,
@@ -182,7 +192,26 @@ impl MeteredEvalCtx<'_> {
         downbeat_aligned: bool,
     ) -> RawCandidate {
         let beats = self.beats;
-        let n = beats.len();
+        let n = beats.len().min(self.beat_times.len());
+        if n == 0 || s >= n || e >= n || e <= s || e >= self.active_prefix.len() {
+            return RawCandidate {
+                start_sec: 0.0,
+                end_sec: 0.0,
+                start_beat: None,
+                end_beat: None,
+                regime: self.cfg.regime,
+                musical_score: 0.0,
+                harmony: 0.0,
+                timbre: 0.0,
+                recurrence: 0.0,
+                rhythm: 0.0,
+                seam_penalty: 1.0,
+                mid_vocal_cut: 0.0,
+                vocal_hook_match: 0.0,
+                duration_sec: 0.0,
+                is_percussive: self.cfg.is_percussive,
+            };
+        }
         let len_beats = e - s;
         let dur = self.beat_times[e] - self.beat_times[s];
         let is_rubato = self.cfg.regime == AnalysisRegime::ElasticRubato;
@@ -334,12 +363,15 @@ impl MeteredEvalCtx<'_> {
 pub(super) fn collect_metered_candidates(
     feat: &ExtractedFeatures,
     rhythm: &RhythmAnalysis,
-    recurrence: &[Vec<f32>],
+    recurrence: &SymMatrix,
     cfg: &CandidateSearchCfg,
 ) -> Vec<RawCandidate> {
     let beats = &rhythm.beat_features;
     let beat_times = &rhythm.beat_times;
-    let n = beats.len();
+    let n = beats.len().min(beat_times.len()).min(recurrence.dim());
+    if n < 2 {
+        return Vec::new();
+    }
     let bpb = (rhythm.beats_per_bar as usize).max(2);
     let min_beats = if n < bpb * 2 {
         (n / 2).max(2)
@@ -370,7 +402,7 @@ pub(super) fn collect_metered_candidates(
     let all_candidates: Vec<RawCandidate> = (0..n.saturating_sub(min_beats))
         .into_par_iter()
         .flat_map_iter(|s| {
-            let mut local = Vec::new();
+            let mut local = Vec::with_capacity(n.saturating_sub(s + min_beats));
             let s_silent = !cfg.track_is_silent && beats[s].rms_db < quiet_threshold;
             let downbeat_aligned = (s + bpb - (rhythm.downbeat_offset % bpb)).is_multiple_of(bpb);
 

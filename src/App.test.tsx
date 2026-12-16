@@ -208,6 +208,7 @@ function stubPointerCapture(el: HTMLElement) {
 }
 
 beforeEach(() => {
+  window.localStorage.clear()
   vi.clearAllMocks()
   backendMocks.resetListeners()
   backendMocks.isTauriRuntime.mockReturnValue(true)
@@ -238,7 +239,7 @@ describe('App behavioral contracts (happy-dom)', () => {
     await screen.findByRole('region', { name: 'Seam inspector' })
     expect(backendMocks.updateLoopParams).toHaveBeenCalledWith(0, 20, 40, 'equalPower')
 
-    fireEvent.click(screen.getByRole('button', { name: /Find seams/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Find loops/i }))
     const seamRegion = screen.getByRole('region', { name: 'Seam inspector' })
     expect(await within(seamRegion).findByText('Cuts vocal')).toBeTruthy()
 
@@ -541,17 +542,17 @@ describe('App behavioral contracts (happy-dom)', () => {
     const seamRegion = screen.getByRole('region', { name: 'Seam inspector' })
     fireEvent.click(within(seamRegion).getByRole('button', { name: /Fine-tune/i }))
     fireEvent.click(
-      within(seamRegion).getByRole('button', { name: 'Align start to zero crossing' }),
+      within(seamRegion).getByRole('button', { name: 'Align start to quiet point' }),
     )
     await act(async () => {
       await Promise.resolve()
     })
-    expect(screen.getByText('Snapped to zero crossing')).toBeTruthy()
+    expect(screen.getByText('Aligned to quiet point')).toBeTruthy()
 
     act(() => {
       vi.advanceTimersByTime(500)
     })
-    fireEvent.click(screen.getByRole('button', { name: /Find seams/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Find loops/i }))
 
     expect(screen.getByText('Multi-threaded musical analysis…')).toBeTruthy()
     expect(screen.getByText('Preparing audio signal')).toBeTruthy()
@@ -734,5 +735,391 @@ describe('App behavioral contracts (happy-dom)', () => {
     })
     expect(backendMocks.seekPlayback).not.toHaveBeenCalled()
     expect(backendMocks.updateLoopParams).toHaveBeenLastCalledWith(0, 20, 40, 'equalPower')
+  })
+
+  it('keeps seam render pending after a failed syncSeamNow so Play retries rendering before starting', async () => {
+    backendMocks.pickAudioFile.mockResolvedValue(SAMPLE_AUDIO.filePath)
+    backendMocks.playLoop.mockResolvedValue({
+      playing: true,
+      mode: 'loop',
+      positionSec: 0,
+      loopOffsetSec: 0,
+      loopDurationSec: 20,
+      audioAvailable: true,
+      audioError: null,
+    })
+    renderApp()
+
+    fireEvent.click(screen.getByRole('button', { name: /Choose file/i }))
+    const trimDialog = await screen.findByRole('dialog', { name: 'Trim source file' })
+    fireEvent.click(within(trimDialog).getByRole('button', { name: 'Use full file' }))
+    await screen.findByRole('region', { name: 'Seam inspector' })
+    expect(backendMocks.updateLoopParams).toHaveBeenCalledTimes(1)
+
+    // Curve switch triggers syncSeamNow directly; fail once so the committed render stays stale.
+    backendMocks.updateLoopParams.mockRejectedValueOnce(new Error('render failed'))
+    const seamRegion = screen.getByRole('region', { name: 'Seam inspector' })
+    fireEvent.click(within(seamRegion).getByRole('button', { name: 'Linear' }))
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(backendMocks.updateLoopParams).toHaveBeenCalledTimes(2)
+
+    // Pressing Play must detect seamRenderPendingRef === true and re-sync before calling playLoop.
+    fireEvent.click(screen.getByRole('button', { name: /Play/i }))
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(backendMocks.updateLoopParams).toHaveBeenCalledTimes(3)
+    expect(backendMocks.updateLoopParams).toHaveBeenLastCalledWith(0, 20, 40, 'constantGain')
+    expect(backendMocks.playLoop).toHaveBeenCalledTimes(1)
+  })
+
+  it('prevents concurrent Save dialogs during handleExport and clears writing status if seam sync fails to commit', async () => {
+    backendMocks.pickAudioFile.mockResolvedValue(SAMPLE_AUDIO.filePath)
+    let resolveSavePath: ((path: string | null) => void) | null = null
+    backendMocks.pickSaveWavPath.mockImplementation(
+      () =>
+        new Promise<string | null>((resolve) => {
+          resolveSavePath = resolve
+        }),
+    )
+    backendMocks.exportLoop.mockResolvedValue({
+      files: ['C:/tracks/out.wav'],
+      loopStartSample: 0,
+      loopLengthSamples: 480000,
+      sampleRate: 48000,
+    })
+
+    renderApp()
+
+    fireEvent.click(screen.getByRole('button', { name: /Choose file/i }))
+    const trimDialog = await screen.findByRole('dialog', { name: 'Trim source file' })
+    fireEvent.click(within(trimDialog).getByRole('button', { name: 'Use full file' }))
+    await screen.findByRole('region', { name: 'Seam inspector' })
+
+    const exportBtn = screen.getByRole('button', { name: 'Export WAV' })
+    fireEvent.click(exportBtn)
+    fireEvent.click(exportBtn)
+    fireEvent.keyDown(window, { key: 's', code: 'KeyS', ctrlKey: true })
+
+    expect(backendMocks.pickSaveWavPath).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      resolveSavePath?.('C:/tracks/out.wav')
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(backendMocks.exportLoop).toHaveBeenCalledTimes(1)
+
+    // When a pending seam sync during export is superseded (syncSeamNow returns false without error),
+    // the "Writing WAV..." status must not remain stuck on screen.
+    let resolveExportSync: ((preview: SeamPreviewData) => void) | null = null
+    backendMocks.pickSaveWavPath.mockResolvedValueOnce('C:/tracks/out-2.wav')
+    const seamRegion = screen.getByRole('region', { name: 'Seam inspector' })
+    fireEvent.click(within(seamRegion).getByRole('button', { name: /Fine-tune/i }))
+    const startNudgeGroup = within(seamRegion).getByRole('group', { name: 'Fine-adjust start' })
+    fireEvent.click(within(startNudgeGroup).getByRole('button', { name: '+10' }))
+
+    backendMocks.updateLoopParams.mockImplementationOnce(
+      () =>
+        new Promise<SeamPreviewData>((resolve) => {
+          resolveExportSync = resolve
+        }),
+    )
+
+    fireEvent.click(exportBtn)
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    const transportRegion = screen.getByRole('contentinfo', { name: 'Transport and export' })
+    expect(within(transportRegion).getByRole('status').textContent).toBe(
+      'Writing WAV at native sample rate…',
+    )
+
+    // Supersede the in-flight export seam sync with a newer curve update before it resolves.
+    backendMocks.updateLoopParams.mockResolvedValueOnce(SAMPLE_PREVIEW)
+    fireEvent.click(within(seamRegion).getByRole('button', { name: 'Linear' }))
+    await act(async () => {
+      resolveExportSync?.(SAMPLE_PREVIEW)
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(within(transportRegion).queryByRole('status')).toBeNull()
+    expect(backendMocks.exportLoop).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not hijack Space on focused buttons or radios and pauses global shortcuts while Export popover is open', async () => {
+    backendMocks.pickAudioFile.mockResolvedValue(SAMPLE_AUDIO.filePath)
+    backendMocks.playLoop.mockResolvedValue({
+      playing: true,
+      mode: 'loop',
+      positionSec: 0,
+      loopOffsetSec: 0,
+      loopDurationSec: 20,
+      audioAvailable: true,
+      audioError: null,
+    })
+
+    renderApp()
+
+    fireEvent.click(screen.getByRole('button', { name: /Choose file/i }))
+    const trimDialog = await screen.findByRole('dialog', { name: 'Trim source file' })
+    fireEvent.click(within(trimDialog).getByRole('button', { name: 'Use full file' }))
+    await screen.findByRole('region', { name: 'Seam inspector' })
+
+    // Focused <button>: capture-phase Space must not hijack or preventDefault.
+    const findSeamsBtn = screen.getByRole('button', { name: /Find loops/i })
+    findSeamsBtn.focus()
+    const btnSpace = new KeyboardEvent('keydown', {
+      code: 'Space',
+      key: ' ',
+      bubbles: true,
+      cancelable: true,
+    })
+    findSeamsBtn.dispatchEvent(btnSpace)
+    expect(btnSpace.defaultPrevented).toBe(false)
+    expect(backendMocks.playLoop).not.toHaveBeenCalled()
+
+    // Open the TransportBar Export popover: focused radio Space is not hijacked AND global shortcuts pause.
+    const exportSettingsBtn = screen.getByRole('button', { name: 'Export settings' })
+    fireEvent.click(exportSettingsBtn)
+    const loopOnlyRadio = screen.getByRole('radio', { name: /Loop only/i })
+    loopOnlyRadio.focus()
+    const radioSpace = new KeyboardEvent('keydown', {
+      code: 'Space',
+      key: ' ',
+      bubbles: true,
+      cancelable: true,
+    })
+    loopOnlyRadio.dispatchEvent(radioSpace)
+    expect(radioSpace.defaultPrevented).toBe(false)
+    expect(backendMocks.playLoop).not.toHaveBeenCalled()
+
+    // Global shortcuts on window are disabled while the popover is open.
+    fireEvent.keyDown(window, { code: 'Space', key: ' ' })
+    fireEvent.keyDown(window, { code: 'KeyS', key: 's' })
+    fireEvent.keyDown(window, { key: '?', code: 'Slash', shiftKey: true })
+    expect(backendMocks.playLoop).not.toHaveBeenCalled()
+    expect(backendMocks.auditionSeam).not.toHaveBeenCalled()
+    expect(screen.queryByRole('dialog', { name: 'Keyboard shortcuts' })).toBeNull()
+
+    // Closing the popover with Escape re-enables global shortcuts.
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: 'Export options' })).toBeNull()
+
+    fireEvent.keyDown(window, { code: 'Space', key: ' ' })
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(backendMocks.playLoop).toHaveBeenCalledTimes(1)
+  })
+
+  it('blocks concurrent confirm or duplicate cancel while handleCancelTrim is in flight', async () => {
+    backendMocks.pickAudioFile.mockResolvedValue(SAMPLE_AUDIO.filePath)
+    let resolveCancelTrim: (() => void) | null = null
+    backendMocks.cancelTrim.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveCancelTrim = resolve
+        }),
+    )
+
+    renderApp()
+
+    fireEvent.click(screen.getByRole('button', { name: /Choose file/i }))
+    const trimDialog = await screen.findByRole('dialog', { name: 'Trim source file' })
+
+    const closeBtn = within(trimDialog).getByRole('button', { name: 'Close trim dialog' })
+    const useFullBtn = within(trimDialog).getByRole('button', { name: 'Use full file' })
+
+    fireEvent.click(closeBtn)
+    await act(async () => {
+      await Promise.resolve()
+    })
+    // While cancelTrim is still in flight, both confirm and a second cancel must bail out.
+    fireEvent.click(useFullBtn)
+    fireEvent.click(closeBtn)
+    expect(backendMocks.applyTrim).not.toHaveBeenCalled()
+    expect(backendMocks.cancelTrim).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      resolveCancelTrim?.()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(screen.queryByRole('dialog', { name: 'Trim source file' })).toBeNull()
+    expect(backendMocks.applyTrim).not.toHaveBeenCalled()
+  })
+
+  it('clears isLoadingFile without setting an error when the current loadAudio rejects as cancelled', async () => {
+    backendMocks.pickAudioFile.mockResolvedValue(SAMPLE_AUDIO.filePath)
+    backendMocks.loadAudio.mockRejectedValueOnce({
+      kind: 'cancelled',
+      message: 'Cancelled',
+    })
+
+    renderApp()
+
+    const chooseBtn = screen.getByRole('button', { name: /Choose file/i }) as HTMLButtonElement
+    fireEvent.click(chooseBtn)
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    // Loading state must be cleared (button re-enabled) with no error banner shown.
+    expect(chooseBtn.disabled).toBe(false)
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByText(/Cancelled/i)).toBeNull()
+
+    // A subsequent file open works normally.
+    fireEvent.click(chooseBtn)
+    expect(await screen.findByRole('dialog', { name: 'Trim source file' })).toBeTruthy()
+  })
+
+  it('pauses playback state polling while document is hidden and resumes on visibilitychange', async () => {
+    backendMocks.pickAudioFile.mockResolvedValue(SAMPLE_AUDIO.filePath)
+    const playingState: PlaybackState = {
+      playing: true,
+      mode: 'loop',
+      positionSec: 1.5,
+      loopOffsetSec: 1.5,
+      loopDurationSec: 20,
+      audioAvailable: true,
+      audioError: null,
+    }
+    backendMocks.playLoop.mockResolvedValue(playingState)
+    backendMocks.getPlaybackState.mockResolvedValue(playingState)
+
+    renderApp()
+
+    fireEvent.click(screen.getByRole('button', { name: /Choose file/i }))
+    const trimDialog = await screen.findByRole('dialog', { name: 'Trim source file' })
+    fireEvent.click(within(trimDialog).getByRole('button', { name: 'Use full file' }))
+    await screen.findByRole('region', { name: 'Seam inspector' })
+
+    vi.useFakeTimers()
+    const hiddenGetter = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+
+    try {
+      fireEvent.click(screen.getByRole('button', { name: /Play/i }))
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      const callsWhileVisible = backendMocks.getPlaybackState.mock.calls.length
+      expect(callsWhileVisible).toBeGreaterThanOrEqual(1)
+
+      // Hide document: timers must stop firing while hidden.
+      hiddenGetter.mockReturnValue(true)
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'))
+        vi.advanceTimersByTime(250)
+      })
+      expect(backendMocks.getPlaybackState).toHaveBeenCalledTimes(callsWhileVisible)
+
+      // Restore visibility: polling resumes immediately.
+      hiddenGetter.mockReturnValue(false)
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'))
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(backendMocks.getPlaybackState.mock.calls.length).toBeGreaterThan(callsWhileVisible)
+    } finally {
+      hiddenGetter.mockRestore()
+    }
+  })
+
+  it('coalesces rapid volume slider drags to latest-wins while flushing the final gain', async () => {
+    backendMocks.pickAudioFile.mockResolvedValue(SAMPLE_AUDIO.filePath)
+    let resolveFirstVolume: ((v: number) => void) | null = null
+    let callCount = 0
+    backendMocks.setPlaybackVolume.mockImplementation((v: number) => {
+      callCount += 1
+      if (callCount === 1) {
+        return new Promise<number>((resolve) => {
+          resolveFirstVolume = resolve
+        })
+      }
+      return Promise.resolve(v)
+    })
+
+    renderApp()
+
+    fireEvent.click(screen.getByRole('button', { name: /Choose file/i }))
+    const trimDialog = await screen.findByRole('dialog', { name: 'Trim source file' })
+    fireEvent.click(within(trimDialog).getByRole('button', { name: 'Use full file' }))
+    await screen.findByRole('region', { name: 'Seam inspector' })
+
+    const volumeSlider = screen.getByRole('slider', { name: 'Playback volume' })
+    // Rapid continuous drag while the initial volume IPC is still in flight.
+    fireEvent.change(volumeSlider, { target: { value: '0.6' } })
+    fireEvent.change(volumeSlider, { target: { value: '0.45' } })
+    fireEvent.change(volumeSlider, { target: { value: '0.3' } })
+    fireEvent.change(volumeSlider, { target: { value: '0.15' } })
+
+    expect(backendMocks.setPlaybackVolume).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      resolveFirstVolume?.(0.85)
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    // Intermediate values (0.6, 0.45, 0.3) were coalesced; final 0.15 flushed cleanly.
+    expect(backendMocks.setPlaybackVolume).toHaveBeenCalledTimes(2)
+    expect(backendMocks.setPlaybackVolume).toHaveBeenLastCalledWith(0.15)
+  })
+
+  it('flushes unmute (A -> B -> A) when unmuting while mute IPC is still in flight', async () => {
+    backendMocks.pickAudioFile.mockResolvedValue(SAMPLE_AUDIO.filePath)
+    let resolveMute: ((v: number) => void) | null = null
+    backendMocks.setPlaybackVolume.mockImplementation((v: number) => {
+      if (v === 0) {
+        return new Promise<number>((resolve) => {
+          resolveMute = resolve
+        })
+      }
+      return Promise.resolve(v)
+    })
+
+    renderApp()
+
+    fireEvent.click(screen.getByRole('button', { name: /Choose file/i }))
+    const trimDialog = await screen.findByRole('dialog', { name: 'Trim source file' })
+    fireEvent.click(within(trimDialog).getByRole('button', { name: 'Use full file' }))
+    await screen.findByRole('region', { name: 'Seam inspector' })
+
+    // Initial gain (0.85) has settled.
+    expect(backendMocks.setPlaybackVolume).toHaveBeenCalledWith(0.85)
+
+    // Toggle Mute (sends 0, held in flight), then immediately toggle Unmute (back to 0.85).
+    fireEvent.click(screen.getByRole('button', { name: 'Mute' }))
+    expect(backendMocks.setPlaybackVolume).toHaveBeenLastCalledWith(0)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Unmute' }))
+
+    await act(async () => {
+      resolveMute?.(0)
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(backendMocks.setPlaybackVolume).toHaveBeenLastCalledWith(0.85)
   })
 })

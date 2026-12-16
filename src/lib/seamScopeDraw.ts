@@ -1,6 +1,6 @@
 import type { CrossfadeCurve, SeamPreviewData } from '../api/types'
 import { computeCrossfadeGuideGain } from './analysis'
-import { drawRoundedRect } from './canvas'
+import { type Canvas2dContext, drawRoundedRect } from './canvas'
 import { clamp } from './format'
 import { CANVAS_THEME } from './theme'
 
@@ -17,7 +17,7 @@ export interface SeamScopeDrawParams {
 }
 
 function drawWaveRegionFill(
-  ctx: CanvasRenderingContext2D,
+  ctx: Canvas2dContext,
   samples: number[],
   padX: number,
   plotW: number,
@@ -44,7 +44,7 @@ function drawWaveRegionFill(
 }
 
 function drawPolyline(
-  ctx: CanvasRenderingContext2D,
+  ctx: Canvas2dContext,
   samples: number[],
   padX: number,
   plotW: number,
@@ -58,14 +58,8 @@ function drawPolyline(
   if (samples.length < 2) return
   ctx.save()
   ctx.beginPath()
-  ctx.strokeStyle = strokeStyle
-  ctx.lineWidth = lineWidth
   ctx.lineJoin = 'round'
   ctx.lineCap = 'round'
-  if (glowColor) {
-    ctx.shadowColor = glowColor
-    ctx.shadowBlur = 7
-  }
 
   const lastIdx = samples.length - 1
   for (let i = 0; i < samples.length; i += 1) {
@@ -74,12 +68,21 @@ function drawPolyline(
     if (i === 0) ctx.moveTo(x, y)
     else ctx.lineTo(x, y)
   }
+
+  if (glowColor) {
+    ctx.strokeStyle = glowColor
+    ctx.lineWidth = lineWidth + 4
+    ctx.stroke()
+  }
+
+  ctx.strokeStyle = strokeStyle
+  ctx.lineWidth = lineWidth
   ctx.stroke()
   ctx.restore()
 }
 
 function drawCrossfadeGuides(
-  ctx: CanvasRenderingContext2D,
+  ctx: Canvas2dContext,
   fadeStartX: number,
   fadeEndX: number,
   plotTop: number,
@@ -114,7 +117,7 @@ function drawCrossfadeGuides(
 }
 
 function drawCanvasPill(
-  ctx: CanvasRenderingContext2D,
+  ctx: Canvas2dContext,
   text: string,
   centerX: number,
   topY: number,
@@ -133,7 +136,7 @@ function drawCanvasPill(
   const maxX = Math.max(minX, canvasWidth - pillW - 8)
   const x = clamp(centerX - pillW / 2, minX, maxX)
 
-  drawRoundedRect(ctx, x, topY, pillW, pillH, 9)
+  drawRoundedRect(ctx, x, topY, pillW, pillH, 4)
   ctx.fillStyle = bgColor
   ctx.fill()
   ctx.strokeStyle = borderColor
@@ -149,7 +152,7 @@ function drawCanvasPill(
 }
 
 export function drawSeamScope(
-  ctx: CanvasRenderingContext2D,
+  ctx: Canvas2dContext,
   {
     width,
     height,
@@ -171,11 +174,7 @@ export function drawSeamScope(
   const midY = (plotTop + plotBottom) / 2
   const halfH = Math.max(10, (plotBottom - plotTop) / 2 - 4)
 
-  const bgGrad = ctx.createLinearGradient(0, 0, 0, height)
-  bgGrad.addColorStop(0, CANVAS_THEME.bgInset)
-  bgGrad.addColorStop(0.55, CANVAS_THEME.bgWellMid)
-  bgGrad.addColorStop(1, CANVAS_THEME.bgInset)
-  ctx.fillStyle = bgGrad
+  ctx.fillStyle = CANVAS_THEME.bgInset
   ctx.fillRect(0, 0, width, height)
 
   ctx.strokeStyle = CANVAS_THEME.gridSubtle

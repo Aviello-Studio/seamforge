@@ -3,11 +3,18 @@ import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { Pause, Play, Scissors, X } from 'lucide-react'
 import type { AudioSummary } from '../api/types'
 import { prepareCanvas2d } from '../lib/canvas'
-import { isTextEditableTarget, useElementSize, useModalFocusTrap } from '../lib/dom'
+import {
+  isInteractiveSpaceTarget,
+  isTextEditableTarget,
+  useElementSize,
+  useModalFocusTrap,
+  useRafCoalesced,
+} from '../lib/dom'
 import { clamp, formatTime, formatTimeDetailed } from '../lib/format'
 import { formatChannelLabel, formatSampleRateLocalized, useI18n } from '../lib/i18n'
 import { type PlayheadStore, usePlayheadSubscription } from '../lib/playheadStore'
 import { drawTrimWaveBase, drawTrimWaveOverlay, TRIM_PAD_X } from '../lib/trimWaveDraw'
+import { useTrimDrag } from '../lib/useTrimDrag'
 import { VolumeControl } from './VolumeControl'
 
 export interface TrimModalProps {
@@ -25,10 +32,6 @@ export interface TrimModalProps {
   onCancel: () => void
   onConfirm: (startSec: number, endSec: number) => void
 }
-
-const HANDLE_HIT_PX = 12
-
-type TrimDragMode = 'start' | 'end' | 'seek' | null
 
 export function TrimModal({
   pending,
@@ -51,14 +54,12 @@ export function TrimModal({
 
   const [trimStart, setTrimStart] = useState(0)
   const [trimEnd, setTrimEnd] = useState(pending.duration)
-  const [cursor, setCursor] = useState<string>('crosshair')
 
   const modalRef = useRef<HTMLDivElement | null>(null)
   const applyButtonRef = useRef<HTMLButtonElement | null>(null)
   const wrapRef = useRef<HTMLDivElement | null>(null)
   const baseCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null)
-  const dragRef = useRef<{ mode: TrimDragMode; pointerId: number } | null>(null)
   const size = useElementSize(wrapRef)
 
   useModalFocusTrap(modalRef, {
@@ -82,7 +83,7 @@ export function TrimModal({
   }, [isPlaying, onPausePreview, onPlayPreview, playheadStore, trimEnd, trimStart])
 
   const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
-    const target = event.target as HTMLElement | null
+    const target = event.target instanceof HTMLElement ? event.target : null
     const isTextEditable = isTextEditableTarget(target)
 
     if (event.code === 'Escape') {
@@ -92,7 +93,7 @@ export function TrimModal({
     }
 
     if (event.code === 'Space' && !event.ctrlKey && !event.metaKey && !event.altKey) {
-      if (isTextEditable) return
+      if (isTextEditable || isInteractiveSpaceTarget(event.target)) return
       event.preventDefault()
       event.stopPropagation()
       if (!event.repeat) {
@@ -127,7 +128,7 @@ export function TrimModal({
 
   useEffect(() => {
     if (shortcutsDisabled) return
-    // Capture phase intercepts Space before a focused button consumes it.
+    // Capture phase intercepts Space on non-interactive targets before default page scrolling.
     window.addEventListener('keydown', handleKeyDown, true)
     return () => window.removeEventListener('keydown', handleKeyDown, true)
   }, [shortcutsDisabled])
@@ -178,9 +179,15 @@ export function TrimModal({
       playheadSec: playheadStore.get().positionSec,
       timeToX,
     })
-  }, [playheadStore, size.height, size.width, timeToX, totalDuration])
+  }, [playheadStore, size.dpr, size.height, size.width, timeToX, totalDuration])
 
-  usePlayheadSubscription(playheadStore, drawOverlay)
+  const scheduleOverlay = useRafCoalesced(drawOverlay)
+
+  useEffect(() => {
+    scheduleOverlay()
+  }, [drawOverlay, scheduleOverlay])
+
+  usePlayheadSubscription(playheadStore, scheduleOverlay)
 
   const updateTrimStart = (rawStart: number) => {
     if (isPlaying) onPausePreview()
@@ -200,85 +207,18 @@ export function TrimModal({
     }
   }
 
-  const hitTestHandle = (x: number, width: number): TrimDragMode => {
-    const distStart = Math.abs(x - timeToX(trimStart, width))
-    const distEnd = Math.abs(x - timeToX(trimEnd, width))
-
-    if (distStart <= HANDLE_HIT_PX && distEnd <= HANDLE_HIT_PX) {
-      return distStart <= distEnd ? 'start' : 'end'
-    }
-    if (distStart <= HANDLE_HIT_PX) return 'start'
-    if (distEnd <= HANDLE_HIT_PX) return 'end'
-    return 'seek'
-  }
-
-  const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return
-    const rect = event.currentTarget.getBoundingClientRect()
-    const width = rect.width > 0 ? rect.width : size.width
-    if (width <= 0) return
-    const x = event.clientX - rect.left
-    const mode = hitTestHandle(x, width)
-
-    event.currentTarget.setPointerCapture(event.pointerId)
-    dragRef.current = { mode, pointerId: event.pointerId }
-
-    if (mode === 'start' || mode === 'end') {
-      setCursor('ew-resize')
-    } else if (mode === 'seek') {
-      const target = clamp(xToTime(x, width), trimStart, trimEnd)
-      onSeekPreview(target)
-    }
-  }
-
-  const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
-    const rect = event.currentTarget.getBoundingClientRect()
-    const width = rect.width > 0 ? rect.width : size.width
-    if (width <= 0) return
-    const x = event.clientX - rect.left
-    const drag = dragRef.current
-
-    if (!drag) {
-      const hover = hitTestHandle(x, width)
-      setCursor(hover === 'start' || hover === 'end' ? 'ew-resize' : 'crosshair')
-      return
-    }
-
-    if (drag.mode === 'start') {
-      updateTrimStart(xToTime(x, width))
-    } else if (drag.mode === 'end') {
-      updateTrimEnd(xToTime(x, width))
-    } else if (drag.mode === 'seek') {
-      const target = clamp(xToTime(x, width), trimStart, trimEnd)
-      onSeekPreview(target)
-    }
-  }
-
-  const endDrag = (event: React.PointerEvent<HTMLDivElement>) => {
-    const drag = dragRef.current
-    if (!drag || drag.pointerId !== event.pointerId) return
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId)
-    }
-    const rect = event.currentTarget.getBoundingClientRect()
-    const width = rect.width > 0 ? rect.width : size.width
-    if (drag.mode === 'seek' && width > 0) {
-      const target = clamp(xToTime(event.clientX - rect.left, width), trimStart, trimEnd)
-      onSeekPreview(target)
-    }
-    dragRef.current = null
-    setCursor('crosshair')
-  }
-
-  const cancelDrag = (event: React.PointerEvent<HTMLDivElement>) => {
-    const drag = dragRef.current
-    if (!drag || drag.pointerId !== event.pointerId) return
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId)
-    }
-    dragRef.current = null
-    setCursor('crosshair')
-  }
+  const { handlePointerDown, handlePointerMove, handlePointerLeave, endDrag, cancelDrag } =
+    useTrimDrag({
+    trimStart,
+    trimEnd,
+    stageWidth: size.width,
+    stageRef: wrapRef,
+    timeToX,
+    xToTime,
+    onUpdateTrimStart: updateTrimStart,
+    onUpdateTrimEnd: updateTrimEnd,
+    onSeekPreview,
+  })
 
   const selectionDuration = Math.max(0, trimEnd - trimStart)
   const channelLabel = formatChannelLabel(pending.channels, locale)
@@ -328,13 +268,18 @@ export function TrimModal({
           <div
             ref={wrapRef}
             className="trim-canvas-wrap"
-            style={{ cursor }}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
+            onPointerLeave={handlePointerLeave}
             onPointerUp={endDrag}
             onPointerCancel={cancelDrag}
           >
-            <canvas ref={baseCanvasRef} className="trim-canvas" />
+            <canvas
+              ref={baseCanvasRef}
+              className="trim-canvas"
+              role="img"
+              aria-label={t.trimCanvasAria}
+            />
             <canvas ref={overlayCanvasRef} className="trim-overlay" aria-hidden="true" />
           </div>
 
@@ -351,6 +296,7 @@ export function TrimModal({
                 max={Math.max(0, pending.duration - minGap)}
                 step={0.01}
                 value={trimStart}
+                aria-valuetext={formatTimeDetailed(trimStart)}
                 style={{ '--range-progress': `${startSliderPct.toFixed(1)}%` } as React.CSSProperties}
                 onChange={(event) => updateTrimStart(Number(event.target.value))}
               />
@@ -368,6 +314,7 @@ export function TrimModal({
                 max={pending.duration}
                 step={0.01}
                 value={trimEnd}
+                aria-valuetext={formatTimeDetailed(trimEnd)}
                 style={{ '--range-progress': `${endSliderPct.toFixed(1)}%` } as React.CSSProperties}
                 onChange={(event) => updateTrimEnd(Number(event.target.value))}
               />

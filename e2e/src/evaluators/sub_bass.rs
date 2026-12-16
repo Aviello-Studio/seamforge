@@ -286,8 +286,10 @@ pub fn measure_rms_jump_db(channels: &[Vec<f32>], sample_rate: u32) -> RmsJumpMe
     let n = channels[0].len();
 
     let mono = mono_mix(channels);
+    let max_w = (n / 2).max(1);
+    let min_w = 2usize.min(max_w);
     let compute_jump = |win_sec: f64| -> (f64, f64, f64) {
-        let w = ((win_sec * sample_rate as f64).round() as usize).clamp(2, n / 2);
+        let w = ((win_sec * sample_rate as f64).round() as usize).clamp(min_w, max_w);
         let pre_m = rms_slice(&mono[n - w..n]).max(1e-5);
         let post_m = rms_slice(&mono[0..w]).max(1e-5);
         let max_db = compare_rms_windows(channels, &mono, n - w, 0, w);

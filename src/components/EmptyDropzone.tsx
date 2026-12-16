@@ -1,6 +1,7 @@
-import { AlertCircle, FolderOpen, Loader2, Upload } from 'lucide-react'
+import { AlertCircle, ArrowRight, FolderOpen, Loader2, Upload } from 'lucide-react'
 import { SUPPORTED_MEDIA_HINT } from '../api/backend'
 import appIcon from '../assets/app-icon.svg'
+import { isMacPlatform } from '../lib/dom'
 import { useI18n } from '../lib/i18n'
 
 export interface EmptyDropzoneProps {
@@ -17,6 +18,7 @@ export function EmptyDropzone({
   onOpenFile,
 }: EmptyDropzoneProps) {
   const { t } = useI18n()
+  const openShortcut = isMacPlatform() ? 'Cmd+O' : 'Ctrl+O'
 
   return (
     <section
@@ -29,16 +31,16 @@ export function EmptyDropzone({
           aria-hidden="true"
         >
           {isLoading ? (
-            <Loader2 size={26} strokeWidth={1.75} className="is-spinning" />
+            <Loader2 size={24} strokeWidth={1.75} className="is-spinning" />
           ) : isDragging ? (
-            <Upload size={26} strokeWidth={1.75} />
+            <Upload size={24} strokeWidth={1.75} />
           ) : (
             <img
               src={appIcon}
               alt=""
               className="empty-brand-icon"
-              width={56}
-              height={56}
+              width={52}
+              height={52}
               draggable={false}
             />
           )}
@@ -62,6 +64,7 @@ export function EmptyDropzone({
         >
           <FolderOpen size={15} strokeWidth={1.85} aria-hidden="true" />
           <span>{isLoading ? t.emptyLoadingBtn : t.emptyChooseBtn}</span>
+          {!isLoading && <kbd className="kbd">{openShortcut}</kbd>}
         </button>
 
         {errorMessage && (
@@ -71,20 +74,19 @@ export function EmptyDropzone({
           </div>
         )}
 
-        <dl className="empty-specs">
-          <div className="empty-spec-item">
-            <dt>{t.emptySpec1Title}</dt>
-            <dd>{t.emptySpec1Desc}</dd>
-          </div>
-          <div className="empty-spec-item">
-            <dt>{t.emptySpec2Title}</dt>
-            <dd>{t.emptySpec2Desc}</dd>
-          </div>
-          <div className="empty-spec-item">
-            <dt>{t.emptySpec3Title}</dt>
-            <dd>{t.emptySpec3Desc}</dd>
-          </div>
-        </dl>
+        <ol className="empty-workflow">
+          <li className="empty-workflow-step">
+            <span>{t.emptyStep1}</span>
+            <ArrowRight size={12} strokeWidth={1.85} className="empty-workflow-arrow" aria-hidden="true" />
+          </li>
+          <li className="empty-workflow-step">
+            <span>{t.emptyStep2}</span>
+            <ArrowRight size={12} strokeWidth={1.85} className="empty-workflow-arrow" aria-hidden="true" />
+          </li>
+          <li className="empty-workflow-step">
+            <span>{t.emptyStep3}</span>
+          </li>
+        </ol>
 
         <p className="empty-credit">Aviello Studio</p>
       </div>

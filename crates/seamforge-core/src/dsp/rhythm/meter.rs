@@ -94,7 +94,8 @@ fn extract_beat_accents(
     odf_mix: &[f64],
     fps: f64,
 ) -> BeatAccents {
-    let nb = beats.len();
+    let nb = beats.len().min(beat_frames.len());
+    let n_odf = low_int.len().min(odf_drum.len()).min(odf_mix.len());
     let phys_rad = ((0.032 * fps).round() as usize).clamp(1, 10);
     let med_rad = ((0.35 * fps).round() as usize).clamp(4, 60);
     let mut raw_low = vec![0.0; nb];
@@ -103,22 +104,24 @@ fn extract_beat_accents(
     let mut d_harm = vec![0.0; nb];
     let mut med_buf = Vec::with_capacity(med_rad * 2 + 1);
 
-    for b in 0..nb {
-        let bf = beat_frames[b].min(low_int.len() - 1);
-        let lo = bf.saturating_sub(phys_rad);
-        let hi = (bf + phys_rad + 1).min(low_int.len());
-        raw_low[b] = max_in_range(low_int, lo, hi);
-        raw_drum[b] = max_in_range(odf_drum, lo, hi);
-        let mix_pk = max_in_range(odf_mix, lo, hi);
-        let m_lo = bf.saturating_sub(med_rad);
-        let m_hi = (bf + med_rad + 1).min(odf_mix.len());
-        let med_val = slice_median(&odf_mix[m_lo..m_hi], &mut med_buf);
-        d_nov[b] = (mix_pk / (med_val + 0.12)).clamp(0.0, 2.0) / 2.0;
-        d_harm[b] = if b > 0 {
-            1.0 - chroma_cosine(&beats[b - 1].chroma, &beats[b].chroma)
-        } else {
-            0.0
-        };
+    if n_odf > 0 {
+        for b in 0..nb {
+            let bf = beat_frames[b].min(n_odf - 1);
+            let lo = bf.saturating_sub(phys_rad);
+            let hi = (bf + phys_rad + 1).min(n_odf);
+            raw_low[b] = max_in_range(low_int, lo, hi);
+            raw_drum[b] = max_in_range(odf_drum, lo, hi);
+            let mix_pk = max_in_range(odf_mix, lo, hi);
+            let m_lo = bf.saturating_sub(med_rad);
+            let m_hi = (bf + med_rad + 1).min(n_odf);
+            let med_val = slice_median(&odf_mix[m_lo..m_hi], &mut med_buf);
+            d_nov[b] = (mix_pk / (med_val + 0.12)).clamp(0.0, 2.0) / 2.0;
+            d_harm[b] = if b > 0 {
+                1.0 - chroma_cosine(&beats[b - 1].chroma, &beats[b].chroma)
+            } else {
+                0.0
+            };
+        }
     }
 
     let d_low = norm_by_p90(&raw_low, 0.02);
@@ -252,10 +255,10 @@ fn decode_cyclic_meter_viterbi(m: usize, u_bar_accent: &[f64]) -> Vec<usize> {
     for phi in 0..m {
         dp_prev[phi] = weights[phi] * u_bar_accent[0];
     }
-    for b in 1..nb {
+    for (b, &accent) in u_bar_accent[..nb].iter().enumerate().skip(1) {
         let row = b * m;
         for phi in 0..m {
-            let emit = weights[phi] * u_bar_accent[b];
+            let emit = weights[phi] * accent;
             let (prev_normal, prev_stay, prev_skip) = ((phi + m - 1) % m, phi, (phi + m - 2) % m);
             let (mut best_p, mut best_v) = (prev_normal, dp_prev[prev_normal]);
             let stay_v = dp_prev[prev_stay] - PHASE_SLIP_PENALTY;
@@ -498,7 +501,12 @@ pub(super) fn detect_meter_dbn(
     odf_mix: &[f64],
     fps: f64,
 ) -> MeterEstimate {
-    if beats.len() < 4 || low_int.is_empty() || odf_mix.is_empty() {
+    if beats.len() < 4
+        || beat_frames.len() < beats.len()
+        || low_int.is_empty()
+        || odf_drum.is_empty()
+        || odf_mix.is_empty()
+    {
         return MeterEstimate {
             beats_per_bar: 4,
             downbeat_offset: 0,

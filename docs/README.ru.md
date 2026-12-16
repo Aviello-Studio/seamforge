@@ -7,13 +7,13 @@
 **Настольная студия для создания бесшовных музыкальных аудиопетель** · *от **Aviello Studio***
 
 [![CI](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml/badge.svg)](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v0.8.4-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
+[![Release](https://img.shields.io/badge/Release-v0.9.0-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-5da3e0.svg)](../LICENSE)
 ![Platform: Windows · macOS · Linux](https://img.shields.io/badge/Platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-272b33.svg)
 ![Stack: Tauri v2 + Rust](https://img.shields.io/badge/Stack-Tauri%20v2%20%2B%20Rust-191c21.svg)
-![Languages: 6](https://img.shields.io/badge/Languages-6-4ecb8d.svg)
+![Languages: 8](https://img.shields.io/badge/Languages-8-4ecb8d.svg)
 
-[English](../README.md) · **Русский** · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [Español](README.es.md) · [Deutsch](README.de.md)
+[English](../README.md) · **Русский** · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [हिन्दी](README.hi.md) · [Español](README.es.md) · [Deutsch](README.de.md)
 
 Офлайн многопоточный DSP на Rust · WAV-метки петли (`smpl` / `LOOPSTART`) и экспорт Intro+Loop · Windows, macOS и Linux · Portable EXE 8.37 MB (системный WebView2)
 
@@ -27,13 +27,13 @@
 
 ## О проекте
 
-**SeamForge v0.8** автоматически находит музыкально согласованные границы петли в ритмичных, вокальных, оркестровых и эмбиент-треках, выравнивает стереофазу в точке склейки, показывает стык на осциллографе в реальном времени и экспортирует чистый WAV с игровыми метками повтора (`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`) или раздельными файлами `Intro + Loop` в исходной частоте дискретизации — полностью офлайн на **Windows, macOS и Linux** с 6 встроенными языками интерфейса.
+**SeamForge v0.9** автоматически находит музыкально согласованные границы петли в ритмичных, вокальных, оркестровых и эмбиент-треках, выравнивает стереофазу в точке склейки, показывает стык на осциллографе в реальном времени и экспортирует чистый WAV с игровыми метками повтора (`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`) или раздельными файлами `Intro + Loop` в исходной частоте дискретизации — полностью офлайн на **Windows, macOS и Linux** с 8 встроенными языками интерфейса.
 
-Приложение собрано на **Tauri v2 + Rust** и использует системный WebView2/WebKit вместо встроенного Chromium: portable-сборка для Windows весит **8.37 MB** (`3.50 MB` в ZIP-архиве), а многопоточный Rust-конвейер работает с шагом STFT `hop = 512` (`11.6 мс` при 44.1 кГц).
+Приложение собрано на **Tauri v2 + Rust** и использует системный WebView2/WebKit вместо встроенного Chromium: portable-сборка для Windows весит **8.37 MB** (`3.50 MB` в ZIP-архиве), а ускоренный многопоточный Rust-конвейер с шагом STFT `hop = 512` (`11.6 мс` при 44.1 кГц) анализирует 180-секундный стереотрек за `~273 мс` (`~1685 мс` в однопоточном/WASM режиме).
 
 <div align="center">
 
-![SeamForge v0.8 — размер и производительность Rust DSP](comparison-chart.svg)
+![SeamForge v0.9 — размер и производительность Rust DSP](comparison-chart.svg)
 
 </div>
 
@@ -41,15 +41,15 @@
 
 ## Сравнение
 
-| Возможность | **SeamForge v0.8** | REAPER | PyMusicLooper | Audacity |
+| Возможность | **SeamForge v0.9** | REAPER | PyMusicLooper | Audacity |
 | :--- | :--- | :--- | :--- | :--- |
 | **Стек и размер** | Tauri v2 + Rust (`8.37 MB` EXE, `3.50 MB` ZIP; системный WebView2; macOS и Linux; MIT) | Нативная C++ DAW (`~70 MB` установка; коммерческая лицензия: `$60` льготная / `$225` коммерческая) | Python CLI / опц. TUI (нужен Python + NumPy/SciPy/librosa; MIT) | C++ / wxWidgets (`~120 MB` установка; GPL) |
-| **DSP-движок** | Многопоточный Rust (`rustfft` + `rayon`), шаг `11.6 мс` (`hop=512`), режимы Авто / Ритм / Вокал / Эмбиент | Полноценный многодорожечный DAW-движок (FX, ReaScript, JSFX; ручная правка петель) | Анализ музыкальных петель на Python (`librosa` / SciPy) | Универсальный аудиоредактор (ручной поиск стыка) |
+| **DSP-движок** | Многопоточный Rust (`rustfft` + `rayon`), шаг `11.6 мс` (`hop=512`), `~273 мс` на 180 с стерео; режимы Авто / Ритм / Вокал / Эмбиент | Полноценный многодорожечный DAW-движок (FX, ReaScript, JSFX; ручная правка петель) | Анализ музыкальных петель на Python (`librosa` / SciPy) | Универсальный аудиоредактор (ручной поиск стыка) |
 | **Автопоиск музыкальных петель** | До 8 компактных кандидатов (общая оценка качества + защита вокала + размеры `2/4`–`12/8`, свободный темп и без ритма) | Ручная нарезка петель на таймлайне с маркерами, регионами и привязкой к сетке | Сильный автоматический поиск музыкальных петель | Ручной выбор (без ранжирования по матрице рекуррентности) |
-| **Осциллограф стыка** | Живой график стыка с подписями зон, кривыми кроссфейда и сворачиваемой точной подстройкой (±1/±10 мс, до `1200 мс`) | Многодорожечный таймлайн с кривыми кроссфейда клипов (без живого наложения фаз стыка) | Терминальный CLI-режим (нет визуального редактора стыка) | Временная шкала волны (нет наложения фаз стыка) |
+| **Осциллограф стыка** | Плоский split-pane DAW-интерфейс с цветовыми границами (синий/янтарный) между волной и осциллографом, кривыми кроссфейда и точной подстройкой (±1/±10 мс, до `1200 мс`) | Многодорожечный таймлайн с кривыми кроссфейда клипов (без живого наложения фаз стыка) | Терминальный CLI-режим (нет визуального редактора стыка) | Временная шкала волны (нет наложения фаз стыка) |
 | **Звук напрямую из видео** | Нативно через `symphonia` (`symphonia-opus`) + WMF (Windows) / CoreAudio `afconvert` (macOS) + опц. `ffmpeg` | Декодирование видео/аудио через FFmpeg / VLC / системные бэкенды | Ориентирован на аудио (зависит от внешних декодеров) | Для большинства видеоконтейнеров нужен внешний FFmpeg |
 | **Воспроизведение и экспорт** | Gapless WASAPI / CoreAudio / ALSA (`cpal`), WAV `16/24/32-bit float` + метки `smpl`+`ICMT` (`LOOPSTART`) + раздельный `Интро + петля` | Многодорожечное воспроизведение DAW и рендер (WAV/FLAC/MP3/OGG + маркеры cue/регионов) | Предпрослушивание и экспорт через Python-библиотеки | Многодорожечное редактирование и экспорт |
-| **Языки интерфейса** | 6 встроенных (`EN`, `RU`, `ZH`, `JA`, `ES`, `DE`) | Английский + языковые пакеты сообщества | Английский CLI | Многоязычный интерфейс |
+| **Языки интерфейса** | 8 встроенных (`EN`, `RU`, `ZH`, `JA`, `KO`, `HI`, `ES`, `DE`) | Английский + языковые пакеты сообщества | Английский CLI | Многоязычный интерфейс |
 
 ---
 
@@ -94,8 +94,8 @@ flowchart LR
     - **Вступление + петля (2 файла)** (`-intro.wav` + `-loop.wav`): для базового `SoundWave` в Unreal Engine, Wwise Interactive Music, сжатых клипов Unity и OGG-комментариев в RPG Maker.
 - **Кроссплатформенная поддержка Windows, macOS и Linux**
   - Нативный вывод звука WASAPI / CoreAudio / ALSA, системный `afconvert` на macOS и автоматические релизные сборки для 3 ОС (подробнее — [CROSS_PLATFORM.md](CROSS_PLATFORM.md)).
-- **6 встроенных языков интерфейса**
-  - Мгновенное переключение: English, Русский, 简体中文, 日本語, Español и Deutsch.
+- **8 встроенных языков интерфейса**
+  - Мгновенное переключение: English, Русский, 简体中文, 日本語, 한국어, हिन्दी, Español и Deutsch (доступность WCAG 2.2 AA).
 
 ---
 
@@ -126,8 +126,10 @@ flowchart LR
 | `S` | Прослушать стык (переход за 2.5 с до склейки) |
 | `M` | Выключить / включить звук мониторинга |
 | `1–8` | Переключение между найденными кандидатами |
-| `Ctrl+O` | Открыть аудио- или видеофайл |
-| `Ctrl+S` | Экспортировать бесшовный WAV |
+| `Ctrl+O` (`Cmd+O`) | Открыть аудио- или видеофайл |
+| `Ctrl+S` (`Cmd+S`) | Экспортировать бесшовный WAV |
+| `?` | Открыть / закрыть окно горячих клавиш |
+| Перетаскивание по волне | Выделить новый диапазон петли (обычный клик перемещает курсор) |
 | `Колесо мыши` | Масштабирование волновой формы |
 | `Shift + колесо` | Горизонтальная прокрутка при увеличении |
 
@@ -140,22 +142,22 @@ crates/seamforge-core/
 └── src/                # Общий pure-Rust MIR DSP-движок, запись WAV/RIFF smpl и типизированные ошибки
 
 src-tauri/src/
-├── decode/             # Декодирование Symphonia + Opus, Windows Media Foundation, macOS afconvert и ffmpeg
+├── decode/             # Декодирование Symphonia + Opus, Windows Media Foundation, macOS afconvert, ffmpeg и защита подпроцессов
 ├── playback/           # Выделенный поток WASAPI / CoreAudio / ALSA (cpal), lock-free состояние, gapless loop
-├── platform_decode.rs  # Таймауты дочерних процессов и RAII-удаление временных файлов
-├── audio_io.rs         # Реэкспорт аудио-модуля и проверка сквозного декодирования WAV
-├── lib.rs              # Tauri v2 IPC-команды, жизненный цикл сессии, отмена анализа, корректное завершение
+├── runtime.rs          # AppState, отмена анализа, отслеживание задач декодирования и корректное завершение
+├── commands.rs         # Тонкие IPC-команды Tauri v2
+├── lib.rs              # Сборка Tauri, жизненный цикл окна и кросс-файловая проверка контракта Rust/TS
 └── main.rs             # Точка входа настольного приложения
 
 src-wasm/
 ├── Cargo.toml          # Сборка WebAssembly (wasm-bindgen + seamforge-core с rustfft wasm_simd)
-└── src/                # Привязки WASM для Web Worker и экспорт WAV в память поверх seamforge-core
+└── src/                # Привязки WASM для Web Worker поверх seamforge-core::session
 
 src/
 ├── api/                # Типизированный мост к Tauri IPC, разбор ошибок и системные диалоги
-├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, TrimModal, TitleBar (+ DOM-тесты)
+├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, ExportControls, TrimModal, ShortcutsDialog, TitleBar (+ DOM-тесты)
 ├── lib/
-│   ├── i18n/           # Модульные словари 6 локалей (en, ru, zh, ja, es, de) + проверка полноты ключей
+│   ├── i18n/           # Модульные словари 8 локалей (en, ru, zh, ja, ko, hi, es, de) + проверка полноты ключей
 │   └── ...             # Хуки сессии и темы, утилиты анализа, Canvas/DOM и unit-тесты
 └── styles/             # Модульные CSS-слои (tokens, primitives, per-panel, modals)
 

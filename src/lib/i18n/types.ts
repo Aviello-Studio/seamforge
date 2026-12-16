@@ -1,4 +1,4 @@
-export type Locale = 'en' | 'ru' | 'zh' | 'ja' | 'es' | 'de'
+export type Locale = 'en' | 'ru' | 'zh' | 'ja' | 'ko' | 'hi' | 'es' | 'de'
 
 export interface LocaleOption {
   code: Locale
@@ -10,11 +10,15 @@ export const LOCALES: readonly LocaleOption[] = [
   { code: 'ru', label: 'RU' },
   { code: 'zh', label: '中文' },
   { code: 'ja', label: '日本語' },
+  { code: 'ko', label: '한국어' },
+  { code: 'hi', label: 'हिन्दी' },
   { code: 'es', label: 'ES' },
   { code: 'de', label: 'DE' },
 ] as const
 
 export interface TranslationMap {
+  titlebarStudio: string
+  titlebarBitDepth: string
   titlebarClear: string
   titlebarClearTitle: string
   titlebarOpen: string
@@ -34,6 +38,9 @@ export interface TranslationMap {
   helpDialogIntro: string
   helpDialogCloseAria: string
   helpDialogClose: string
+  keySpace: string
+  keyWheel: string
+  keyShiftWheel: string
   helpRowPlay: string
   helpRowSeam: string
   helpRowMute: string
@@ -49,14 +56,13 @@ export interface TranslationMap {
   emptyDefaultTitle: string
   emptyLoadingBtn: string
   emptyChooseBtn: string
-  emptySpec1Title: string
-  emptySpec1Desc: string
-  emptySpec2Title: string
-  emptySpec2Desc: string
-  emptySpec3Title: string
-  emptySpec3Desc: string
+  emptyStep1: string
+  emptyStep2: string
+  emptyStep3: string
 
+  workspaceHeading: string
   waveformRegionAria: string
+  waveformCanvasAria: string
   waveformZoomGroupAria: string
   waveformZoomOut: string
   waveformZoomCurrentAria: string
@@ -104,6 +110,7 @@ export interface TranslationMap {
 
   sidebarRegionAria: string
   sidebarTitle: string
+  sidebarModeLabel: string
   sidebarModeAria: string
   sidebarModeAuto: string
   sidebarModeAutoTitle: string
@@ -120,9 +127,11 @@ export interface TranslationMap {
   sidebarRegimeBeatless: string
   sidebarRegimeBeatlessTitle: string
   sidebarAnalyzingFallback: string
+  sidebarProgressAria: string
   sidebarCancel: string
   sidebarFindSeams: string
   sidebarReanalyzeTitle: string
+  sidebarMatchTitle: string
   sidebarEmptyAnalyzing: string
   sidebarEmptyIdle: string
 
@@ -170,6 +179,7 @@ export interface TranslationMap {
   transportExportTitle: string
 
   trimTitle: string
+  trimCanvasAria: string
   trimCloseAria: string
   trimCloseTitle: string
   trimStartLabel: string

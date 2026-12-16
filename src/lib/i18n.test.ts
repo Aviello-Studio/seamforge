@@ -5,23 +5,30 @@ import {
   formatBarsLocalized,
   formatChannelLabel,
   formatSampleRateLocalized,
+  isSupportedLocale,
   LOCALES,
   TRANSLATIONS,
   translateAnalysisStage,
   type Locale,
 } from './i18n'
 
-const EXPECTED_LOCALES: Locale[] = ['en', 'ru', 'zh', 'ja', 'es', 'de']
+const EXPECTED_LOCALES: Locale[] = ['en', 'ru', 'zh', 'ja', 'ko', 'hi', 'es', 'de']
 
 describe('i18n translations', () => {
-  it('defines all 6 supported locales in LOCALES and TRANSLATIONS', () => {
+  it('defines all 8 supported locales in LOCALES and TRANSLATIONS', () => {
     expect(LOCALES.map((item) => item.code)).toEqual(EXPECTED_LOCALES)
+    expect(LOCALES.find((item) => item.code === 'ko')?.label).toBe('한국어')
+    expect(LOCALES.find((item) => item.code === 'hi')?.label).toBe('हिन्दी')
     expect(Object.keys(TRANSLATIONS).sort()).toEqual([...EXPECTED_LOCALES].sort())
+    expect(isSupportedLocale('ko')).toBe(true)
+    expect(isSupportedLocale('hi')).toBe(true)
+    expect(isSupportedLocale('fr')).toBe(false)
   })
 
-  it('has identical key sets and non-empty strings across all 6 locales', () => {
+  it('has identical key sets, placeholders, and non-empty strings across all 8 locales', () => {
     const baseKeys = Object.keys(TRANSLATIONS.en).sort()
     expect(baseKeys.length).toBeGreaterThan(0)
+    const extractPlaceholders = (text: string) => [...text.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort()
 
     for (const locale of EXPECTED_LOCALES) {
       const map = TRANSLATIONS[locale]
@@ -30,11 +37,16 @@ describe('i18n translations', () => {
         const value = map[key as keyof typeof map]
         expect(typeof value, `${locale}.${key} should be string`).toBe('string')
         expect(value.trim().length, `${locale}.${key} should be non-empty`).toBeGreaterThan(0)
+        const expectedVars = extractPlaceholders(TRANSLATIONS.en[key as keyof typeof map])
+        expect(
+          extractPlaceholders(value),
+          `${locale}.${key} placeholders should match en`,
+        ).toEqual(expectedVars)
       }
     }
   })
 
-  it('maps all 10 canonical ASCII stage keys to distinct localized strings across all 6 locales', () => {
+  it('maps all 10 canonical ASCII stage keys to distinct localized strings across all 8 locales', () => {
     const canonicalStages: AnalysisStageKey[] = [
       'preparing',
       'features',
@@ -49,7 +61,7 @@ describe('i18n translations', () => {
     ]
     expect(Object.keys(BACKEND_STAGE_KEY_MAP).sort()).toEqual([...canonicalStages].sort())
 
-    expect(translateAnalysisStage('features', TRANSLATIONS.en)).toBe('Spectral analysis (STFT)')
+    expect(translateAnalysisStage('features', TRANSLATIONS.en)).toBe('Spectral analysis')
     expect(translateAnalysisStage('hpss', TRANSLATIONS.en)).toBe(
       'Separating harmonics and percussion',
     )
@@ -57,6 +69,8 @@ describe('i18n translations', () => {
       'Анализ гармонии и вокала',
     )
     expect(translateAnalysisStage('done', TRANSLATIONS.ja)).toBe('解析完了')
+    expect(translateAnalysisStage('done', TRANSLATIONS.ko)).toBe('분석 완료')
+    expect(translateAnalysisStage('done', TRANSLATIONS.hi)).toBe('विश्लेषण पूरा हुआ')
     expect(translateAnalysisStage('Custom stage', TRANSLATIONS.de)).toBe('Custom stage')
     expect(translateAnalysisStage('toString', TRANSLATIONS.en)).toBe('toString')
 
@@ -82,10 +96,29 @@ describe('i18n translations', () => {
       )
     }
   })
+
+  it('uses plain user-facing language without raw DSP jargon across all 8 locales', () => {
+    const forbiddenRe =
+      /\(STFT\)|zero crossing|过零点|ゼロクロス|제로\s*크로싱|ज़ीरो\s*क्रॉसिंग|जीरो\s*क्रॉसिंग|cruce por cero|Nulldurchgang|oscilloscope|осциллограм|示波器|オシロスコープ|오실로스코프|ऑसिलोस्कोप|osciloscopio|Oszilloskop|phase-align|위상\s*정렬|फ़ेज़[\s-]*अलाइन|फेज[\s-]*अलाइन|sub-bass|\bRMS\b|\bFFT\b|constant-gain/i
+
+    for (const locale of EXPECTED_LOCALES) {
+      const map = TRANSLATIONS[locale]
+      for (const [key, value] of Object.entries(map)) {
+        expect(
+          forbiddenRe.test(value),
+          `${locale}.${key} leaked DSP jargon: "${value}"`,
+        ).toBe(false)
+      }
+      expect(map.transportExportModeTaggedWavDesc).toContain('smpl / LOOPSTART')
+    }
+
+    expect(TRANSLATIONS.es.helpRowSeam).toContain('2,5 s')
+    expect(TRANSLATIONS.de.helpRowSeam).toContain('2,5 s')
+  })
 })
 
 describe('formatBarsLocalized', () => {
-  it('formats singular and plural forms across all 6 locales', () => {
+  it('formats singular and plural forms across all 8 locales', () => {
     expect(formatBarsLocalized(1, 'en')).toBe('1 bar')
     expect(formatBarsLocalized(4, 'en')).toBe('4 bars')
 
@@ -100,6 +133,12 @@ describe('formatBarsLocalized', () => {
     expect(formatBarsLocalized(8, 'zh')).toBe('8 小节')
     expect(formatBarsLocalized(8, 'ja')).toBe('8 小節')
 
+    expect(formatBarsLocalized(1, 'ko')).toBe('1 마디')
+    expect(formatBarsLocalized(4, 'ko')).toBe('4 마디')
+
+    expect(formatBarsLocalized(1, 'hi')).toBe('1 बार')
+    expect(formatBarsLocalized(4, 'hi')).toBe('4 बार')
+
     expect(formatBarsLocalized(1, 'es')).toBe('1 compás')
     expect(formatBarsLocalized(8, 'es')).toBe('8 compases')
 
@@ -109,7 +148,7 @@ describe('formatBarsLocalized', () => {
 })
 
 describe('formatChannelLabel', () => {
-  it('formats mono, stereo, and multi-channel labels across all 6 locales', () => {
+  it('formats mono, stereo, and multi-channel labels across all 8 locales', () => {
     expect(formatChannelLabel(1, 'en')).toBe('Mono')
     expect(formatChannelLabel(2, 'en')).toBe('Stereo')
     expect(formatChannelLabel(6, 'en')).toBe('6 ch')
@@ -125,6 +164,14 @@ describe('formatChannelLabel', () => {
     expect(formatChannelLabel(1, 'ja')).toBe('モノラル')
     expect(formatChannelLabel(2, 'ja')).toBe('ステレオ')
     expect(formatChannelLabel(6, 'ja')).toBe('6 ch')
+
+    expect(formatChannelLabel(1, 'ko')).toBe('모노')
+    expect(formatChannelLabel(2, 'ko')).toBe('스테레오')
+    expect(formatChannelLabel(6, 'ko')).toBe('6 ch')
+
+    expect(formatChannelLabel(1, 'hi')).toBe('मोनो')
+    expect(formatChannelLabel(2, 'hi')).toBe('स्टीरियो')
+    expect(formatChannelLabel(6, 'hi')).toBe('6 ch')
 
     expect(formatChannelLabel(1, 'es')).toBe('Mono')
     expect(formatChannelLabel(2, 'es')).toBe('Estéreo')
@@ -148,7 +195,7 @@ describe('formatSampleRateLocalized', () => {
     expect(formatSampleRateLocalized(-48000, 'ru')).toBe('0 Гц')
     expect(formatSampleRateLocalized(Number.NaN, 'ru')).toBe('0 Гц')
 
-    for (const locale of ['en', 'zh', 'ja', 'es', 'de'] as const) {
+    for (const locale of ['en', 'zh', 'ja', 'ko', 'hi', 'es', 'de'] as const) {
       expect(formatSampleRateLocalized(44100, locale)).toBe('44.1 kHz')
       expect(formatSampleRateLocalized(48000, locale)).toBe('48 kHz')
       expect(formatSampleRateLocalized(96000, locale)).toBe('96 kHz')

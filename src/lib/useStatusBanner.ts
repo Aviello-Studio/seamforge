@@ -12,9 +12,9 @@ export function useStatusBanner() {
   }, [])
 
   const setStatus = useCallback(
-    (text: string) => {
+    (next: string | ((prev: string) => string)) => {
       clearStatusTimer()
-      setStatusText(text)
+      setStatusText(next)
     },
     [clearStatusTimer],
   )

@@ -9,9 +9,9 @@ use cpal::{
 use seamforge_core::error::AppError;
 
 use super::atomics::PlaybackAtomics;
-use super::engine::{
-    AudioEngineState, COMMAND_QUEUE_CAPACITY, GarbageConsumer, GarbageProducer, SequencedCommand,
-    garbage_queue,
+use super::engine::AudioEngineState;
+use super::protocol::{
+    COMMAND_QUEUE_CAPACITY, GarbageConsumer, GarbageProducer, SequencedCommand, garbage_queue,
 };
 
 pub(super) struct OutputStreamHandle {
@@ -33,6 +33,10 @@ impl OutputStreamHandle {
             drop(stream);
         }
         garbage_rx.drain();
+        let leaked = garbage_rx.overflow_count();
+        if leaked > 0 {
+            eprintln!("SeamForge audio: reclamation ring overflowed {leaked} buffer(s)");
+        }
     }
 }
 

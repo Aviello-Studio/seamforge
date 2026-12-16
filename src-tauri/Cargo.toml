@@ -21,7 +21,21 @@ seamforge-core = { path = "../crates/seamforge-core" }
 tauri = { version = "~2.12", features = [] }
 tauri-plugin-dialog = "~2.8"
 serde.workspace = true
-symphonia = { version = "0.6", features = ["all"] }
+symphonia = { version = "0.6", default-features = false, features = [
+    "opt-simd",
+    "pcm",
+    "wav",
+    "aiff",
+    "flac",
+    "mp3",
+    "ogg",
+    "vorbis",
+    "aac",
+    "isomp4",
+    "mkv",
+    "alac",
+    "id3v2",
+] }
 symphonia-opus = "0.1"
 cpal = { version = "0.18", features = ["realtime"] }
 rtrb = "0.4"

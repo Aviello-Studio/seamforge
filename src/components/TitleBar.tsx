@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { memo, useEffect, useState } from 'react'
 import { Copy, FolderOpen, Globe, Keyboard, Minus, Square, Trash2, X } from 'lucide-react'
 import appIcon from '../assets/app-icon.svg'
 import {
@@ -13,8 +13,9 @@ import { formatShortcutTooltip, isMacPlatform } from '../lib/dom'
 import {
   formatChannelLabel,
   formatSampleRateLocalized,
+  interpolate,
+  isSupportedLocale,
   LOCALES,
-  type Locale,
   useI18n,
 } from '../lib/i18n'
 
@@ -26,7 +27,7 @@ export interface TitleBarProps {
   disabled?: boolean
 }
 
-export function TitleBar({
+export const TitleBar = memo(function TitleBar({
   audio,
   onOpenFile,
   onClearFile,
@@ -65,7 +66,9 @@ export function TitleBar({
   const handleToggleMaximize = () => {
     void toggleMaximizeWindow()
       .then((maximized) => setIsMaximized(maximized))
-      .catch(() => undefined)
+      .catch((error) => {
+        console.error('Failed to toggle window maximize state:', error)
+      })
   }
 
   const channelLabel = audio === null ? '' : formatChannelLabel(audio.channels, locale)
@@ -74,7 +77,7 @@ export function TitleBar({
       ? ''
       : [
           formatSampleRateLocalized(audio.sampleRate, locale),
-          audio.bitDepth !== null ? `${audio.bitDepth}-bit` : null,
+          audio.bitDepth !== null ? interpolate(t.titlebarBitDepth, { bits: audio.bitDepth }) : null,
           channelLabel,
         ]
           .filter(Boolean)
@@ -97,7 +100,7 @@ export function TitleBar({
         </span>
         {audio === null && (
           <span className="titlebar-studio" data-tauri-drag-region>
-            by Aviello Studio
+            {t.titlebarStudio}
           </span>
         )}
       </div>
@@ -136,7 +139,11 @@ export function TitleBar({
             className="titlebar-lang-select"
             aria-label={t.titlebarLangLabel}
             value={locale}
-            onChange={(event) => setLocale(event.target.value as Locale)}
+            onChange={(event) => {
+              if (isSupportedLocale(event.target.value)) {
+                setLocale(event.target.value)
+              }
+            }}
           >
             {LOCALES.map((opt) => (
               <option key={opt.code} value={opt.code}>
@@ -174,7 +181,11 @@ export function TitleBar({
           <button
             type="button"
             className="win-btn"
-            onClick={() => void minimizeWindow().catch(() => undefined)}
+            onClick={() =>
+              void minimizeWindow().catch((error) => {
+                console.error('Failed to minimize window:', error)
+              })
+            }
             aria-label={t.titlebarMinimize}
             title={t.titlebarMinimize}
           >
@@ -196,7 +207,11 @@ export function TitleBar({
           <button
             type="button"
             className="win-btn win-btn--close"
-            onClick={() => void closeWindow().catch(() => undefined)}
+            onClick={() =>
+              void closeWindow().catch((error) => {
+                console.error('Failed to close window:', error)
+              })
+            }
             aria-label={t.titlebarClose}
             title={t.titlebarClose}
           >
@@ -206,4 +221,4 @@ export function TitleBar({
       </div>
     </header>
   )
-}
+})

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AudioSummary, ExportMode, LoopCandidate, WavFormat } from '../api/types'
@@ -13,6 +13,7 @@ import { SeamInspector } from './SeamInspector'
 import { ShortcutsDialog } from './ShortcutsDialog'
 import { TitleBar } from './TitleBar'
 import { TransportBar } from './TransportBar'
+import { TrimModal } from './TrimModal'
 import { WaveformCanvas } from './WaveformCanvas'
 
 afterEach(() => {
@@ -146,14 +147,16 @@ describe('CandidateSidebar SSR smoke', () => {
     expect(html).toContain('4 bars')
     expect(html).toContain('1150 ms')
     expect(html).toContain('Cuts vocal')
-    expect(html).toContain('aria-label="Re-analyze seams"')
-    expect(html).not.toContain('Find seams')
+    expect(html).toContain('aria-label="Re-analyze loops"')
+    expect(html).not.toContain('Find loops')
+    expect(html).toContain('Track type')
+    expect(html).toContain('Overall loop match: 92%')
     expect(html).not.toContain('diag-grid')
     expect(html).not.toContain('Melody')
     expect(html).not.toContain('Sound')
   })
 
-  it('shows primary Find seams CTA when no candidates exist yet', () => {
+  it('shows primary Find loops CTA when no candidates exist yet', () => {
     const html = renderToStaticMarkup(
       <I18nProvider initialLocale="en">
         <CandidateSidebar
@@ -174,8 +177,8 @@ describe('CandidateSidebar SSR smoke', () => {
       </I18nProvider>,
     )
 
-    expect(html).toContain('Find seams')
-    expect(html).not.toContain('aria-label="Re-analyze seams"')
+    expect(html).toContain('Find loops')
+    expect(html).not.toContain('aria-label="Re-analyze loops"')
   })
 
   it('hides BPM and meter on beatlessContinuous regime', () => {
@@ -243,6 +246,7 @@ describe('SeamInspector SSR smoke', () => {
     expect(html).toContain('Cuts vocal')
     expect(html).toContain('Linear')
     expect(html).toContain('Smooth')
+    expect(html).toContain('Best for vocals and ambient textures')
     expect(html).toContain('Fine-tune')
     expect(html).toContain('aria-expanded="false"')
     expect(html).not.toContain('id="seam-fine-tune-panel"')
@@ -279,7 +283,9 @@ describe('SeamInspector SSR smoke', () => {
     expect(html).toContain('0:03.000')
     expect(html).toContain('Fine-adjust start')
     expect(html).toContain('Fine-adjust end')
-    expect(html).toContain('Align start to zero crossing')
+    expect(html).toContain('nudge-unit')
+    expect(html).toContain('Align start to quiet point')
+    expect(html).toContain('role="img"')
   })
 })
 
@@ -333,6 +339,7 @@ describe('TransportBar SSR smoke', () => {
     start = 1.0,
     audioAvailable = true,
     audioError = null,
+    statusText = '',
   }: {
     exportMode: ExportMode
     exporting?: boolean
@@ -340,6 +347,7 @@ describe('TransportBar SSR smoke', () => {
     start?: number
     audioAvailable?: boolean
     audioError?: string | null
+    statusText?: string
   }) {
     const [playheadStore] = useState(() => createPlayheadStore(2.0, 0.5))
     return (
@@ -358,7 +366,7 @@ describe('TransportBar SSR smoke', () => {
           exportFormat="pcm24"
           exporting={exporting}
           disabled={false}
-          statusText=""
+          statusText={statusText}
           defaultExportMenuOpen={defaultExportMenuOpen}
           onTogglePlay={vi.fn()}
           onAuditionSeam={vi.fn()}
@@ -426,6 +434,28 @@ describe('TransportBar SSR smoke', () => {
     )
     expect(genericHtml).toContain('Audio output device unavailable')
     expect(genericHtml).not.toContain('Audio output device unavailable:')
+  })
+
+  it('announces transport status and audio warnings via a polite atomic status live region', () => {
+    render(<TransportHarness exportMode="loopOnly" statusText="Saved: loop.wav" />)
+    const statusEl = screen.getByRole('status')
+    expect(statusEl.textContent).toBe('Saved: loop.wav')
+    expect(statusEl.getAttribute('aria-live')).toBe('polite')
+    expect(statusEl.getAttribute('aria-atomic')).toBe('true')
+
+    cleanup()
+
+    render(
+      <TransportHarness
+        exportMode="loopOnly"
+        audioAvailable={false}
+        audioError="Device disconnected"
+      />,
+    )
+    const warnEl = screen.getByRole('status')
+    expect(warnEl.textContent).toContain('Device disconnected')
+    expect(warnEl.getAttribute('aria-live')).toBe('polite')
+    expect(warnEl.getAttribute('aria-atomic')).toBe('true')
   })
 
   it('supports arrow-key navigation and focus movement across export radio groups', () => {
@@ -537,12 +567,132 @@ describe('WaveformCanvas panbar keyboard navigation and ConfirmDialog non-danger
     const panbar = screen.getByRole('scrollbar', { name: 'Waveform navigation' })
     expect(panbar.tabIndex).toBe(0)
     const initialVal = Number(panbar.getAttribute('aria-valuenow'))
+    expect(initialVal).toBe(50)
+    fireEvent.keyDown(panbar, { key: 'Home' })
+    expect(Number(panbar.getAttribute('aria-valuenow'))).toBe(0)
     fireEvent.keyDown(panbar, { key: 'ArrowRight' })
     const movedRightVal = Number(panbar.getAttribute('aria-valuenow'))
-    expect(movedRightVal).toBeGreaterThan(initialVal)
+    expect(movedRightVal).toBeGreaterThan(0)
+
+    // Panning to the far right scales aria-valuenow all the way to 100.
+    for (let i = 0; i < 6; i += 1) {
+      fireEvent.keyDown(panbar, { key: 'PageDown' })
+    }
+    expect(Number(panbar.getAttribute('aria-valuenow'))).toBe(100)
 
     fireEvent.keyDown(panbar, { key: 'ArrowLeft' })
-    expect(Number(panbar.getAttribute('aria-valuenow'))).toBeLessThan(movedRightVal)
+    expect(Number(panbar.getAttribute('aria-valuenow'))).toBeLessThan(100)
+
+    expect(screen.getByRole('img', { name: 'Track waveform' })).toBeTruthy()
+  })
+
+  it('moves focus into Export popover on open, stops Escape propagation, and closes on outside focusout', () => {
+    function PopoverHarness() {
+      const [playheadStore] = useState(() => createPlayheadStore(2.0, 0.5))
+      return (
+        <I18nProvider initialLocale="en">
+          <button type="button">Outside target</button>
+          <TransportBar
+            isPlaying={false}
+            audioAvailable={true}
+            playheadStore={playheadStore}
+            start={1.0}
+            end={9.0}
+            loopDuration={8.0}
+            volume={0.85}
+            muted={false}
+            exportMode="taggedWav"
+            exportFormat="pcm24"
+            exporting={false}
+            disabled={false}
+            statusText=""
+            onTogglePlay={vi.fn()}
+            onAuditionSeam={vi.fn()}
+            onSeek={vi.fn()}
+            onChangeVolume={vi.fn()}
+            onToggleMute={vi.fn()}
+            onChangeExportMode={vi.fn()}
+            onChangeExportFormat={vi.fn()}
+            onExport={vi.fn()}
+          />
+        </I18nProvider>
+      )
+    }
+
+    render(<PopoverHarness />)
+    const trigger = screen.getByRole('button', { name: 'Export settings' })
+    const outsideBtn = screen.getByRole('button', { name: 'Outside target' })
+
+    fireEvent.click(trigger)
+    const activeRadio = screen.getByRole('radio', { name: /Intro \+ Loop \(1 tagged file\)/i })
+    expect(document.activeElement).toBe(activeRadio)
+
+    const escapeEvent = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      code: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    })
+    const stopPropSpy = vi.spyOn(escapeEvent, 'stopPropagation')
+    act(() => {
+      window.dispatchEvent(escapeEvent)
+    })
+    expect(stopPropSpy).toHaveBeenCalled()
+    expect(screen.queryByRole('dialog', { name: 'Export options' })).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+
+    // Re-open and move focus outside the export wrapper -> closes popover cleanly.
+    fireEvent.click(trigger)
+    const reopenedRadio = screen.getByRole('radio', { name: /Intro \+ Loop \(1 tagged file\)/i })
+    expect(screen.getByRole('dialog', { name: 'Export options' })).toBeTruthy()
+    fireEvent.blur(reopenedRadio, { relatedTarget: outsideBtn })
+    expect(screen.queryByRole('dialog', { name: 'Export options' })).toBeNull()
+  })
+
+  it('exposes accessible canvas role/label on TrimModal and progressbar label on CandidateSidebar', () => {
+    const playheadStore = createPlayheadStore(0, 0)
+    const trimHtml = renderToStaticMarkup(
+      <I18nProvider initialLocale="en">
+        <TrimModal
+          pending={SAMPLE_AUDIO}
+          isPlaying={false}
+          playheadStore={playheadStore}
+          volume={0.85}
+          muted={false}
+          onChangeVolume={vi.fn()}
+          onToggleMute={vi.fn()}
+          onPlayPreview={vi.fn()}
+          onPausePreview={vi.fn()}
+          onSeekPreview={vi.fn()}
+          onCancel={vi.fn()}
+          onConfirm={vi.fn()}
+        />
+      </I18nProvider>,
+    )
+    expect(trimHtml).toContain('role="img"')
+    expect(trimHtml).toContain('aria-label="Source file trim waveform"')
+
+    const sidebarHtml = renderToStaticMarkup(
+      <I18nProvider initialLocale="en">
+        <CandidateSidebar
+          candidates={[]}
+          selectedId={null}
+          analyzing={true}
+          progress={0.42}
+          progressStage="features"
+          bpm={null}
+          beatsPerBar={null}
+          analysisMode="auto"
+          regime={null}
+          onChangeAnalysisMode={vi.fn()}
+          onAnalyze={vi.fn()}
+          onCancelAnalysis={vi.fn()}
+          onSelectCandidate={vi.fn()}
+        />
+      </I18nProvider>,
+    )
+    expect(sidebarHtml).toContain('aria-label="Seam analysis progress"')
+    expect(sidebarHtml).toContain('class="analysis-progress-stage" role="status" aria-live="polite"')
   })
 
   it('focuses Confirm button initially when danger is false on ConfirmDialog', () => {

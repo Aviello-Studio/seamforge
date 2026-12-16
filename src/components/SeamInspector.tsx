@@ -1,5 +1,5 @@
 import type React from 'react'
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, ChevronDown, Magnet, SlidersHorizontal } from 'lucide-react'
 import type { CrossfadeCurve, SeamMetrics, SeamPreviewData } from '../api/types'
 import {
@@ -62,7 +62,7 @@ function formatSeamQuality(
   return { label, score: `${combined}%`, tone, tooltip }
 }
 
-export function SeamInspector({
+export const SeamInspector = memo(function SeamInspector({
   preview,
   seamMetrics = null,
   start,
@@ -142,7 +142,7 @@ export function SeamInspector({
   ]
 
   return (
-    <section className="panel seam-panel" aria-label={t.seamRegionAria}>
+    <section className="panel" aria-label={t.seamRegionAria}>
       <div className="panel-header">
         <div className="seam-header-left">
           <h2 className="panel-title">{t.seamTitle}</h2>
@@ -179,7 +179,12 @@ export function SeamInspector({
       <div className="seam-grid">
         <div className="seam-scope">
           <div className="seam-scope-canvas-wrap" ref={scopeWrapRef}>
-            <canvas ref={canvasRef} className="seam-scope-canvas" aria-label={t.seamScopeAria} />
+            <canvas
+              ref={canvasRef}
+              className="seam-scope-canvas"
+              role="img"
+              aria-label={t.seamScopeAria}
+            />
           </div>
         </div>
 
@@ -190,7 +195,11 @@ export function SeamInspector({
                 <label htmlFor="seam-crossfade-slider" className="boundary-label">
                   {t.seamCrossfade}
                 </label>
-                <output htmlFor="seam-crossfade-slider" className="boundary-value">
+                <output
+                  htmlFor="seam-crossfade-slider"
+                  className="boundary-value"
+                  aria-label={`${t.seamCrossfade}: ${clampedCrossfade} ${t.unitMs}`}
+                >
                   {clampedCrossfade} {t.unitMs}
                 </output>
               </div>
@@ -202,6 +211,7 @@ export function SeamInspector({
                 max={maxMs}
                 step={1}
                 value={clampedCrossfade}
+                aria-valuetext={`${clampedCrossfade} ${t.unitMs}`}
                 disabled={disabled}
                 style={{ '--range-progress': `${crossfadePct.toFixed(1)}%` } as React.CSSProperties}
                 onChange={(event) => {
@@ -214,30 +224,35 @@ export function SeamInspector({
               />
             </div>
 
-            <div className="seam-curve-row">
-              <span className="boundary-label">{t.seamCurve}</span>
-              <div className="curve-toggle" role="group" aria-label={t.seamCurveGroupAria}>
-                <button
-                  type="button"
-                  className={`curve-toggle-btn ${curve === 'constantGain' ? 'is-active' : ''}`}
-                  aria-pressed={curve === 'constantGain'}
-                  disabled={disabled}
-                  title={t.seamCurveConstantGainTitle}
-                  onClick={() => onChangeCurve('constantGain')}
-                >
-                  {t.seamCurveLinear}
-                </button>
-                <button
-                  type="button"
-                  className={`curve-toggle-btn ${curve === 'equalPower' ? 'is-active' : ''}`}
-                  aria-pressed={curve === 'equalPower'}
-                  disabled={disabled}
-                  title={t.seamCurveEqualPowerTitle}
-                  onClick={() => onChangeCurve('equalPower')}
-                >
-                  {t.seamCurveSmooth}
-                </button>
+            <div className="seam-curve-block">
+              <div className="seam-curve-row">
+                <span className="boundary-label">{t.seamCurve}</span>
+                <div className="curve-toggle" role="group" aria-label={t.seamCurveGroupAria}>
+                  <button
+                    type="button"
+                    className={`curve-toggle-btn ${curve === 'constantGain' ? 'is-active' : ''}`}
+                    aria-pressed={curve === 'constantGain'}
+                    disabled={disabled}
+                    title={t.seamCurveConstantGainTitle}
+                    onClick={() => onChangeCurve('constantGain')}
+                  >
+                    {t.seamCurveLinear}
+                  </button>
+                  <button
+                    type="button"
+                    className={`curve-toggle-btn ${curve === 'equalPower' ? 'is-active' : ''}`}
+                    aria-pressed={curve === 'equalPower'}
+                    disabled={disabled}
+                    title={t.seamCurveEqualPowerTitle}
+                    onClick={() => onChangeCurve('equalPower')}
+                  >
+                    {t.seamCurveSmooth}
+                  </button>
+                </div>
               </div>
+              <p className="seam-curve-hint">
+                {curve === 'constantGain' ? t.seamCurveConstantGainTitle : t.seamCurveEqualPowerTitle}
+              </p>
             </div>
           </div>
 
@@ -272,7 +287,12 @@ export function SeamInspector({
                         <i className={`boundary-dot ${row.dotClass}`} aria-hidden="true" />
                         {row.label}
                       </span>
-                      <output className="boundary-value">{formatTimeDetailed(row.value)}</output>
+                      <output
+                        className="boundary-value"
+                        aria-label={`${row.label}: ${formatTimeDetailed(row.value)}`}
+                      >
+                        {formatTimeDetailed(row.value)}
+                      </output>
                     </div>
                     <div className="nudge-group" role="group" aria-label={row.nudgeAria}>
                       {NUDGE_STEPS_MS.map((step) => (
@@ -287,6 +307,9 @@ export function SeamInspector({
                           {step > 0 ? `+${step}` : step}
                         </button>
                       ))}
+                      <span className="nudge-unit" aria-hidden="true">
+                        {t.unitMs}
+                      </span>
                       <button
                         type="button"
                         className="btn btn--icon nudge-snap-btn"
@@ -307,4 +330,4 @@ export function SeamInspector({
       </div>
     </section>
   )
-}
+})

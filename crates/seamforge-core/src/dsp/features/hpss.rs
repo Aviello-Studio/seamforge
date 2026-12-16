@@ -1,175 +1,71 @@
 use std::f64::consts::PI;
 
+use super::filterbank::{HPSS_BASE_HZ, HPSS_BINS, HPSS_BINS_PER_OCTAVE};
 use crate::dsp::math::parabolic_offset;
-use crate::dsp::types::{NUM_BANDS, NUM_MELS, NUM_MFCC, SILENCE_FLOOR_DB};
+use crate::dsp::types::SILENCE_FLOOR_DB;
 use crate::par::prelude::*;
 
-pub(super) const HPSS_BINS: usize = 216;
-pub(super) const HPSS_BASE_HZ: f64 = 55.0;
-const HPSS_BINS_PER_OCTAVE: usize = 36;
 const HPSS_BINS_PER_SEMITONE: f64 = 3.0;
 const CENS_H2_BIN_OFFSET: usize = HPSS_BINS_PER_OCTAVE;
 const CENS_H3_BIN_OFFSET: usize = 57;
 const CENS_THRESHOLDS: [f32; 4] = [0.05, 0.10, 0.20, 0.40];
 
-pub(super) fn band_spectral_contrast_range(
-    pwr: &[f64],
-    norm: f64,
-    k_lo: usize,
-    k_hi: usize,
-    mag_buf: &mut Vec<f64>,
-) -> f32 {
-    mag_buf.clear();
-    let scale = 2.0 * norm;
-    mag_buf.extend(pwr[k_lo..k_hi].iter().map(|&p| (p * scale).sqrt()));
-    let kb = mag_buf.len();
-    if kb == 0 {
-        return 0.0;
-    }
-    mag_buf.sort_by(|a, b| a.total_cmp(b));
-    let n_q = ((0.20 * kb as f64).round() as usize).max(1).min(kb);
-    let valley: f64 = mag_buf[..n_q].iter().sum::<f64>() / n_q as f64;
-    let peak: f64 = mag_buf[kb - n_q..].iter().sum::<f64>() / n_q as f64;
-    ((peak + 1e-8).log10() - (valley + 1e-8).log10()).max(0.0) as f32
-}
-
-pub(super) fn compute_log_band_edges(sr: f64, frame_size: usize) -> [f64; NUM_BANDS + 1] {
-    let min_f = (sr / frame_size as f64).max(40.0);
-    let max_f = (sr * 0.48).min(12_000.0).max(min_f * 2.0);
-    let ratio = max_f / min_f;
-    let mut edges = [0.0f64; NUM_BANDS + 1];
-    for (i, edge) in edges.iter_mut().enumerate() {
-        *edge = min_f * ratio.powf(i as f64 / NUM_BANDS as f64);
-    }
-    edges
-}
-
-pub(super) fn hz_to_mel(hz: f64) -> f64 {
-    2595.0 * (1.0 + hz / 700.0).log10()
-}
-
-pub(super) fn mel_to_hz(mel: f64) -> f64 {
-    700.0 * (10.0f64.powf(mel / 2595.0) - 1.0)
-}
-
-pub(super) fn build_mel_filterbank(sr: f64, frame_size: usize) -> Vec<Vec<(usize, f64)>> {
-    let half = frame_size / 2 + 1;
-    let f_min = 20.0;
-    let f_max = (0.48 * sr).clamp(f_min * 4.0, 16_000.0);
-    let mel_min = hz_to_mel(f_min);
-    let mel_max = hz_to_mel(f_max);
-    let mut pts_hz = Vec::with_capacity(NUM_MELS + 2);
-    for i in 0..=NUM_MELS + 1 {
-        let m = mel_min + (mel_max - mel_min) * (i as f64 / (NUM_MELS + 1) as f64);
-        pts_hz.push(mel_to_hz(m));
-    }
-
-    let bin_hz = sr / frame_size as f64;
-    let mut filters = Vec::with_capacity(NUM_MELS);
-    for m in 0..NUM_MELS {
-        let f_l = pts_hz[m];
-        let f_c = pts_hz[m + 1];
-        let f_r = pts_hz[m + 2];
-        let area_norm = 2.0 / (f_r - f_l).max(1.0);
-        let mut weights = Vec::new();
-        for k in 1..half {
-            let f = k as f64 * bin_hz;
-            if f > f_l && f < f_r {
-                let w = if f <= f_c {
-                    (f - f_l) / (f_c - f_l).max(1e-6)
-                } else {
-                    (f_r - f) / (f_r - f_c).max(1e-6)
-                };
-                if w > 0.0 {
-                    weights.push((k, w * area_norm));
-                }
-            }
-        }
-        if weights.is_empty() {
-            let k_near = ((f_c / bin_hz).round() as usize).clamp(1, half - 1);
-            weights.push((k_near, area_norm));
-        }
-        filters.push(weights);
-    }
-    filters
-}
-
-pub(super) fn build_dct_matrix() -> Vec<[f64; NUM_MELS]> {
-    let scale = (2.0 / NUM_MELS as f64).sqrt();
-    let mut mat = Vec::with_capacity(NUM_MFCC);
-    for c in 0..NUM_MFCC {
-        let mut row = [0.0f64; NUM_MELS];
-        for (m, cell) in row.iter_mut().enumerate() {
-            *cell = scale * (PI * c as f64 * (m as f64 + 0.5) / NUM_MELS as f64).cos();
-        }
-        mat.push(row);
-    }
-    mat
-}
-
-pub(super) struct HpssProjBin {
-    pub(super) use_long: bool,
-    pub(super) weights: Vec<(usize, f64)>,
-}
-
-pub(super) fn build_hpss_projection(
-    sr: f64,
-    frame_main: usize,
-    frame_long: usize,
-) -> Vec<HpssProjBin> {
-    let half_main = frame_main / 2 + 1;
-    let half_long = frame_long / 2 + 1;
-    let oct_bins = HPSS_BINS_PER_OCTAVE as f64;
-    let mut out = Vec::with_capacity(HPSS_BINS);
-    for m in 0..HPSS_BINS {
-        let f_c = HPSS_BASE_HZ * 2.0f64.powf(m as f64 / oct_bins);
-        let f_l = HPSS_BASE_HZ * 2.0f64.powf((m as f64 - 1.0) / oct_bins);
-        let f_r = HPSS_BASE_HZ * 2.0f64.powf((m as f64 + 1.0) / oct_bins);
-        let use_long = f_c < 880.0;
-        let (n_fft, half) = if use_long {
-            (frame_long, half_long)
-        } else {
-            (frame_main, half_main)
-        };
-        let bin_hz = sr / n_fft as f64;
-        let half_span = ((f_r - f_l) * 0.5).max(bin_hz);
-        let lo = f_c - half_span;
-        let hi = f_c + half_span;
-        let mut weights = Vec::new();
-        let mut w_sum = 0.0f64;
-        for k in 1..half {
-            let f = k as f64 * bin_hz;
-            if f >= lo && f <= hi {
-                let w = (1.0 - (f - f_c).abs() / half_span).max(0.0);
-                if w > 0.0 {
-                    weights.push((k, w));
-                    w_sum += w;
-                }
-            }
-        }
-        if w_sum > 1e-12 {
-            for (_, w) in &mut weights {
-                *w /= w_sum;
-            }
-        } else {
-            let k_near = ((f_c / bin_hz).round() as usize).clamp(1, half - 1);
-            weights.push((k_near, 1.0));
-        }
-        out.push(HpssProjBin { use_long, weights });
-    }
-    out
-}
-
 pub(super) fn make_odd(v: usize) -> usize {
     if v.is_multiple_of(2) { v + 1 } else { v }
 }
 
-#[inline]
-pub(super) fn median_stack(buf: &mut [f32]) -> f32 {
-    let mid = buf.len() / 2;
-    // HPSS magnitudes are finite and non-negative, where IEEE-754 bit order matches f32 order.
-    let (_, val, _) = buf.select_nth_unstable_by(mid, |a, b| a.to_bits().cmp(&b.to_bits()));
-    *val
+// Stack-allocated sorted sliding-window median for non-negative finite f32 magnitudes
+// (where IEEE-754 u32 bit order matches f32 order exactly).
+struct SlidingMedian {
+    buf: [u32; 32],
+    len: usize,
+    half: usize,
+}
+
+impl SlidingMedian {
+    #[inline]
+    fn init(len: usize, mut sample_at: impl FnMut(usize) -> f32) -> Self {
+        let len = len.clamp(1, 32);
+        let mut buf = [0u32; 32];
+        for (j, slot) in buf[..len].iter_mut().enumerate() {
+            *slot = sample_at(j).to_bits();
+        }
+        buf[..len].sort_unstable();
+        Self {
+            buf,
+            len,
+            half: len / 2,
+        }
+    }
+
+    #[inline]
+    fn replace(&mut self, old_v: f32, new_v: f32) {
+        let old_b = old_v.to_bits();
+        let new_b = new_v.to_bits();
+        if old_b == new_b {
+            return;
+        }
+        let slice = &mut self.buf[..self.len];
+        let mut pos = slice.partition_point(|&v| v < old_b).min(self.len - 1);
+        if new_b > old_b {
+            while pos + 1 < self.len && slice[pos + 1] < new_b {
+                slice[pos] = slice[pos + 1];
+                pos += 1;
+            }
+            slice[pos] = new_b;
+        } else {
+            while pos > 0 && slice[pos - 1] > new_b {
+                slice[pos] = slice[pos - 1];
+                pos -= 1;
+            }
+            slice[pos] = new_b;
+        }
+    }
+
+    #[inline]
+    fn median(&self) -> f32 {
+        f32::from_bits(self.buf[self.half])
+    }
 }
 
 pub(super) fn compute_hpss_harmonic(
@@ -178,12 +74,17 @@ pub(super) fn compute_hpss_harmonic(
     l_h: usize,
     l_p: usize,
 ) -> Vec<f32> {
-    if num_frames == 0 {
+    if num_frames == 0 || s_harm.len() < num_frames.saturating_mul(HPSS_BINS) {
         return Vec::new();
     }
+    let l_h = l_h.clamp(1, 32);
+    let l_p = l_p.clamp(1, 32);
     let h_half = l_h / 2;
+    let h_right = (l_h - 1 - h_half) as isize;
     let p_half = l_p / 2;
-    debug_assert!(l_h <= 32 && l_p <= 32);
+    let p_right = (l_p - 1 - p_half) as isize;
+    let last_t = (num_frames - 1) as isize;
+    let last_m = (HPSS_BINS - 1) as isize;
 
     // Flat column-major median buffer [m * num_frames + t] for sequential writes in pass 1.
     let mut h_med = vec![0.0f32; HPSS_BINS * num_frames];
@@ -191,51 +92,56 @@ pub(super) fn compute_hpss_harmonic(
         .par_chunks_mut(num_frames)
         .enumerate()
         .for_each(|(m, col)| {
-            let mut win = [0.0f32; 32];
-            let slice = &mut win[..l_h];
-            for t in 0..num_frames {
-                if t >= h_half && t + h_half < num_frames {
-                    let t0 = t - h_half;
-                    for j in 0..l_h {
-                        slice[j] = s_harm[(t0 + j) * HPSS_BINS + m];
-                    }
-                } else {
-                    for (j, slot) in slice.iter_mut().enumerate() {
-                        let tt = (t as isize + j as isize - h_half as isize)
-                            .clamp(0, num_frames as isize - 1)
-                            as usize;
-                        *slot = s_harm[tt * HPSS_BINS + m];
-                    }
-                }
-                col[t] = median_stack(slice);
+            let mut sm = SlidingMedian::init(l_h, |j| {
+                let tt = (j as isize - h_half as isize).clamp(0, last_t) as usize;
+                s_harm[tt * HPSS_BINS + m]
+            });
+            col[0] = sm.median();
+            for (t, dst) in col[..num_frames].iter_mut().enumerate().skip(1) {
+                let old_t = (t as isize - 1 - h_half as isize).clamp(0, last_t) as usize;
+                let new_t = (t as isize + h_right).clamp(0, last_t) as usize;
+                sm.replace(s_harm[old_t * HPSS_BINS + m], s_harm[new_t * HPSS_BINS + m]);
+                *dst = sm.median();
             }
         });
 
+    const TILE_FRAMES: usize = 16;
     let mut out = vec![0.0f32; num_frames * HPSS_BINS];
-    out.par_chunks_mut(HPSS_BINS)
+    out.par_chunks_mut(TILE_FRAMES * HPSS_BINS)
         .enumerate()
-        .for_each(|(t, row)| {
-            let mut p_win = [0.0f32; 32];
-            let slice = &mut p_win[..l_p];
-            let base = t * HPSS_BINS;
-            let src_row = &s_harm[base..base + HPSS_BINS];
+        .for_each(|(blk_idx, out_blk)| {
+            let t0 = blk_idx * TILE_FRAMES;
+            let blk_frames = out_blk.len() / HPSS_BINS;
+            let mut h_tile = [0.0f32; TILE_FRAMES * HPSS_BINS];
             for m in 0..HPSS_BINS {
-                if m >= p_half && m + p_half < HPSS_BINS {
-                    slice.copy_from_slice(&src_row[m - p_half..m - p_half + l_p]);
-                } else {
-                    for (j, slot) in slice.iter_mut().enumerate() {
-                        let mm = (m as isize + j as isize - p_half as isize)
-                            .clamp(0, HPSS_BINS as isize - 1)
-                            as usize;
-                        *slot = src_row[mm];
-                    }
+                let h_src = &h_med[m * num_frames + t0..m * num_frames + t0 + blk_frames];
+                for (dt, &hv) in h_src.iter().enumerate() {
+                    h_tile[dt * HPSS_BINS + m] = hv;
                 }
-                let p_m = median_stack(slice);
-                let h_m = h_med[m * num_frames + t];
-                let h2 = (h_m as f64) * (h_m as f64);
-                let p2 = (p_m as f64) * (p_m as f64);
-                let mask = h2 / (h2 + p2 + 1e-12);
-                row[m] = (mask * src_row[m] as f64) as f32;
+            }
+            for dt in 0..blk_frames {
+                let t = t0 + dt;
+                let src_row = &s_harm[t * HPSS_BINS..(t + 1) * HPSS_BINS];
+                let h_row = &h_tile[dt * HPSS_BINS..(dt + 1) * HPSS_BINS];
+                let dst_row = &mut out_blk[dt * HPSS_BINS..(dt + 1) * HPSS_BINS];
+
+                let mut sm = SlidingMedian::init(l_p, |j| {
+                    let mm = (j as isize - p_half as isize).clamp(0, last_m) as usize;
+                    src_row[mm]
+                });
+                for m in 0..HPSS_BINS {
+                    if m > 0 {
+                        let old_m = (m as isize - 1 - p_half as isize).clamp(0, last_m) as usize;
+                        let new_m = (m as isize + p_right).clamp(0, last_m) as usize;
+                        sm.replace(src_row[old_m], src_row[new_m]);
+                    }
+                    let p_m = sm.median();
+                    let h_m = h_row[m];
+                    let h2 = (h_m as f64) * (h_m as f64);
+                    let p2 = (p_m as f64) * (p_m as f64);
+                    let mask = h2 / (h2 + p2 + 1e-12);
+                    dst_row[m] = (mask * src_row[m] as f64) as f32;
+                }
             }
         });
 
@@ -295,43 +201,46 @@ pub(super) fn compute_cens_chroma(
         bin_weights.push((pc, g * rolloff));
     }
 
-    let mut quantized = vec![[0.0f32; 12]; num_frames];
-    for t in 0..num_frames {
-        if rms_db[t] < SILENCE_FLOOR_DB {
-            continue;
-        }
-        let row = &h[t * HPSS_BINS..(t + 1) * HPSS_BINS];
-        let mut raw = [0.0f64; 12];
-        for m in 0..HPSS_BINS {
-            let h1 = row[m] as f64;
-            let h2 = if m + CENS_H2_BIN_OFFSET < HPSS_BINS {
-                0.35 * row[m + CENS_H2_BIN_OFFSET] as f64
-            } else {
-                0.0
-            };
-            let h3 = if m + CENS_H3_BIN_OFFSET < HPSS_BINS {
-                0.15 * row[m + CENS_H3_BIN_OFFSET] as f64
-            } else {
-                0.0
-            };
-            let (pc, w) = bin_weights[m];
-            raw[pc] += (h1 + h2 + h3) * w;
-        }
-        let l1: f64 = raw.iter().sum();
-        if l1 <= 1e-9 {
-            continue;
-        }
-        for c in 0..12 {
-            let v = (raw[c] / l1) as f32;
-            let mut q = 0.0f32;
-            for &th in &CENS_THRESHOLDS {
-                if v > th {
-                    q += 1.0;
-                }
+    let quantized: Vec<[f32; 12]> = (0..num_frames)
+        .into_par_iter()
+        .map(|t| {
+            let mut q_frame = [0.0f32; 12];
+            if rms_db[t] < SILENCE_FLOOR_DB {
+                return q_frame;
             }
-            quantized[t][c] = q;
-        }
-    }
+            let row = &h[t * HPSS_BINS..(t + 1) * HPSS_BINS];
+            let mut raw = [0.0f64; 12];
+            for (m, &(pc, w)) in bin_weights.iter().enumerate() {
+                let h1 = row[m] as f64;
+                let h2 = if m + CENS_H2_BIN_OFFSET < HPSS_BINS {
+                    0.35 * row[m + CENS_H2_BIN_OFFSET] as f64
+                } else {
+                    0.0
+                };
+                let h3 = if m + CENS_H3_BIN_OFFSET < HPSS_BINS {
+                    0.15 * row[m + CENS_H3_BIN_OFFSET] as f64
+                } else {
+                    0.0
+                };
+                raw[pc] += (h1 + h2 + h3) * w;
+            }
+            let l1: f64 = raw.iter().sum();
+            if l1 <= 1e-9 {
+                return q_frame;
+            }
+            for (dst, &rc) in q_frame.iter_mut().zip(&raw) {
+                let v = (rc / l1) as f32;
+                let mut q = 0.0f32;
+                for &th in &CENS_THRESHOLDS {
+                    if v > th {
+                        q += 1.0;
+                    }
+                }
+                *dst = q;
+            }
+            q_frame
+        })
+        .collect();
 
     let win_len = make_odd((0.40 * frames_per_sec).round() as usize).clamp(15, 45);
     let half = win_len / 2;
@@ -339,37 +248,54 @@ pub(super) fn compute_cens_chroma(
         .map(|i| 0.5 - 0.5 * (2.0 * PI * i as f64 / (win_len - 1).max(1) as f64).cos())
         .collect();
 
-    let mut out = vec![[0.0f32; 12]; num_frames];
-    for t in 0..num_frames {
-        let mut acc = [0.0f64; 12];
-        for (j, &w) in hann.iter().enumerate() {
-            let tt = (t as isize + j as isize - half as isize).clamp(0, num_frames as isize - 1)
-                as usize;
-            for c in 0..12 {
-                acc[c] += quantized[tt][c] as f64 * w;
+    let last_t = (num_frames - 1) as isize;
+    (0..num_frames)
+        .into_par_iter()
+        .map(|t| {
+            let mut acc = [0.0f64; 12];
+            for (j, &w) in hann.iter().enumerate() {
+                let tt = (t as isize + j as isize - half as isize).clamp(0, last_t) as usize;
+                for (acc_c, &q_c) in acc.iter_mut().zip(&quantized[tt]) {
+                    *acc_c += q_c as f64 * w;
+                }
             }
-        }
-        let norm = acc.iter().map(|v| v * v).sum::<f64>().sqrt();
-        if norm > 1e-12 {
-            for c in 0..12 {
-                out[t][c] = (acc[c] / norm) as f32;
+            let norm = acc.iter().map(|v| v * v).sum::<f64>().sqrt();
+            let mut out_frame = [0.0f32; 12];
+            if norm > 1e-12 {
+                for (dst, &a) in out_frame.iter_mut().zip(&acc) {
+                    *dst = (a / norm) as f32;
+                }
             }
-        }
-    }
-    out
+            out_frame
+        })
+        .collect()
 }
 
 pub(crate) fn chroma_cosine(a: &[f32; 12], b: &[f32; 12]) -> f64 {
-    let mut dot = 0.0f64;
-    let mut na = 0.0f64;
-    let mut nb = 0.0f64;
-    for i in 0..12 {
-        let va = a[i] as f64;
-        let vb = b[i] as f64;
-        dot += va * vb;
-        na += va * va;
-        nb += vb * vb;
+    let (mut dot0, mut dot1, mut dot2, mut dot3) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    let (mut na0, mut na1, mut na2, mut na3) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    let (mut nb0, mut nb1, mut nb2, mut nb3) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    let (a_chunks, _) = a.as_chunks::<4>();
+    let (b_chunks, _) = b.as_chunks::<4>();
+    for (ca, cb) in a_chunks.iter().zip(b_chunks.iter()) {
+        let (a0, a1, a2, a3) = (ca[0] as f64, ca[1] as f64, ca[2] as f64, ca[3] as f64);
+        let (b0, b1, b2, b3) = (cb[0] as f64, cb[1] as f64, cb[2] as f64, cb[3] as f64);
+        dot0 += a0 * b0;
+        dot1 += a1 * b1;
+        dot2 += a2 * b2;
+        dot3 += a3 * b3;
+        na0 += a0 * a0;
+        na1 += a1 * a1;
+        na2 += a2 * a2;
+        na3 += a3 * a3;
+        nb0 += b0 * b0;
+        nb1 += b1 * b1;
+        nb2 += b2 * b2;
+        nb3 += b3 * b3;
     }
+    let dot = (dot0 + dot1) + (dot2 + dot3);
+    let na = (na0 + na1) + (na2 + na3);
+    let nb = (nb0 + nb1) + (nb2 + nb3);
     if na <= 1e-12 && nb <= 1e-12 {
         return 1.0;
     }

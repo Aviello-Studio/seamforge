@@ -469,7 +469,7 @@ fn test_edge_case_safety_no_panics_or_nans() {
     let exp = AuditExpectation::new(AuditProfile::StrictClean);
 
     for n in [
-        0usize, 1, 3, 7, 8, 31, 32, 63, 64, 65, 100, 127, 128, 192, 256,
+        0usize, 1, 2, 3, 4, 5, 6, 7, 8, 31, 32, 63, 64, 65, 100, 127, 128, 192, 256,
     ] {
         let buf = if n == 0 {
             vec![vec![]]
@@ -488,13 +488,20 @@ fn test_edge_case_safety_no_panics_or_nans() {
         let per_m = measure_periodicity_alignment(&buf, 44_100, Some(120.0), Some(4));
         assert!(per_m.circular_onset_acf.is_finite());
 
-        let rep = audit_rendered_loop_wav(&buf, 44_100, &exp);
-        assert!(
-            !rep.passed,
-            "short buffer n={} must fail min_duration_sec",
-            n
-        );
-        assert_report_finite(&rep);
+        for profile_exp in [
+            exp.clone(),
+            make_expectation(AuditProfile::Rhythmic, Some(120.0), Some(4), Some(2)),
+            make_expectation(AuditProfile::AmbientOrchestral, None, None, None),
+            make_expectation(AuditProfile::RubatoBeatless, None, None, None),
+        ] {
+            let rep = audit_rendered_loop_wav(&buf, 44_100, &profile_exp);
+            assert!(
+                !rep.passed,
+                "short buffer n={} must fail min_duration_sec under {:?}",
+                n, profile_exp.profile
+            );
+            assert_report_finite(&rep);
+        }
     }
 
     let empty_rep = audit_rendered_loop_wav(&[], 44_100, &exp);
@@ -1499,5 +1506,33 @@ fn test_challenger_r3_regressions_breath_gap_1bar_odd_bpb_100hz_and_ambient_sfad
             !rep.passed,
             "Probe_2C fade-interior /s/ splice MUST fail Rhythmic"
         );
+    }
+}
+
+#[test]
+fn test_tiny_1_to_7_frame_buffers_audit_without_panic() {
+    let exp = AuditExpectation::new(AuditProfile::StrictClean);
+    for n in 1usize..=7 {
+        let ch0: Vec<f32> = (0..n)
+            .map(|i| if i % 2 == 0 { 0.8 } else { -0.75 })
+            .collect();
+        let ch1: Vec<f32> = (0..n)
+            .map(|i| if i % 2 == 0 { -0.6 } else { 0.65 })
+            .collect();
+        let buf = vec![ch0, ch1];
+
+        let sub = measure_sub_bass_continuity(&buf, 44_100, Some(n / 2));
+        assert!(sub.wrap_phase_coherence.is_finite());
+        assert!(sub.cancellation_dip_db.is_finite());
+        let rms = measure_rms_jump_db(&buf, 44_100);
+        assert!(rms.jump_25ms_db.is_finite() && rms.jump_100ms_db.is_finite());
+        let click = measure_click_and_dc(&buf, 44_100);
+        assert!(click.wrap_step.is_finite() && click.step_spike_ratio.is_finite());
+        let per = measure_periodicity_alignment(&buf, 44_100, Some(120.0), Some(4));
+        assert!(per.circular_onset_acf.is_finite());
+
+        let rep = audit_rendered_loop_wav(&buf, 44_100, &exp);
+        assert!(!rep.passed);
+        assert_report_finite(&rep);
     }
 }

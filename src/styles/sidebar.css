@@ -1,10 +1,10 @@
-/* Candidate sidebar, analysis progress, and candidate cards. */
+/* Candidate sidebar, analysis progress, and studio row list. */
 .sidebar-panel {
   flex: 1;
 }
 
 .sidebar-header {
-  min-height: 42px;
+  min-height: 38px;
   flex-wrap: wrap;
   gap: 6px;
 }
@@ -47,7 +47,7 @@
 .regime-badge--beatlessContinuous {
   color: var(--seam-head);
   border-color: rgba(91, 164, 229, 0.34);
-  background: rgba(91, 164, 229, 0.13);
+  background: rgba(91, 164, 229, 0.12);
 }
 
 .sidebar-action {
@@ -56,7 +56,14 @@
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
+  background: var(--bg-panel);
+}
+
+.sidebar-mode-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
 }
 
 .sidebar-mode-row {
@@ -73,7 +80,7 @@
 }
 
 .mode-toggle-btn {
-  height: 25px;
+  height: 24px;
   padding: 0 4px;
   white-space: nowrap;
   overflow: hidden;
@@ -86,10 +93,10 @@
 }
 
 .sidebar-refresh-btn {
-  width: 33px;
-  height: 33px;
+  width: 30px;
+  height: 30px;
   flex-shrink: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   border-color: var(--border-subtle);
   background: var(--bg-inset);
 }
@@ -101,13 +108,13 @@
 
 .sidebar-action-btn {
   width: 100%;
-  height: 34px;
+  height: 33px;
 }
 
 .analysis-progress {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
 }
 
 .analysis-progress-meta {
@@ -133,21 +140,21 @@
 }
 
 .analysis-progress-track {
-  height: 4px;
-  border-radius: 999px;
+  height: 3px;
+  border-radius: 2px;
   background: var(--bg-inset);
   overflow: hidden;
 }
 
 .analysis-progress-fill {
   height: 100%;
-  background: linear-gradient(90deg, #d88624 0%, #f3b15b 100%);
-  border-radius: 999px;
+  background: var(--accent);
+  border-radius: 2px;
   transition: width 120ms linear;
 }
 
 .sidebar-empty {
-  padding: 22px 14px;
+  padding: 20px 14px;
   color: var(--text-muted);
   font-size: 12px;
   line-height: 1.5;
@@ -162,11 +169,10 @@
   min-height: 0;
   overflow-y: auto;
   margin: 0;
-  padding: 8px 10px 10px;
+  padding: 0;
   list-style: none;
   display: flex;
   flex-direction: column;
-  gap: 6px;
 }
 
 .candidate-list-item {
@@ -177,32 +183,37 @@
   position: relative;
   width: 100%;
   text-align: left;
-  padding: 10px 12px;
-  border-radius: 9px;
-  border: 1px solid var(--border-subtle);
-  background: rgba(10, 12, 18, 0.58);
+  padding: 9px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 0;
+  background: transparent;
   cursor: pointer;
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  transition: border-color 140ms var(--ease-out), background-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
+  gap: 4px;
+  transition: background-color 120ms var(--ease-out);
 }
 
 .candidate-card:hover {
-  border-color: var(--border-default);
-  background: rgba(28, 33, 46, 0.72);
+  background: rgba(255, 255, 255, 0.035);
+}
+
+.candidate-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .candidate-card.is-selected {
-  border-color: rgba(232, 157, 62, 0.48);
-  background: linear-gradient(180deg, rgba(232, 157, 62, 0.12) 0%, rgba(232, 157, 62, 0.035) 100%);
-  box-shadow: inset 0 1px 0 rgba(255, 212, 148, 0.16), 0 4px 14px rgba(0, 0, 0, 0.28);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
 }
 
 .candidate-card.is-selected .candidate-rank {
-  border-color: rgba(232, 157, 62, 0.45);
-  background: rgba(232, 157, 62, 0.16);
-  color: var(--accent);
+  border-color: var(--accent-border);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
 }
 
 .candidate-card-top {
@@ -225,33 +236,23 @@
 .candidate-confidence {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  border: 1px solid transparent;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
 }
 
 .candidate-confidence.is-high {
-  background: var(--status-ok-soft);
-  border-color: rgba(75, 196, 139, 0.24);
   color: var(--status-ok);
 }
 
 .candidate-confidence.is-mid {
-  background: var(--status-warn-soft);
-  border-color: rgba(232, 157, 62, 0.28);
   color: var(--status-warn);
 }
 
 .candidate-confidence.is-low {
-  background: rgba(255, 255, 255, 0.05);
-  border-color: var(--border-subtle);
-  color: var(--text-secondary);
+  color: var(--text-muted);
 }
 
 .candidate-card-range {
@@ -261,6 +262,9 @@
   font-variant-numeric: tabular-nums;
   color: var(--text-primary);
   white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .candidate-card-meta {
@@ -282,7 +286,7 @@
 .candidate-cues {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 5px;
   padding-left: 25px;
   margin-top: 2px;
 }
@@ -290,25 +294,35 @@
 .candidate-cue {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 2px 8px;
-  border-radius: 999px;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
   background: var(--bg-elevated);
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 500;
 }
 
 .candidate-cue.is-mid {
   color: var(--status-warn);
-  border-color: rgba(232, 157, 62, 0.34);
+  border-color: rgba(232, 157, 62, 0.32);
   background: var(--status-warn-soft);
 }
 
 .candidate-cue.is-bad {
   color: var(--status-err);
-  border-color: rgba(229, 104, 104, 0.34);
+  border-color: rgba(229, 104, 104, 0.32);
   background: var(--status-err-soft);
 }
 
+@media (max-width: 1120px) {
+  .sidebar-action {
+    padding: 8px 10px;
+  }
+
+  .mode-toggle-btn {
+    padding: 0 3px;
+    font-size: 10.5px;
+  }
+}

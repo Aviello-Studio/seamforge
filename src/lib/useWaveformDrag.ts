@@ -1,5 +1,5 @@
 import type React from 'react'
-import { useRef, useState } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 import { MIN_LOOP_GAP_SEC } from './analysis'
 import { clamp } from './format'
 import { PAD_X, TOP_BAR_H } from './waveformDraw'
@@ -13,11 +13,20 @@ type DragMode = 'start' | 'end' | 'move' | 'seek' | 'select' | null
 interface DragState {
   mode: DragMode
   pointerId: number
+  rectLeft: number
+  rectWidth: number
   originX: number
   originStart: number
   originEnd: number
   originTime: number
   lastBounds: [number, number] | null
+}
+
+interface PanDragState {
+  pointerId: number
+  rectWidth: number
+  originX: number
+  originViewStart: number
 }
 
 export interface SelectBand {
@@ -36,6 +45,7 @@ export interface UseWaveformDragParams {
   maxViewStart: number
   stageWidth: number
   disabled: boolean
+  stageRef: React.RefObject<HTMLDivElement | null>
   panbarRef: React.RefObject<HTMLDivElement | null>
   selectBandRef: React.MutableRefObject<SelectBand | null>
   timeToX: (timeSec: number, width?: number) => number
@@ -58,6 +68,7 @@ export function useWaveformDrag({
   maxViewStart,
   stageWidth,
   disabled,
+  stageRef,
   panbarRef,
   selectBandRef,
   timeToX,
@@ -68,11 +79,48 @@ export function useWaveformDrag({
   onCommitBounds,
   onSeek,
 }: UseWaveformDragParams) {
-  const [cursor, setCursor] = useState<string>('crosshair')
+  const cursorRef = useRef<string>('crosshair')
   const dragRef = useRef<DragState | null>(null)
-  const panDragRef = useRef<{ pointerId: number; originX: number; originViewStart: number } | null>(
-    null,
+  const panDragRef = useRef<PanDragState | null>(null)
+
+  const setCursor = useCallback(
+    (next: string) => {
+      if (cursorRef.current === next && stageRef.current?.style.cursor === next) return
+      cursorRef.current = next
+      if (stageRef.current) {
+        stageRef.current.style.cursor = next
+      }
+    },
+    [stageRef],
   )
+
+  useEffect(() => {
+    const stage = stageRef.current
+    if (stage) {
+      stage.style.cursor = cursorRef.current
+    }
+    return () => {
+      if (stage) {
+        stage.style.cursor = ''
+      }
+      cursorRef.current = 'crosshair'
+      dragRef.current = null
+      panDragRef.current = null
+      selectBandRef.current = null
+    }
+  }, [selectBandRef, stageRef])
+
+  useEffect(() => {
+    if (disabled && !dragRef.current) {
+      setCursor('crosshair')
+    }
+  }, [disabled, setCursor])
+
+  const handlePointerLeave = () => {
+    if (!dragRef.current) {
+      setCursor('crosshair')
+    }
+  }
 
   const hitTestMode = (x: number, y: number, width: number): DragMode => {
     const startX = timeToX(start, width)
@@ -107,6 +155,8 @@ export function useWaveformDrag({
     dragRef.current = {
       mode,
       pointerId: event.pointerId,
+      rectLeft: rect.left,
+      rectWidth: width,
       originX: x,
       originStart: start,
       originEnd: end,
@@ -127,13 +177,12 @@ export function useWaveformDrag({
 
   const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
     if (duration <= 0) return
-    const rect = event.currentTarget.getBoundingClientRect()
-    const width = rect.width > 0 ? rect.width : stageWidth
-    const x = event.clientX - rect.left
-    const y = event.clientY - rect.top
-
     const drag = dragRef.current
     if (!drag) {
+      const rect = event.currentTarget.getBoundingClientRect()
+      const width = rect.width > 0 ? rect.width : stageWidth
+      const x = event.clientX - rect.left
+      const y = event.clientY - rect.top
       const hoverMode = hitTestMode(x, y, width)
       setCursor(
         hoverMode === 'start' || hoverMode === 'end'
@@ -144,6 +193,9 @@ export function useWaveformDrag({
       )
       return
     }
+
+    const width = drag.rectWidth
+    const x = event.clientX - drag.rectLeft
 
     if (drag.mode === 'start') {
       const nextStart = clamp(xToTimeAt(x, width), 0, Math.max(0, drag.originEnd - MIN_LOOP_GAP_SEC))
@@ -255,6 +307,7 @@ export function useWaveformDrag({
 
     panDragRef.current = {
       pointerId: event.pointerId,
+      rectWidth: rect.width,
       originX: event.clientX,
       originViewStart: startView,
     }
@@ -262,12 +315,9 @@ export function useWaveformDrag({
 
   const handlePanbarPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
     const drag = panDragRef.current
-    const bar = panbarRef.current
-    if (!drag || !bar) return
-    const rect = bar.getBoundingClientRect()
-    if (rect.width <= 0) return
+    if (!drag || drag.rectWidth <= 0) return
 
-    const deltaRatio = (event.clientX - drag.originX) / rect.width
+    const deltaRatio = (event.clientX - drag.originX) / drag.rectWidth
     setViewStart(clamp(drag.originViewStart + deltaRatio * safeDuration, 0, maxViewStart))
   }
 
@@ -305,9 +355,9 @@ export function useWaveformDrag({
   }
 
   return {
-    cursor,
     handlePointerDown,
     handlePointerMove,
+    handlePointerLeave,
     endDrag,
     cancelDrag,
     handlePanbarPointerDown,

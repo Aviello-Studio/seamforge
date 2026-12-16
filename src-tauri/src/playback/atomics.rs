@@ -218,14 +218,18 @@ impl PlaybackAtomics {
         self.lifecycle.load(Ordering::Acquire) >= STREAM_ERROR_BASE
     }
 
-    // Real-time safe: performs a single wait-free atomic store with no allocation or blocking.
+    // Real-time safe: performs a lock-free atomic CAS with no allocation or blocking.
     pub(super) fn record_stream_error(&self, err: &cpal::Error) {
         let code = StreamErrorCode::from_cpal(err);
         if code == StreamErrorCode::None {
             return;
         }
-        self.lifecycle
-            .store(STREAM_ERROR_BASE + code as u8, Ordering::Release);
+        let next_state = STREAM_ERROR_BASE + code as u8;
+        let _ = self
+            .lifecycle
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                (cur != STATE_STOPPED).then_some(next_state)
+            });
     }
 
     pub(super) fn mark_initializing(&self) {
@@ -525,6 +529,24 @@ mod tests {
         assert_eq!(
             still_failed.audio_error.as_deref(),
             Some("Audio output stream was invalidated")
+        );
+    }
+
+    #[test]
+    fn record_stream_error_preserves_state_stopped() {
+        let atomics = PlaybackAtomics::new();
+        atomics.mark_available();
+        atomics.mark_stopped();
+
+        atomics.record_stream_error(&cpal::Error::new(ErrorKind::DeviceNotAvailable));
+        assert!(!atomics.has_fatal_stream_error());
+
+        let snap = atomics.snapshot();
+        assert!(!snap.playing);
+        assert!(!snap.audio_available);
+        assert!(
+            snap.audio_error.is_none(),
+            "late stream error must not overwrite STATE_STOPPED: {snap:?}"
         );
     }
 }

@@ -5,10 +5,12 @@ use std::sync::atomic::Ordering;
 use seamforge_core::audio_io::{ExportMode, ExportResult, WavFormat, export_loop_audio};
 use seamforge_core::dsp::{
     AnalysisConfig, AnalysisResult, AnalysisStage, CrossfadeCurve, SeamPreviewData,
-    compute_seam_preview, find_musical_loops_with_config, render_loop_and_preview,
+    find_musical_loops_with_config,
 };
 use seamforge_core::error::AppError;
-use seamforge_core::model::{AudioSummary, DEFAULT_WAVEFORM_BUCKETS, trim_audio};
+use seamforge_core::model::{
+    AudioData, AudioSummary, DEFAULT_WAVEFORM_BUCKETS, trim_and_summarize,
+};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
@@ -33,6 +35,33 @@ where
         .map_err(|err| AppError::Internal(format!("{label} worker thread interrupted: {err}")))?
 }
 
+fn commit_loaded_audio(
+    state: &AppState,
+    expected_gen: u64,
+    decoded: Arc<AudioData>,
+) -> Result<(), AppError> {
+    let mut session = state.lock_session()?;
+    session.commit_pending_audio(expected_gen, decoded)?;
+    state.playback().pause();
+    Ok(())
+}
+
+fn commit_trimmed_audio_and_reset(
+    state: &AppState,
+    expected_gen: u64,
+    trimmed: Arc<AudioData>,
+) -> Result<(), AppError> {
+    let mut session = state.lock_session()?;
+    session.commit_trimmed_audio(expected_gen, trimmed)?;
+    state.analysis_cancel().cancel_current();
+    state.playback().reset();
+    Ok(())
+}
+
+fn verify_preview_generation(state: &AppState, expected_gen: u64) -> Result<(), AppError> {
+    state.lock_session()?.verify_generation(expected_gen)
+}
+
 #[tauri::command]
 pub(crate) async fn load_audio(
     path: String,
@@ -52,10 +81,7 @@ pub(crate) async fn load_audio(
     })
     .await?;
 
-    state.playback().pause();
-    state
-        .lock_session()?
-        .commit_pending_audio(expected_gen, decoded)?;
+    commit_loaded_audio(&state, expected_gen, decoded)?;
     Ok(summary)
 }
 
@@ -65,19 +91,14 @@ pub(crate) async fn apply_trim(
     end_sec: f64,
     state: State<'_, AppState>,
 ) -> Result<AudioSummary, AppError> {
-    state.playback().reset();
-
     let (source, expected_gen) = state.lock_session()?.trim_source()?;
     let (trimmed, summary) = run_blocking("Trim", move || {
-        let trimmed = Arc::new(trim_audio(&source, start_sec, end_sec)?);
-        let summary = trimmed.summary(DEFAULT_WAVEFORM_BUCKETS);
-        Ok((trimmed, summary))
+        let (trimmed, summary) = trim_and_summarize(&source, start_sec, end_sec)?;
+        Ok((Arc::new(trimmed), summary))
     })
     .await?;
 
-    let mut session = state.lock_session()?;
-    session.commit_trimmed_audio(expected_gen, trimmed)?;
-    state.playback().reset();
+    commit_trimmed_audio_and_reset(&state, expected_gen, trimmed)?;
     Ok(summary)
 }
 
@@ -143,14 +164,8 @@ pub(crate) async fn update_loop_params(
         state.lock_session()?.next_render_snapshot()?;
 
     let (rendered, preview) = run_blocking("Render", move || {
-        let (rendered, preview) = render_loop_and_preview(
-            &audio.channels,
-            audio.sample_rate,
-            start_sec,
-            end_sec,
-            crossfade_ms,
-            curve,
-        )?;
+        let (rendered, preview) =
+            audio.render_loop_and_preview(start_sec, end_sec, crossfade_ms, curve)?;
         Ok((Arc::new(rendered), preview))
     })
     .await?;
@@ -173,19 +188,15 @@ pub(crate) async fn preview_seam_params(
     curve: CrossfadeCurve,
     state: State<'_, AppState>,
 ) -> Result<SeamPreviewData, AppError> {
-    let audio = state.lock_session()?.active_snapshot()?.0;
+    let (audio, expected_gen) = state.lock_session()?.active_snapshot()?;
 
-    run_blocking("Preview", move || {
-        compute_seam_preview(
-            &audio.channels,
-            audio.sample_rate,
-            start_sec,
-            end_sec,
-            crossfade_ms,
-            curve,
-        )
+    let preview = run_blocking("Preview", move || {
+        audio.compute_seam_preview(start_sec, end_sec, crossfade_ms, curve)
     })
-    .await
+    .await?;
+
+    verify_preview_generation(&state, expected_gen)?;
+    Ok(preview)
 }
 
 #[tauri::command]
@@ -197,11 +208,23 @@ pub(crate) fn snap_to_zero_crossing(
     state.lock_session()?.snap_boundary(time_sec, is_end)
 }
 
+fn validate_start_from_sec(start_from_sec: Option<f64>) -> Result<Option<f64>, AppError> {
+    if let Some(pos) = start_from_sec
+        && !pos.is_finite()
+    {
+        return Err(AppError::InvalidRange(
+            "Invalid playback start position".to_string(),
+        ));
+    }
+    Ok(start_from_sec)
+}
+
 #[tauri::command]
 pub(crate) fn play_loop(
     start_from_sec: Option<f64>,
     state: State<'_, AppState>,
 ) -> Result<PlaybackState, AppError> {
+    let start_from_sec = validate_start_from_sec(start_from_sec)?;
     let rendered = state.lock_session()?.rendered_loop()?;
     Ok(state.playback().play_loop(rendered, start_from_sec))
 }
@@ -280,4 +303,128 @@ pub(crate) async fn export_loop(
         )
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use seamforge_core::dsp::RenderedLoop;
+
+    fn make_audio(frames: usize) -> Arc<AudioData> {
+        let sr = 48_000u32;
+        Arc::new(AudioData {
+            channels: vec![vec![0.25; frames], vec![-0.25; frames]],
+            sample_rate: sr,
+            duration: frames as f64 / sr as f64,
+            file_name: "track.wav".to_string(),
+            file_path: "track.wav".to_string(),
+            bit_depth: Some(16),
+            format_label: "WAV".to_string(),
+        })
+    }
+
+    fn make_loop(frames: usize) -> Arc<RenderedLoop> {
+        let sr = 48_000u32;
+        let duration = frames as f64 / sr as f64;
+        Arc::new(RenderedLoop {
+            channels: vec![vec![0.25; frames], vec![-0.25; frames]],
+            sample_rate: sr,
+            duration,
+            source_start_sec: 0.0,
+            source_end_sec: duration,
+            fade_samples: 0,
+        })
+    }
+
+    #[test]
+    fn validate_start_from_sec_rejects_non_finite_positions() {
+        assert_eq!(validate_start_from_sec(None).unwrap(), None);
+        assert_eq!(validate_start_from_sec(Some(1.25)).unwrap(), Some(1.25));
+
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let err = validate_start_from_sec(Some(bad))
+                .expect_err("non-finite start_from_sec must fail at IPC boundary");
+            assert!(matches!(err, AppError::InvalidRange(_)));
+            assert_eq!(err.kind(), "invalidParams");
+        }
+    }
+
+    #[test]
+    fn commit_loaded_audio_only_pauses_playback_when_generation_matches() {
+        let (state, _drain) = AppState::new_for_test();
+        let initial_gen = state.lock_session().unwrap().generation();
+        state.playback().play_loop(make_loop(4800), Some(0.0));
+        assert!(state.playback().get_state().playing);
+
+        // Advance session generation (simulating clear/trim while decode was in flight).
+        state.lock_session().unwrap().clear();
+
+        let stale_err = commit_loaded_audio(&state, initial_gen, make_audio(4800))
+            .expect_err("superseded decode must fail with Cancelled");
+        assert!(matches!(stale_err, AppError::Cancelled));
+        assert!(
+            state.playback().get_state().playing,
+            "stale decode must not pause active playback"
+        );
+
+        let current_gen = state.lock_session().unwrap().generation();
+        commit_loaded_audio(&state, current_gen, make_audio(4800))
+            .expect("current decode must commit");
+        assert!(
+            !state.playback().get_state().playing,
+            "committed decode must pause active playback"
+        );
+    }
+
+    #[test]
+    fn commit_trimmed_audio_only_cancels_analysis_and_resets_playback_on_success() {
+        let (state, _drain) = AppState::new_for_test();
+        let source = make_audio(48_000);
+        let load_gen = state.lock_session().unwrap().generation();
+        commit_loaded_audio(&state, load_gen, Arc::clone(&source)).unwrap();
+        let (_, trim_gen) = state.lock_session().unwrap().trim_source().unwrap();
+        commit_trimmed_audio_and_reset(&state, trim_gen, Arc::clone(&source)).unwrap();
+
+        // Start playback and an in-flight analysis worker on the active track.
+        state.playback().play_loop(make_loop(4800), Some(0.0));
+        let (analysis_cancel, _analysis_guard) = state.analysis_cancel().begin();
+        assert!(state.playback().get_state().playing);
+        assert!(!analysis_cancel.load(Ordering::Acquire));
+
+        // Stale trim must leave both playback and analysis untouched.
+        let stale_gen = state.lock_session().unwrap().generation().wrapping_sub(1);
+        let stale_err = commit_trimmed_audio_and_reset(&state, stale_gen, make_audio(24_000))
+            .expect_err("stale trim must fail with Cancelled");
+        assert!(matches!(stale_err, AppError::Cancelled));
+        assert!(state.playback().get_state().playing);
+        assert!(!analysis_cancel.load(Ordering::Acquire));
+
+        // Valid trim must cancel active analysis and reset playback to Idle.
+        let (_, active_gen) = state.lock_session().unwrap().trim_source().unwrap();
+        commit_trimmed_audio_and_reset(&state, active_gen, make_audio(24_000))
+            .expect("valid trim must commit");
+        assert!(analysis_cancel.load(Ordering::Acquire));
+        let pb = state.playback().get_state();
+        assert!(!pb.playing);
+        assert_eq!(pb.mode, PlaybackMode::Idle);
+    }
+
+    #[test]
+    fn preview_seam_generation_guard_rejects_stale_session() {
+        let (state, _drain) = AppState::new_for_test();
+        let load_gen = state.lock_session().unwrap().generation();
+        commit_loaded_audio(&state, load_gen, make_audio(48_000)).unwrap();
+        let (_, trim_gen) = state.lock_session().unwrap().trim_source().unwrap();
+        commit_trimmed_audio_and_reset(&state, trim_gen, make_audio(48_000)).unwrap();
+
+        let (_, expected_gen) = state.lock_session().unwrap().active_snapshot().unwrap();
+        verify_preview_generation(&state, expected_gen)
+            .expect("matching generation must accept preview");
+
+        // Clearing or re-trimming invalidates in-flight preview results.
+        state.lock_session().unwrap().clear();
+        let stale_err = verify_preview_generation(&state, expected_gen)
+            .expect_err("stale preview generation must be rejected");
+        assert!(matches!(stale_err, AppError::Cancelled));
+    }
 }

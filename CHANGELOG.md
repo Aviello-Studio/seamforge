@@ -2,28 +2,28 @@
 
 All notable changes to SeamForge are documented in this file.
 
-## [Unreleased]
+## [0.9.0] - 2026-12-16
 
 ### Added
+- **8 UI & documentation languages:** added Korean (`ko`) and Hindi (`hi`) alongside English, Russian, Chinese, Japanese, Spanish, and German, with 100% key-parity verification and localized READMEs (`docs/README.ko.md`, `docs/README.hi.md`).
 - **Region selection by drag:** dragging on the waveform outside the boundary handles selects a region (visual selection band) and commits it as the new loop on release; a plain click still moves the playhead.
-- **Shortcuts dialog:** a title-bar keyboard button (and the `?` key) opens the full list of global shortcuts with localized descriptions (6 languages); close with `Escape`, `?`, or a backdrop click.
+- **Shortcuts dialog:** a title-bar keyboard button (and the `?` key) opens the full list of global shortcuts with localized descriptions across all 8 languages; close with `Escape`, `?`, or a backdrop click.
 
-### Changed & Fixed
-- **Export:** exporting without a rendered loop now returns a `NoLoopRendered` error instead of silently exporting the whole track tagged as a loop (desktop and WASM).
+### Changed & Improved
+- **Flat split-pane DAW studio UI:** redesigned the studio workspace with color-matched blue/amber Waveform <-> Seam Scope boundaries, a unified workflow dropzone, a compact loop row list, WCAG 2.2 AA focus/contrast/ARIA polish, and a responsive `980-1180px` transport bar.
+- **Measured DSP & rendering acceleration:** 180 s stereo 44.1 kHz analysis runs ~1.6x faster multithreaded (`434 ms -> 273 ms`) and ~1.4x faster single-threaded/WASM (`2212 ms -> 1685 ms`) via bit-exact sliding-median L1-tiled HPSS, reusable FFT scratch buffers, symmetric flat similarity matrices, shared FFT plans, and safe SIMD-friendly accumulators; React/Canvas `requestAnimationFrame` coalescing and batched peak rendering keep waveform interaction responsive.
 - **Boundary drag performance:** debounced syncs while dragging boundaries and the crossfade slider use a lightweight preview-only call (`preview_seam_params`) that computes seam metrics without a full loop render; the full render commits on pointer-up, on live playback nudges/snaps, and is guaranteed to flush before playback, seam audition, or export.
-- **Audio engine (RT safety):** SPSC reclamation-ring overflow no longer frees `Arc` buffers inside the real-time callback — bounded spin, then a counted intentional leak; loop resume across a sample-rate change measures elapsed time against the old buffer's sample rate.
-- **Session:** staging a new file for trimming preserves the active track's rendered loop so cancelling the trim dialog leaves transport playback and export immediately usable (desktop `SessionState` and WASM); committing trim or clearing resets it.
-- **UI:** the trim modal can no longer be dismissed by clicking outside the dialog — stray clicks no longer discard trim edits; cancelling is explicit (close button or Escape).
-- **WAV tags:** the `smpl` sample period rounds to the nearest integer (44.1 kHz: 22676 ns instead of 22675 ns, keeping tempo accurate for smpl-aware players); the absence of dither for 24-bit is documented in code.
-- **Persistence & CI:** mute state persists in localStorage alongside volume; the WASM target check in CI now runs on all three OSes (previously Linux only); the `seamforge_e2e` crate version is aligned with the app version.
+
+### Fixed & Hardened
+- **DSP & real-time audio safety:** fixed short low-sample-rate rhythm panics and `max_crossfade_ms < 10` clamp panic; added a real-time `PlayLoop` NaN guard and bounds-safe channel reads; SPSC reclamation-ring overflow no longer frees `Arc` buffers inside the real-time callback (bounded spin, then a counted intentional leak); loop resume across a sample-rate change measures elapsed time against the old buffer's sample rate.
+- **Subprocess, FFI & concurrency hardening:** hardened `ffmpeg` / `afconvert` subprocess arguments, narrowed Windows Media Foundation FFI isolation, fixed Rust/TypeScript concurrency races, and enforced strict Rust <-> TypeScript IPC contract lockstep verification.
+- **Export & WAV tags:** exporting without a rendered loop now returns a `NoLoopRendered` error instead of silently exporting the whole track tagged as a loop (desktop and WASM); the `smpl` sample period rounds to the nearest integer (44.1 kHz: 22676 ns instead of 22675 ns, keeping tempo accurate for smpl-aware players); the absence of dither for 24-bit is documented in code.
+- **Session & UI reliability:** staging a new file for trimming preserves the active track's rendered loop so cancelling the trim dialog leaves transport playback and export immediately usable (desktop `SessionState` and WASM); committing trim or clearing resets it; the trim modal can no longer be dismissed by stray backdrop clicks (cancel via close button or `Escape`); mute state persists in `localStorage` alongside volume.
 
 ### Changed (internal architecture)
-- **Core & workspace:** unified `[workspace.package]` and `[workspace.dependencies]` in root `Cargo.toml`; eliminated module cycles (`audio_io <-> dsp` in `seamforge-core` via `model.rs` + `dsp/{types,math}.rs`; `audio_io <-> decode` in `src-tauri`); extracted shared `seamforge_core::session::Session` (private fields, desktop + WASM parity including `preview_seam_params`); decoupled `e2e` from `src-tauri` so live DSP/export tests build directly against `seamforge-core`.
-- **Desktop backend:** split `src-tauri/src/lib.rs` into `runtime.rs`, `commands.rs`, and `lib.rs`, and moved `platform_decode.rs` into `decode/subprocess.rs`; added `cargo fmt --check`, `wasm32` Clippy, and release tag/version parity checks in CI.
-- **Backend-TS contract:** every IPC operation now fails loudly outside the Tauri runtime instead of silently no-oping; a cross-file Rust contract guard reads `src/api/types.ts` and `src/api/backend.ts` directly to verify every DTO field set, wire enum union, and registered Tauri command.
-- **Frontend:** slimmed `App.tsx` by extracting `usePlaybackTransport`, `useShortcuts`, `useStatusBanner`, and `requestSeq`; moved shared platform/curve/handle helpers out of UI components into `src/lib/{dom,analysis,canvas}.ts`; aligned audition lead fraction (`0.45`) with the playback engine.
-- **Styles:** `workspace.css` (1516 lines) split into `chrome/layout/waveform/seam/sidebar/transport.css` with a verified lossless slicing that preserves cascade order.
-- **DSP:** adaptive-fade and dual-band crossfade thresholds and span denominators extracted into named constants (`FADE_CORR_*`, `DUAL_BAND_*`) with unchanged values.
+- **Core, desktop, WASM & dependencies:** unified `[workspace.package]` and `[workspace.dependencies]` in root `Cargo.toml`; eliminated module cycles (`audio_io <-> dsp` in `seamforge-core` via `model.rs` + `dsp/{types,math}.rs`; `audio_io <-> decode` in `src-tauri`); extracted shared `seamforge_core::session::Session` (private fields, desktop + WASM parity including `preview_seam_params`); decoupled `e2e` from `src-tauri`; split `src-tauri/src/lib.rs` into `runtime.rs`, `commands.rs`, and `lib.rs` and moved `platform_decode.rs` into `decode/subprocess.rs`; deduplicated Core/Tauri/WASM internals and trimmed unused decoder/test dependencies.
+- **Backend-TS contract & CI:** every IPC operation now fails loudly outside the Tauri runtime instead of silently no-oping; a cross-file Rust contract guard reads `src/api/types.ts` and `src/api/backend.ts` directly to verify every DTO field set, wire enum union, and registered Tauri command; CI runs `cargo fmt --check`, `wasm32` Clippy across all three OSes, and release tag/version parity checks; `seamforge_e2e` version is aligned with the workspace version.
+- **Frontend & styles:** slimmed `App.tsx` by extracting modular hooks (`usePlaybackTransport`, `useShortcuts`, `useStatusBanner`, `useAnalysisController`, `useTrimDrag`, `useVolumeControl`, `loopSessionReducer`) and shared helpers (`src/lib/{dom,analysis,canvas}.ts`); aligned audition lead fraction (`0.45`) with the playback engine; split `workspace.css` into per-panel CSS layers (`chrome`, `layout`, `waveform`, `seam`, `sidebar`, `transport`) preserving cascade order; extracted adaptive-fade and dual-band crossfade thresholds into named constants (`FADE_CORR_*`, `DUAL_BAND_*`).
 
 ## [0.8.4] - 2026-12-09
 

@@ -1,4 +1,5 @@
-import { AlertTriangle, RefreshCw, Sparkles, X } from 'lucide-react'
+import { memo } from 'react'
+import { AlertTriangle, AudioWaveform, RefreshCw, X } from 'lucide-react'
 import type { AnalysisMode, AnalysisRegime, AnalysisStageKey, LoopCandidate } from '../api/types'
 import {
   classifyVocalCutRisk,
@@ -9,6 +10,7 @@ import {
 import { clamp, formatTime } from '../lib/format'
 import {
   formatBarsLocalized,
+  interpolate,
   translateAnalysisStage,
   type TranslationMap,
   useI18n,
@@ -55,7 +57,7 @@ function getRegimeInfo(
   return null
 }
 
-export function CandidateSidebar({
+export const CandidateSidebar = memo(function CandidateSidebar({
   candidates,
   selectedId,
   analyzing,
@@ -115,6 +117,7 @@ export function CandidateSidebar({
       </div>
 
       <div className="sidebar-action">
+        <span className="sidebar-mode-label">{t.sidebarModeLabel}</span>
         <div className="sidebar-mode-row">
           <div className="mode-toggle" role="group" aria-label={t.sidebarModeAria}>
             {modeOptions.map((opt) => (
@@ -146,14 +149,22 @@ export function CandidateSidebar({
         </div>
 
         {analyzing ? (
-          <div className="analysis-progress" role="status" aria-live="polite">
+          <div className="analysis-progress">
             <div className="analysis-progress-meta">
-              <span className="analysis-progress-stage">{translatedStage}</span>
+              <span
+                className="analysis-progress-stage"
+                role="status"
+                aria-live="polite"
+                aria-atomic="true"
+              >
+                {translatedStage}
+              </span>
               <span className="analysis-progress-pct">{progressPct}%</span>
             </div>
             <div
               className="analysis-progress-track"
               role="progressbar"
+              aria-label={t.sidebarProgressAria}
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={progressPct}
@@ -171,7 +182,7 @@ export function CandidateSidebar({
             className="btn btn--primary sidebar-action-btn"
             onClick={onAnalyze}
           >
-            <Sparkles size={14} strokeWidth={1.85} aria-hidden="true" />
+            <AudioWaveform size={14} strokeWidth={1.9} aria-hidden="true" />
             <span>{t.sidebarFindSeams}</span>
           </button>
         ) : null}
@@ -206,9 +217,11 @@ export function CandidateSidebar({
                         {formatTime(candidate.start)} → {formatTime(candidate.end)}
                       </span>
                     </span>
-                    <span className={`candidate-confidence ${confidenceTier(conf)}`}>
-                      <i className="quality-dot" aria-hidden="true" />
-                      <span>{conf}%</span>
+                    <span
+                      className={`candidate-confidence ${confidenceTier(conf)}`}
+                      title={interpolate(t.sidebarMatchTitle, { score: conf })}
+                    >
+                      {conf}%
                     </span>
                   </div>
 
@@ -238,4 +251,4 @@ export function CandidateSidebar({
       )}
     </section>
   )
-}
+})

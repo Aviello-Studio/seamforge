@@ -13,7 +13,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.8.4"
+version = "0.9.0"
 edition = "2024"
 rust-version = "1.90"
 authors = ["Aviello Studio"]
@@ -40,3 +40,6 @@ codegen-units = 1
 panic = "abort"
 strip = true
 opt-level = 3
+
+[profile.release.package.serde_json]
+opt-level = "s"

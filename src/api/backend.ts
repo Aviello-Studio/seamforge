@@ -18,7 +18,7 @@ import type {
   WavFormat,
 } from './types'
 
-const BACKEND_ERROR_KINDS: ReadonlySet<BackendErrorKind> = new Set([
+const BACKEND_ERROR_KINDS: ReadonlySet<string> = new Set<BackendErrorKind>([
   'io',
   'decode',
   'noAudioLoaded',
@@ -30,7 +30,7 @@ const BACKEND_ERROR_KINDS: ReadonlySet<BackendErrorKind> = new Set([
 ])
 
 function isBackendErrorKind(value: string): value is BackendErrorKind {
-  return BACKEND_ERROR_KINDS.has(value as BackendErrorKind)
+  return BACKEND_ERROR_KINDS.has(value)
 }
 
 export interface ParsedBackendError {
@@ -83,7 +83,7 @@ export function isTauriRuntime(): boolean {
 
 // SeamForge is a desktop app: every backend operation must fail loudly outside the Tauri
 // runtime instead of silently no-oping, so UI states stay honest in unexpected contexts.
-export function requireTauriRuntime(operation: string): void {
+function requireTauriRuntime(operation: string): void {
   if (!isTauriRuntime()) {
     throw new Error(`SeamForge requires the desktop runtime for ${operation}`)
   }

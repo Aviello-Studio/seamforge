@@ -7,10 +7,10 @@
 **Find and export seamless musical loops — offline desktop studio** · *by **Aviello Studio***
 
 [![CI](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml/badge.svg)](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v0.8.4-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
+[![Release](https://img.shields.io/badge/Release-v0.9.0-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-5da3e0.svg)](LICENSE)
 
-**English** · [Русский](docs/README.ru.md) · [简体中文](docs/README.zh-CN.md) · [日本語](docs/README.ja.md) · [Español](docs/README.es.md) · [Deutsch](docs/README.de.md)
+**English** · [Русский](docs/README.ru.md) · [简体中文](docs/README.zh-CN.md) · [日本語](docs/README.ja.md) · [한국어](docs/README.ko.md) · [हिन्दी](docs/README.hi.md) · [Español](docs/README.es.md) · [Deutsch](docs/README.de.md)
 
 <br/>
 
@@ -42,9 +42,10 @@ flowchart LR
 
 Key design points:
 
-- **Multi-genre analysis.** Four modes (Auto / Rhythm / Vocal / Ambient) with automatic regime classification: metered, elastic rubato, and beatless/ambient material each take different search paths. Odd meters (`2/4`–`12/8`) and fractional BPM are first-class.
+- **Multi-genre analysis.** Four modes (Auto / Rhythm / Vocal / Ambient) with automatic regime classification: metered, elastic rubato, and beatless/ambient material each take different search paths. Odd meters (`2/4`–`12/8`) and fractional BPM are first-class. On 180 s stereo 44.1 kHz audio, full analysis completes in ~273 ms multithreaded (~1685 ms single-threaded/WASM).
 - **Vocal cut protection.** A cascaded SVAD detector (sub-bass-immune side estimate + HNR pitch + ΔMFCC trajectory + consonant mask) keeps splices out of the middle of words, with a **Cuts vocal** warning in the UI when a candidate is risky.
 - **Phase-coherent splices.** Joint boundary refinement with stereo phase alignment, plus a dual-band equal-power crossfade that keeps sub-bass (<150 Hz) on a constant-gain path to avoid low-end bumps.
+- **Flat split-pane studio UI.** Color-matched blue/amber boundaries linking the waveform editor and live Seam Scope oscilloscope, compact ranked loop rows, WCAG 2.2 AA accessibility, and 8 built-in UI languages (`EN`, `RU`, `ZH`, `JA`, `KO`, `HI`, `ES`, `DE`).
 - **Real-time audio engine.** Dedicated `cpal` output thread with lock-free state publication, gapless looping, 4 ms anti-click smoothing, and buffer reclamation kept off the real-time callback.
 - **Tiered decoding.** `symphonia` (+ Opus) → platform decoder (Windows Media Foundation / macOS `afconvert`) → optional system `ffmpeg`, all at the file's native sample rate with no resampling.
 
@@ -102,7 +103,6 @@ src-tauri/src/
 ├── playback/           # Dedicated real-time audio thread (cpal), lock-free state, gapless loop
 ├── runtime.rs          # AppState, cancellation slots, decode worker tracking & graceful shutdown
 ├── commands.rs         # Thin Tauri v2 IPC command handlers
-├── audio_io.rs         # Desktop audio I/O re-exports & decode roundtrip verification
 ├── lib.rs              # Tauri builder, window lifecycle & cross-file Rust/TS contract guard
 └── main.rs             # Desktop entry point
 
@@ -112,9 +112,9 @@ src-wasm/
 
 src/
 ├── api/                # Typed Tauri IPC bridge, structured error parser & native file dialogs
-├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, TrimModal, TitleBar (+ DOM tests)
+├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, ExportControls, TrimModal, ShortcutsDialog, TitleBar (+ DOM tests)
 ├── lib/
-│   ├── i18n/           # Modular 6-language catalogs (en, ru, zh, ja, es, de) + parity tests
+│   ├── i18n/           # Modular 8-language catalogs (en, ru, zh, ja, ko, hi, es, de) + parity tests
 │   └── ...             # Session, transport, shortcuts & status hooks, analysis helpers, Canvas/DOM utilities & tests
 └── styles/             # Modular CSS layers (tokens, primitives, per-panel, modals)
 

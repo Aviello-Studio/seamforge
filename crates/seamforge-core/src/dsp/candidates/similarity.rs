@@ -18,17 +18,67 @@ pub(super) struct SuperFrame {
     pub(super) onset: f32,
 }
 
+pub(super) struct SymMatrix {
+    n: usize,
+    data: Vec<f32>,
+}
+
+impl SymMatrix {
+    pub(super) fn build(n: usize, cell: impl Fn(usize, usize) -> f32 + Sync) -> Self {
+        if n == 0 {
+            return Self {
+                n: 0,
+                data: Vec::new(),
+            };
+        }
+        let mut data = vec![0.0f32; n * n];
+        data.par_chunks_mut(n).enumerate().for_each(|(i, row)| {
+            row[i] = 1.0;
+            for (offset, slot) in row[i + 1..].iter_mut().enumerate() {
+                *slot = cell(i, i + 1 + offset);
+            }
+        });
+        for i in 0..n {
+            let row_off = i * n;
+            for j in (i + 1)..n {
+                data[j * n + i] = data[row_off + j];
+            }
+        }
+        Self { n, data }
+    }
+
+    #[inline]
+    pub(super) fn dim(&self) -> usize {
+        self.n
+    }
+
+    #[inline]
+    pub(super) fn get(&self, i: usize, j: usize) -> f32 {
+        self.data[i * self.n + j]
+    }
+}
+
 #[inline]
 pub(super) fn rms_distance(a: &[f32], b: &[f32]) -> f64 {
     debug_assert_eq!(a.len(), b.len());
-    let sq: f64 = a
-        .iter()
-        .zip(b.iter())
-        .map(|(&x, &y)| {
-            let d = (x - y) as f64;
-            d * d
-        })
-        .sum();
+    let (mut s0, mut s1, mut s2, mut s3) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    let (a_chunks, a_rem) = a.as_chunks::<4>();
+    let (b_chunks, b_rem) = b.as_chunks::<4>();
+    for (ca, cb) in a_chunks.iter().zip(b_chunks.iter()) {
+        let d0 = (ca[0] - cb[0]) as f64;
+        let d1 = (ca[1] - cb[1]) as f64;
+        let d2 = (ca[2] - cb[2]) as f64;
+        let d3 = (ca[3] - cb[3]) as f64;
+        s0 += d0 * d0;
+        s1 += d1 * d1;
+        s2 += d2 * d2;
+        s3 += d3 * d3;
+    }
+    let mut sq = (s0 + s1) + (s2 + s3);
+    for (&x, &y) in a_rem.iter().zip(b_rem.iter()) {
+        let d = (x - y) as f64;
+        sq += d * d;
+    }
     (sq / a.len() as f64).sqrt()
 }
 
@@ -86,40 +136,26 @@ pub(super) fn superframe_similarity(a: &SuperFrame, b: &SuperFrame) -> f64 {
     (0.30 * h + 0.22 * m + 0.08 * dm + 0.12 * c + 0.12 * lb + 0.10 * e + 0.06 * sb).clamp(0.0, 1.0)
 }
 
-pub(super) fn build_recurrence_matrix(beats: &[BeatFeature]) -> Vec<Vec<f32>> {
-    let n = beats.len();
-    (0..n)
-        .into_par_iter()
-        .map(|i| {
-            let mut row = vec![0.0f32; n];
-            for j in 0..n {
-                if i == j {
-                    row[j] = 1.0;
-                } else {
-                    let h = chroma_cosine(&beats[i].chroma, &beats[j].chroma);
-                    let t = timbre_similarity(&beats[i], &beats[j]);
-                    let dm = delta_mfcc_similarity(&beats[i].delta_mfcc, &beats[j].delta_mfcc);
-                    let e = energy_similarity(beats[i].rms_db, beats[j].rms_db);
-                    let sb = sub_bass_similarity(beats[i].sub_bass_db, beats[j].sub_bass_db);
-                    let v = (1.0 - (beats[i].vocal_level - beats[j].vocal_level).abs() as f64)
-                        .clamp(0.0, 1.0);
-                    row[j] =
-                        (0.32 * h + 0.28 * t + 0.10 * dm + 0.12 * e + 0.10 * sb + 0.08 * v) as f32;
-                }
-            }
-            row
-        })
-        .collect()
+pub(super) fn build_recurrence_matrix(beats: &[BeatFeature]) -> SymMatrix {
+    SymMatrix::build(beats.len(), |i, j| {
+        let h = chroma_cosine(&beats[i].chroma, &beats[j].chroma);
+        let t = timbre_similarity(&beats[i], &beats[j]);
+        let dm = delta_mfcc_similarity(&beats[i].delta_mfcc, &beats[j].delta_mfcc);
+        let e = energy_similarity(beats[i].rms_db, beats[j].rms_db);
+        let sb = sub_bass_similarity(beats[i].sub_bass_db, beats[j].sub_bass_db);
+        let v = (1.0 - (beats[i].vocal_level - beats[j].vocal_level).abs() as f64).clamp(0.0, 1.0);
+        (0.32 * h + 0.28 * t + 0.10 * dm + 0.12 * e + 0.10 * sb + 0.08 * v) as f32
+    })
 }
 
 pub(super) fn recurrence_path_score_weighted(
-    matrix: &[Vec<f32>],
+    matrix: &SymMatrix,
     a: usize,
     b: usize,
     span: usize,
     pre_weight: f64,
 ) -> f64 {
-    let n = matrix.len();
+    let n = matrix.dim();
     if n == 0 || a >= n || b >= n {
         return 0.0;
     }
@@ -133,7 +169,7 @@ pub(super) fn recurrence_path_score_weighted(
         if ia >= 0 && ib >= 0 && (ia as usize) < n && (ib as usize) < n {
             let base_w = 1.0 - (k.abs() as f64) / (half as f64 + 1.5);
             let w = if k < 0 { base_w * pre_weight } else { base_w };
-            weighted_sum += matrix[ia as usize][ib as usize] as f64 * w;
+            weighted_sum += matrix.get(ia as usize, ib as usize) as f64 * w;
             weight_total += w;
         }
     }
@@ -141,7 +177,7 @@ pub(super) fn recurrence_path_score_weighted(
     if weight_total > 1e-9 {
         (weighted_sum / weight_total).clamp(0.0, 1.0)
     } else {
-        matrix[a][b] as f64
+        matrix.get(a, b) as f64
     }
 }
 

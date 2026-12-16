@@ -7,13 +7,13 @@
 **シームレスな音楽オーディオループを作るための高精度デスクトップスタジオ** · *by **Aviello Studio***
 
 [![CI](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml/badge.svg)](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v0.8.4-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
+[![Release](https://img.shields.io/badge/Release-v0.9.0-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-5da3e0.svg)](../LICENSE)
 ![Platform: Windows · macOS · Linux](https://img.shields.io/badge/Platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-272b33.svg)
 ![Stack: Tauri v2 + Rust](https://img.shields.io/badge/Stack-Tauri%20v2%20%2B%20Rust-191c21.svg)
-![Languages: 6](https://img.shields.io/badge/Languages-6-4ecb8d.svg)
+![Languages: 8](https://img.shields.io/badge/Languages-8-4ecb8d.svg)
 
-[English](../README.md) · [Русский](README.ru.md) · [简体中文](README.zh-CN.md) · **日本語** · [Español](README.es.md) · [Deutsch](README.de.md)
+[English](../README.md) · [Русский](README.ru.md) · [简体中文](README.zh-CN.md) · **日本語** · [한국어](README.ko.md) · [हिन्दी](README.hi.md) · [Español](README.es.md) · [Deutsch](README.de.md)
 
 オフライン Rust DSP · ゲーム向け WAV ループタグ & イントロ+ループ書き出し · Windows / macOS / Linux · 8.37 MB ポータブル EXE
 
@@ -27,13 +27,13 @@
 
 ## 概要
 
-**SeamForge v0.8** は、音声・動画ファイル内のリズム・ボーカル・オーケストラ・アンビエント音源から音楽的に自然なループ境界を自動検出し、継ぎ目のステレオ位相を精密に整合、リアルタイムのオシロスコープで視覚化しながら、ゲームエンジン向けループマーカー（`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`）や `イントロ + ループ` 分割 WAV を元のサンプルレートのまま書き出せるデスクトップスタジオです。**Windows・macOS・Linux** で完全オフライン動作し、6 言語 UI を標準搭載しています。
+**SeamForge v0.9** は、音声・動画ファイル内のリズム・ボーカル・オーケストラ・アンビエント音源から音楽的に自然なループ境界を自動検出し、継ぎ目のステレオ位相を精密に整合、リアルタイムのオシロスコープで視覚化しながら、ゲームエンジン向けループマーカー（`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`）や `イントロ + ループ` 分割 WAV を元のサンプルレートのまま書き出せるデスクトップスタジオです。**Windows・macOS・Linux** で完全オフライン動作し、8 言語 UI を標準搭載しています。
 
-**Tauri v2 + Rust** で構築されており（Chromium を同梱せず OS 標準の WebView2/WebKit を利用）、Windows ポータブル版は **8.37 MB**（ZIP 版は `3.50 MB`）と軽量で、`hop = 512`（44.1 kHz で `11.6 ms`）のマルチスレッド Rust STFT パイプラインで解析を行います。
+**Tauri v2 + Rust** で構築されており（Chromium を同梱せず OS 標準の WebView2/WebKit を利用）、Windows ポータブル版は **8.37 MB**（ZIP 版は `3.50 MB`）と軽量で、高速化された `hop = 512`（44.1 kHz で `11.6 ms`）のマルチスレッド Rust STFT パイプラインは 180 秒のステレオ 44.1 kHz 音源を約 `273 ms`（シングルスレッド/WASM で約 `1685 ms`）で解析します。
 
 <div align="center">
 
-![SeamForge v0.8 容量比較および Rust DSP 性能](comparison-chart.svg)
+![SeamForge v0.9 容量比較および Rust DSP 性能](comparison-chart.svg)
 
 </div>
 
@@ -41,15 +41,15 @@
 
 ## 機能比較
 
-| 項目 | **SeamForge v0.8** | REAPER | PyMusicLooper | Audacity |
+| 項目 | **SeamForge v0.9** | REAPER | PyMusicLooper | Audacity |
 | :--- | :--- | :--- | :--- | :--- |
 | **構成・サイズ** | Tauri v2 + Rust（`8.37 MB` 単体 EXE、`3.50 MB` ZIP、OS WebView2 利用、macOS / Linux 対応、MIT） | ネイティブ C++ DAW（`約 70 MB` インストール、商用ライセンス `$60` 割引 / `$225` 商用） | Python CLI / 任意 TUI（Python + NumPy/SciPy/librosa が必要、MIT） | C++ / wxWidgets（`約 120 MB` インストール、GPL） |
-| **DSP 解析エンジン** | マルチスレッド Rust（`rustfft` + `rayon`）、`11.6 ms` ステップ（`hop=512`）、自動 / リズム / ボーカル / アンビエント対応 | フル機能マルチトラック DAW エンジン（FX・ReaScript・JSFX、ループ編集は手動） | Python による音楽ループ・オンセット解析（`librosa` / SciPy） | 汎用オーディオ編集（ループ点は手動探索） |
+| **DSP 解析エンジン** | マルチスレッド Rust（`rustfft` + `rayon`）、`11.6 ms` ステップ（`hop=512`）、180 秒ステレオ約 `273 ms`、自動 / リズム / ボーカル / アンビエント対応 | フル機能マルチトラック DAW エンジン（FX・ReaScript・JSFX、ループ編集は手動） | Python による音楽ループ・オンセット解析（`librosa` / SciPy） | 汎用オーディオ編集（ループ点は手動探索） |
 | **音楽ループ自動検出** | 最大 8 件のコンパクト候補（単一品質スコア + ボーカル切断防止 + 変拍子 `2/4`–`12/8`・自由テンポ/ビートレス対応） | DAW タイムライン・マーカー・リージョン・グリッド吸着による手動ループ編集 | 高精度な自動音楽ループ検出 | 手動選択（ビート／クロマ再帰行列のランキングなし） |
-| **シーム・オシロスコープ** | ゾーン表示付きライブシームグラフ・クロスフェード曲線・折りたたみ式微調整（±1/±10 ms、最大 `1200 ms`） | 編集可能なクロスフェード曲線付きマルチトラック波形（リアルタイム終端/始端重ね合わせなし） | ターミナル CLI 中心（オシロスコープ編集 UI なし） | 波形タイムライン（リアルタイム位相重ね合わせなし） |
+| **シーム・オシロスコープ** | フラットな分割 DAW UI（波形とシームスコープを青・アンバーで対応付け）、ライブクロスフェード曲線・折りたたみ式微調整（±1/±10 ms、最大 `1200 ms`） | 編集可能なクロスフェード曲線付きマルチトラック波形（リアルタイム終端/始端重ね合わせなし） | ターミナル CLI 中心（オシロスコープ編集 UI なし） | 波形タイムライン（リアルタイム位相重ね合わせなし） |
 | **動画からの直接音声抽出** | `symphonia`（`symphonia-opus` 含む）+ WMF（Windows）/ CoreAudio `afconvert`（macOS）+ 任意 `ffmpeg` | FFmpeg / VLC / OS メディアバックエンド経由の動画・音声デコード | 音声中心の CLI（外部デコーダバックエンド依存） | 多くの動画形式には別途 FFmpeg ライブラリが必要 |
 | **再生と書き出し** | ギャップレス WASAPI / CoreAudio / ALSA（`cpal`）、`16/24/32-bit float` WAV + `smpl`+`ICMT`（`LOOPSTART`）タグ + 分割 `イントロ + ループ` | マルチトラック DAW 再生と多形式レンダリング（WAV/FLAC/MP3/OGG + cue/リージョンマーカー） | Python 音声ライブラリ経由で再生・書き出し | マルチトラック編集・各種書き出し |
-| **UI 言語** | 6 言語内蔵（`EN`、`RU`、`ZH`、`JA`、`ES`、`DE`） | 英語 + コミュニティ言語パック | 英語 CLI | 多言語デスクトップ UI |
+| **UI 言語** | 8 言語内蔵（`EN`、`RU`、`ZH`、`JA`、`KO`、`HI`、`ES`、`DE`） | 英語 + コミュニティ言語パック | 英語 CLI | 多言語デスクトップ UI |
 
 ---
 
@@ -94,8 +94,8 @@ flowchart LR
     - **イントロ + ループ（2 ファイル分割）**（`-intro.wav` + `-loop.wav`）: Unreal Engine の標準 `SoundWave`、Wwise Interactive Music、Unity 圧縮クリップ、RPG ツクール系の OGG ワークフローに推奨。
 - **クロスプラットフォーム対応（Windows・macOS・Linux）**
   - WASAPI / CoreAudio / ALSA ネイティブ音声出力、macOS 標準 `afconvert` フォールバック、3 OS 自動 CI・リリースビルドに対応（詳細は [CROSS_PLATFORM.md](CROSS_PLATFORM.md)）。
-- **6 言語の UI を標準搭載**
-  - English、Русский、简体中文、日本語、Español、Deutsch をアプリ内で即時切替可能。
+- **8 言語の UI を標準搭載**
+  - English、Русский、简体中文、日本語、한국어、हिन्दी、Español、Deutsch をアプリ内で即時切替可能（WCAG 2.2 AA アクセシビリティ対応）。
 
 ---
 
@@ -126,8 +126,10 @@ flowchart LR
 | `S` | 継ぎ目を試聴（ループ終端の 2.5 秒前へ移動） |
 | `M` | モニター音声のミュート / 解除 |
 | `1–8` | 検出されたループ候補を切り替え |
-| `Ctrl+O` | 音声または動画ファイルを開く |
-| `Ctrl+S` | シームレス WAV を書き出し |
+| `Ctrl+O`（`Cmd+O`） | 音声または動画ファイルを開く |
+| `Ctrl+S`（`Cmd+S`） | シームレス WAV を書き出し |
+| `?` | ショートカット一覧ダイアログを開く / 閉じる |
+| 波形上をドラッグ | 新しいループ範囲を選択（単クリックでシーク） |
 | `マウスホイール` | 波形の拡大・縮小 |
 | `Shift + ホイール` | 拡大時の水平スクロール |
 
@@ -140,22 +142,22 @@ crates/seamforge-core/
 └── src/                # 共通 Pure-Rust MIR DSP エンジン、WAV/RIFF smpl エンコーダ & 型付きエラー
 
 src-tauri/src/
-├── decode/             # Symphonia + Opus、Windows Media Foundation、macOS afconvert & ffmpeg デコード
+├── decode/             # Symphonia + Opus、Windows Media Foundation、macOS afconvert、ffmpeg & サブプロセス保護
 ├── playback/           # 専用 WASAPI / CoreAudio / ALSA スレッド（cpal）、ロックフリー状態同期、ギャップレス再生
-├── platform_decode.rs  # サブプロセスタイムアウト制御 & 一時ファイル RAII ガード
-├── audio_io.rs         # デスクトップ音声 I/O 再エクスポート & デコード往復検証
-├── lib.rs              # Tauri v2 IPC コマンド、セッション管理、解析キャンセル、安全な終了処理
+├── runtime.rs          # AppState、解析キャンセル、デコードワーカー管理 & 安全な終了処理
+├── commands.rs         # 薄い Tauri v2 IPC コマンドハンドラ
+├── lib.rs              # Tauri ビルダー、ウィンドウ制御 & クロスファイル Rust/TS 契約検証
 └── main.rs             # デスクトップエントリポイント
 
 src-wasm/
 ├── Cargo.toml          # WebAssembly ターゲット（wasm-bindgen + seamforge-core / rustfft wasm_simd）
-└── src/                # Web Worker 用 WASM バインディング & seamforge-core ベースのメモリ内 WAV 書き出し
+└── src/                # seamforge-core::session を用いた Web Worker 用 WASM バインディング
 
 src/
 ├── api/                # 型付き Tauri IPC ブリッジ、構造化エラー解析 & ネイティブファイルダイアログ
-├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, TrimModal, TitleBar（+ DOM テスト）
+├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, ExportControls, TrimModal, ShortcutsDialog, TitleBar（+ DOM テスト）
 ├── lib/
-│   ├── i18n/           # 6言語の分割翻訳カタログ（en, ru, zh, ja, es, de）+ キー整合性テスト
+│   ├── i18n/           # 8言語の分割翻訳カタログ（en, ru, zh, ja, ko, hi, es, de）+ キー整合性テスト
 │   └── ...             # セッション/テーマフック、解析ヘルパー、Canvas/DOM ユーティリティ & ユニットテスト
 └── styles/             # モジュール分割 CSS レイヤー（tokens, primitives, per-panel, modals）
 

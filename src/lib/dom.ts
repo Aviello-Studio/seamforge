@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 
 const NON_TEXT_INPUT_TYPES = new Set([
   'range',
@@ -20,36 +20,137 @@ const FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(', ')
 
+const INTERACTIVE_SPACE_SELECTOR = [
+  'button',
+  'select',
+  'a[href]',
+  'summary',
+  'input[type="button"]',
+  'input[type="submit"]',
+  'input[type="reset"]',
+  'input[type="checkbox"]',
+  'input[type="radio"]',
+  '[role="radio"]',
+  '[role="menuitem"]',
+  '[role="option"]',
+  '[role="checkbox"]',
+  '[role="switch"]',
+].join(', ')
+
 export function isTextEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false
   if (target.isContentEditable || target.tagName === 'TEXTAREA') return true
-  if (target.tagName === 'INPUT') {
-    return !NON_TEXT_INPUT_TYPES.has((target as HTMLInputElement).type.toLowerCase())
+  if (target instanceof HTMLInputElement) {
+    return !NON_TEXT_INPUT_TYPES.has(target.type.toLowerCase())
   }
   return false
 }
 
-export function useElementSize(ref: RefObject<HTMLElement | null>): { width: number; height: number } {
-  const [size, setSize] = useState({ width: 0, height: 0 })
+export function isInteractiveSpaceTarget(target: EventTarget | null): boolean {
+  const element =
+    target instanceof Element ? target : target instanceof Node ? target.parentElement : null
+  if (!element) return false
+  return element.closest(INTERACTIVE_SPACE_SELECTOR) !== null
+}
+
+export interface ElementSize {
+  width: number
+  height: number
+  dpr: number
+}
+
+function readClampedDpr(): number {
+  if (typeof window === 'undefined') return 1
+  return Math.min(window.devicePixelRatio || 1, 2)
+}
+
+export function useElementSize(ref: RefObject<HTMLElement | null>): ElementSize {
+  const [size, setSize] = useState<ElementSize>(() => ({
+    width: 0,
+    height: 0,
+    dpr: readClampedDpr(),
+  }))
 
   useEffect(() => {
     const el = ref.current
     if (!el) return
 
-    const update = () => {
-      const rect = el.getBoundingClientRect()
-      const width = Math.max(0, Math.round(rect.width))
-      const height = Math.max(0, Math.round(rect.height))
-      setSize((prev) => (prev.width === width && prev.height === height ? prev : { width, height }))
+    const applySize = (rawWidth: number, rawHeight: number) => {
+      const width = Math.max(0, Math.round(rawWidth))
+      const height = Math.max(0, Math.round(rawHeight))
+      const dpr = readClampedDpr()
+      setSize((prev) =>
+        prev.width === width && prev.height === height && prev.dpr === dpr
+          ? prev
+          : { width, height, dpr },
+      )
     }
 
-    update()
-    const observer = new ResizeObserver(update)
+    const initialRect = el.getBoundingClientRect()
+    applySize(initialRect.width, initialRect.height)
+
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[entries.length - 1]
+      if (entry) {
+        applySize(entry.contentRect.width, entry.contentRect.height)
+      }
+    })
     observer.observe(el)
-    return () => observer.disconnect()
+
+    let active = true
+    let cleanupDpr: (() => void) | null = null
+    const observeDpr = () => {
+      if (!active || typeof window.matchMedia !== 'function') return
+      const currentDpr = window.devicePixelRatio || 1
+      const mql = window.matchMedia(`(resolution: ${currentDpr}dppx)`)
+      if (typeof mql.addEventListener !== 'function') return
+      const onChange = () => {
+        mql.removeEventListener('change', onChange)
+        cleanupDpr = null
+        const nextDpr = readClampedDpr()
+        setSize((prev) => (prev.dpr === nextDpr ? prev : { ...prev, dpr: nextDpr }))
+        observeDpr()
+      }
+      mql.addEventListener('change', onChange)
+      cleanupDpr = () => mql.removeEventListener('change', onChange)
+    }
+    observeDpr()
+
+    return () => {
+      active = false
+      observer.disconnect()
+      cleanupDpr?.()
+    }
   }, [ref])
 
   return size
+}
+
+export function useRafCoalesced(callback: () => void): () => void {
+  const callbackRef = useRef(callback)
+  callbackRef.current = callback
+  const rafIdRef = useRef<number | null>(null)
+
+  const cancel = useCallback(() => {
+    if (rafIdRef.current !== null) {
+      window.cancelAnimationFrame(rafIdRef.current)
+      rafIdRef.current = null
+    }
+  }, [])
+
+  useEffect(() => cancel, [cancel])
+
+  return useCallback(() => {
+    if (rafIdRef.current !== null) return
+    if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+      callbackRef.current()
+      return
+    }
+    rafIdRef.current = window.requestAnimationFrame(() => {
+      rafIdRef.current = null
+      callbackRef.current()
+    })
+  }, [])
 }
 
 function getFocusableElements(container: HTMLElement): HTMLElement[] {
@@ -117,7 +218,8 @@ export function useModalFocusTrap(
       }
       const first = focusables[0]
       const last = focusables[focusables.length - 1]
-      const activeEl = document.activeElement as HTMLElement | null
+      const activeEl =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null
 
       if (event.shiftKey) {
         if (!activeEl || !container.contains(activeEl) || activeEl === first) {

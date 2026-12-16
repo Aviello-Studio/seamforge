@@ -7,13 +7,13 @@
 **专为无缝音乐循环打造的高精度桌面音频工作室** · *由 **Aviello Studio** 打造*
 
 [![CI](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml/badge.svg)](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v0.8.4-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
+[![Release](https://img.shields.io/badge/Release-v0.9.0-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-5da3e0.svg)](../LICENSE)
 ![Platform: Windows · macOS · Linux](https://img.shields.io/badge/Platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-272b33.svg)
 ![Stack: Tauri v2 + Rust](https://img.shields.io/badge/Stack-Tauri%20v2%20%2B%20Rust-191c21.svg)
-![Languages: 6](https://img.shields.io/badge/Languages-6-4ecb8d.svg)
+![Languages: 8](https://img.shields.io/badge/Languages-8-4ecb8d.svg)
 
-[English](../README.md) · [Русский](README.ru.md) · **简体中文** · [日本語](README.ja.md) · [Español](README.es.md) · [Deutsch](README.de.md)
+[English](../README.md) · [Русский](README.ru.md) · **简体中文** · [日本語](README.ja.md) · [한국어](README.ko.md) · [हिन्दी](README.hi.md) · [Español](README.es.md) · [Deutsch](README.de.md)
 
 离线多线程 Rust DSP · 游戏引擎 WAV 循环标签与前奏+循环导出 · Windows / macOS / Linux · 8.37 MB 便携版 EXE
 
@@ -27,13 +27,13 @@
 
 ## 项目简介
 
-**SeamForge v0.8** 可在音频与视频文件的节奏、人声、管弦乐及氛围素材中自动定位音乐结构契合的循环边界，在切点处对齐立体声相位，提供实时接缝示波器视图，并以原始采样率导出带有游戏引擎循环标记（`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`）的 WAV 文件或拆分的 `前奏 + 循环` 音轨——在 **Windows、macOS 与 Linux** 上完全离线运行，内置 6 种界面语言。
+**SeamForge v0.9** 可在音频与视频文件的节奏、人声、管弦乐及氛围素材中自动定位音乐结构契合的循环边界，在切点处对齐立体声相位，提供实时接缝示波器视图，并以原始采样率导出带有游戏引擎循环标记（`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`）的 WAV 文件或拆分的 `前奏 + 循环` 音轨——在 **Windows、macOS 与 Linux** 上完全离线运行，内置 8 种界面语言。
 
-基于 **Tauri v2 + Rust** 构建（直接调用系统内置 WebView2/WebKit，无需打包 Chromium），Windows 便携版仅 **8.37 MB**（ZIP 压缩包 `3.50 MB`），并以 `hop = 512`（44.1 kHz 下为 `11.6 ms`）运行多线程 Rust STFT 分析管线。
+基于 **Tauri v2 + Rust** 构建（直接调用系统内置 WebView2/WebKit，无需打包 Chromium），Windows 便携版仅 **8.37 MB**（ZIP 压缩包 `3.50 MB`），并以 `hop = 512`（44.1 kHz 下为 `11.6 ms`）运行加速的多线程 Rust STFT 分析管线（180 秒 44.1 kHz 立体声音频多线程约 `273 ms`，单线程/WASM 约 `1685 ms`）。
 
 <div align="center">
 
-![SeamForge v0.8 体积对比与 Rust DSP 性能](comparison-chart.svg)
+![SeamForge v0.9 体积对比与 Rust DSP 性能](comparison-chart.svg)
 
 </div>
 
@@ -41,15 +41,15 @@
 
 ## 工具对比
 
-| 特性 | **SeamForge v0.8** | REAPER | PyMusicLooper | Audacity |
+| 特性 | **SeamForge v0.9** | REAPER | PyMusicLooper | Audacity |
 | :--- | :--- | :--- | :--- | :--- |
 | **技术栈与体积** | Tauri v2 + Rust（`8.37 MB` 单文件 EXE，`3.50 MB` ZIP；系统 WebView2；macOS / Linux；MIT） | 原生 C++ DAW（约 `70 MB` 安装体积；商业授权：优惠版 `$60` / 商业版 `$225`） | Python CLI / 可选 TUI（需 Python + NumPy/SciPy/librosa；MIT） | C++ / wxWidgets（`~120 MB` 桌面安装包；GPL） |
-| **DSP 分析引擎** | 多线程 Rust（`rustfft` + `rayon`），`11.6 ms` 步长（`hop=512`），自动 / 节奏 / 人声 / 氛围多流派引擎 | 完整多轨 DAW 音频引擎（实时效果器、ReaScript、JSFX；手动循环剪辑） | Python 音乐循环与起音分析（`librosa` / SciPy） | 通用音频编辑（需手动寻找循环点） |
+| **DSP 分析引擎** | 多线程 Rust（`rustfft` + `rayon`），`11.6 ms` 步长（`hop=512`），180 秒立体声约 `273 ms`，自动 / 节奏 / 人声 / 氛围多流派引擎 | 完整多轨 DAW 音频引擎（实时效果器、ReaScript、JSFX；手动循环剪辑） | Python 音乐循环与起音分析（`librosa` / SciPy） | 通用音频编辑（需手动寻找循环点） |
 | **自动音乐循环查找** | 最多 8 个紧凑排序候选（单一综合质量分 + 人声防切断 + 多拍号 `2/4`–`12/8` 与自由/无节拍支持） | 依托 DAW 时间轴、标记、区域与网格吸附进行手动循环剪辑 | 强大的自动音乐循环查找能力 | 手动选区（无节拍/色度自相似矩阵排名） |
-| **可视化接缝示波器** | 带区域标注的实时接缝波形图与交叉淡化曲线 + 可折叠精细调节（±1/±10 ms，最长 `1200 ms`） | 多轨波形时间轴与可编辑交叉淡化曲线（无首尾接缝实时相位叠加） | 终端命令行工作流（无示波器接缝编辑器） | 波形时间轴（无实时接缝相位叠加） |
+| **可视化接缝示波器** | 扁平分屏 DAW 界面，蓝/琥珀配色同步波形与接缝示波器边界、实时交叉淡化曲线 + 可折叠精细调节（±1/±10 ms，最长 `1200 ms`） | 多轨波形时间轴与可编辑交叉淡化曲线（无首尾接缝实时相位叠加） | 终端命令行工作流（无示波器接缝编辑器） | 波形时间轴（无实时接缝相位叠加） |
 | **视频直出音频** | 原生 `symphonia`（含 `symphonia-opus`）+ WMF（Windows）/ CoreAudio `afconvert`（macOS）+ 可选 `ffmpeg` | 通过 FFmpeg / VLC / 系统媒体后端解码音视频 | 偏重音频的 CLI（依赖外部解码后端） | 多数视频容器需额外安装 FFmpeg 库 |
 | **播放与导出** | 无缝 WASAPI / CoreAudio / ALSA（`cpal`），`16/24/32-bit float` WAV + `smpl`+`ICMT`（`LOOPSTART`）标签 + 拆分 `前奏 + 循环` | 完整多轨 DAW 播放与多格式渲染导出（WAV/FLAC/MP3/OGG + cue/区域标记） | 通过 Python 音频库进行预览与导出 | 完整多轨编辑与多格式导出 |
-| **界面语言** | 内置 6 种（`EN`、`RU`、`ZH`、`JA`、`ES`、`DE`） | 英文内置 + 社区语言包 | 英文 CLI | 多语言桌面界面 |
+| **界面语言** | 内置 8 种（`EN`、`RU`、`ZH`、`JA`、`KO`、`HI`、`ES`、`DE`） | 英文内置 + 社区语言包 | 英文 CLI | 多语言桌面界面 |
 
 ---
 
@@ -94,8 +94,8 @@ flowchart LR
     - **前奏 + 循环（2 个文件）**（`-intro.wav` + `-loop.wav`）: 推荐用于 Unreal Engine 基础 `SoundWave`、Wwise Interactive Music、Unity 压缩音频片段与 RPG Maker OGG 工作流。
 - **跨平台桌面支持（Windows、macOS 与 Linux）**
   - 原生 WASAPI / CoreAudio / ALSA 音频输出、macOS CoreAudio `afconvert` 回退解码，以及覆盖三大系统的自动化 CI 与发行构建（详见 [CROSS_PLATFORM.md](CROSS_PLATFORM.md)）。
-- **内置 6 种界面语言**
-  - 即时切换 English、Русский、简体中文、日本語、Español 与 Deutsch。
+- **内置 8 种界面语言**
+  - 即时切换 English、Русский、简体中文、日本語、한국어、हिन्दी、Español 与 Deutsch（符合 WCAG 2.2 AA 无障碍标准）。
 
 ---
 
@@ -126,8 +126,10 @@ flowchart LR
 | `S` | 试听接缝（跳转至循环结尾前 2.5 秒） |
 | `M` | 静音 / 取消监听静音 |
 | `1–8` | 在排序后的循环候选点之间切换 |
-| `Ctrl+O` | 打开音频或视频文件 |
-| `Ctrl+S` | 导出无缝 WAV 文件 |
+| `Ctrl+O`（`Cmd+O`） | 打开音频或视频文件 |
+| `Ctrl+S`（`Cmd+S`） | 导出无缝 WAV 文件 |
+| `?` | 打开 / 关闭快捷键说明对话框 |
+| 在波形上拖动 | 框选新的循环区间（单击定位播放头） |
 | `鼠标滚轮` | 放大 / 缩小波形视图 |
 | `Shift + 滚轮` | 放大状态下水平滚动波形 |
 
@@ -140,22 +142,22 @@ crates/seamforge-core/
 └── src/                # 共享纯 Rust MIR DSP 引擎、WAV/RIFF smpl 编码器与类型化错误定义
 
 src-tauri/src/
-├── decode/             # Symphonia + Opus、Windows Media Foundation、macOS afconvert 与 ffmpeg 解码
+├── decode/             # Symphonia + Opus、Windows Media Foundation、macOS afconvert、ffmpeg 与子进程防护
 ├── playback/           # 独立 WASAPI / CoreAudio / ALSA 音频线程（cpal）、无锁状态同步、无缝循环
-├── platform_decode.rs  # 子进程超时控制与临时文件 RAII 守护
-├── audio_io.rs         # 桌面端音频 I/O 重导出与解码往返测试
-├── lib.rs              # Tauri v2 IPC 命令、会话生命周期、分析取消与优雅退出
+├── runtime.rs          # AppState、取消槽、解码任务追踪与优雅退出
+├── commands.rs         # 轻量 Tauri v2 IPC 命令处理器
+├── lib.rs              # Tauri 构建器、窗口生命周期与跨文件 Rust/TS 契约校验
 └── main.rs             # 桌面端程序入口
 
 src-wasm/
 ├── Cargo.toml          # WebAssembly 构建目标（wasm-bindgen + seamforge-core / rustfft wasm_simd）
-└── src/                # Web Worker WASM 绑定与基于 seamforge-core 的内存 WAV 导出
+└── src/                # 基于 seamforge-core::session 的 Web Worker WASM 绑定
 
 src/
 ├── api/                # 类型化 Tauri IPC 桥接、结构化错误解析与系统原生文件对话框
-├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, TrimModal, TitleBar（含 DOM 测试）
+├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, ExportControls, TrimModal, ShortcutsDialog, TitleBar（含 DOM 测试）
 ├── lib/
-│   ├── i18n/           # 模块化 6 语言词典（en, ru, zh, ja, es, de）+ 键值一致性测试
+│   ├── i18n/           # 模块化 8 语言词典（en, ru, zh, ja, ko, hi, es, de）+ 键值一致性测试
 │   └── ...             # 会话/主题 Hook、分析辅助函数、Canvas/DOM 工具与单元测试
 └── styles/             # 模块化 CSS 分层（tokens, primitives, per-panel, modals）
 

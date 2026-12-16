@@ -88,15 +88,9 @@ impl CancelSlot {
 }
 
 #[derive(Default)]
-struct DecodeTrackerState {
-    active: Option<Arc<AtomicBool>>,
-    active_workers: usize,
-    closed: bool,
-}
-
-#[derive(Default)]
 pub(crate) struct DecodeTracker {
-    state: Mutex<DecodeTrackerState>,
+    cancel_slot: CancelSlot,
+    active_workers: Mutex<usize>,
     idle_cv: Condvar,
 }
 
@@ -107,16 +101,10 @@ pub(crate) struct DecodeWorkerGuard {
 
 impl Drop for DecodeWorkerGuard {
     fn drop(&mut self) {
-        let mut guard = lock_or_recover(&self.tracker.state);
-        if guard
-            .active
-            .as_ref()
-            .is_some_and(|cur| Arc::ptr_eq(cur, &self.token))
-        {
-            guard.active = None;
-        }
-        guard.active_workers = guard.active_workers.saturating_sub(1);
-        if guard.active_workers == 0 {
+        self.tracker.cancel_slot.finish_token(&self.token);
+        let mut active_workers = lock_or_recover(&self.tracker.active_workers);
+        *active_workers = active_workers.saturating_sub(1);
+        if *active_workers == 0 {
             self.tracker.idle_cv.notify_all();
         }
     }
@@ -124,18 +112,11 @@ impl Drop for DecodeWorkerGuard {
 
 impl DecodeTracker {
     pub(crate) fn begin(self: &Arc<Self>) -> (Arc<AtomicBool>, DecodeWorkerGuard) {
-        let mut guard = lock_or_recover(&self.state);
-        guard.active_workers += 1;
-        let token = if guard.closed {
-            Arc::new(AtomicBool::new(true))
-        } else {
-            let next = Arc::new(AtomicBool::new(false));
-            if let Some(prev) = guard.active.replace(Arc::clone(&next)) {
-                prev.store(true, Ordering::Release);
-            }
-            next
-        };
-        drop(guard);
+        {
+            let mut active_workers = lock_or_recover(&self.active_workers);
+            *active_workers += 1;
+        }
+        let token = self.cancel_slot.next_token();
 
         let worker_guard = DecodeWorkerGuard {
             tracker: Arc::clone(self),
@@ -145,21 +126,15 @@ impl DecodeTracker {
     }
 
     pub(crate) fn cancel_current(&self) {
-        let mut guard = lock_or_recover(&self.state);
-        if let Some(token) = guard.active.take() {
-            token.store(true, Ordering::Release);
-        }
+        self.cancel_slot.cancel_current();
     }
 
     pub(crate) fn shutdown(&self, wait_timeout: Duration) {
-        let mut guard = lock_or_recover(&self.state);
-        guard.closed = true;
-        if let Some(token) = guard.active.take() {
-            token.store(true, Ordering::Release);
-        }
+        self.cancel_slot.shutdown();
+        let active_workers = lock_or_recover(&self.active_workers);
         let _ = self
             .idle_cv
-            .wait_timeout_while(guard, wait_timeout, |st| st.active_workers > 0);
+            .wait_timeout_while(active_workers, wait_timeout, |count| *count > 0);
     }
 }
 
@@ -180,6 +155,21 @@ impl AppState {
             playback: PlaybackController::new(),
             shut_down: AtomicBool::new(false),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_for_test() -> (Self, crate::playback::TestPlaybackDrain) {
+        let (playback, drain) = PlaybackController::new_for_test();
+        (
+            Self {
+                session: Mutex::new(Session::new()),
+                analysis_cancel: CancelSlot::default(),
+                decode_tracker: Arc::new(DecodeTracker::default()),
+                playback,
+                shut_down: AtomicBool::new(false),
+            },
+            drain,
+        )
     }
 
     pub(crate) fn lock_session(&self) -> Result<MutexGuard<'_, Session>, AppError> {

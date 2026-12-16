@@ -3,19 +3,21 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
 }
 
 .seam-metric {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 3px 10px;
-  border-radius: 999px;
-  background: rgba(8, 10, 15, 0.72);
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-pill);
   border: 1px solid var(--border-subtle);
   font-size: 11px;
   font-weight: 500;
   color: var(--text-secondary);
+  white-space: nowrap;
 }
 
 .seam-metric strong {
@@ -27,25 +29,25 @@
 .seam-metric.is-good {
   color: var(--status-ok);
   background: var(--status-ok-soft);
-  border-color: rgba(75, 196, 139, 0.28);
+  border-color: rgba(75, 196, 139, 0.26);
 }
 
 .seam-metric.is-mid {
   color: var(--status-warn);
   background: var(--status-warn-soft);
-  border-color: rgba(232, 157, 62, 0.34);
+  border-color: rgba(232, 157, 62, 0.32);
 }
 
 .seam-metric.is-bad {
   color: var(--status-err);
   background: var(--status-err-soft);
-  border-color: rgba(229, 104, 104, 0.34);
+  border-color: rgba(229, 104, 104, 0.32);
 }
 
 .seam-metric.is-warn-badge {
   color: var(--status-warn);
   background: var(--status-warn-soft);
-  border-color: rgba(232, 157, 62, 0.38);
+  border-color: rgba(232, 157, 62, 0.34);
   font-weight: 500;
 }
 
@@ -68,11 +70,9 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  margin: 12px 0 12px 12px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
+  margin: 0;
+  border-right: 1px solid var(--border-subtle);
   background: var(--bg-inset);
-  box-shadow: var(--shadow-well);
   overflow: hidden;
 }
 
@@ -94,6 +94,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  white-space: nowrap;
 }
 
 .seam-swatch {
@@ -119,20 +120,26 @@
   flex-direction: column;
   justify-content: safe center;
   gap: 10px;
-  padding: 10px 14px;
+  padding: 12px 14px;
   overflow-y: auto;
 }
 
 .seam-control-group {
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 10px;
 }
 
 .seam-slider-row {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.seam-curve-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 
 .seam-curve-row {
@@ -143,14 +150,21 @@
   flex-wrap: wrap;
 }
 
+.seam-curve-hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text-muted);
+}
+
 .curve-toggle {
   display: inline-grid;
   grid-template-columns: 1fr 1fr;
 }
 
 .curve-toggle-btn {
-  height: 25px;
-  padding: 0 13px;
+  height: 24px;
+  padding: 0 12px;
 }
 
 .seam-finetune-section {
@@ -167,7 +181,7 @@
   justify-content: space-between;
   width: 100%;
   height: 26px;
-  padding: 0 9px;
+  padding: 0 8px;
   border-radius: var(--radius-sm);
   border: 1px solid transparent;
   background: transparent;
@@ -185,7 +199,7 @@
 }
 
 .seam-finetune-toggle.is-open {
-  background: rgba(255, 255, 255, 0.045);
+  background: rgba(255, 255, 255, 0.04);
   border-color: var(--border-subtle);
   color: var(--text-primary);
 }
@@ -235,7 +249,7 @@
 
 .boundary-row .boundary-row-head {
   justify-content: flex-start;
-  min-width: 114px;
+  min-width: 112px;
 }
 
 .boundary-label {
@@ -276,14 +290,22 @@
   gap: 3px;
 }
 
+.nudge-unit {
+  margin-left: 1px;
+  margin-right: 2px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
 .nudge-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 30px;
-  height: 25px;
-  padding: 0 6px;
-  border-radius: 5px;
+  min-width: 28px;
+  height: 24px;
+  padding: 0 5px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border-default);
   background: var(--bg-elevated);
   color: var(--text-secondary);
@@ -310,10 +332,36 @@
 }
 
 .nudge-snap-btn {
-  width: 25px;
-  height: 25px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   color: var(--accent);
+}
+
+@media (max-width: 1080px) {
+  .panel-header {
+    padding: 5px 10px;
+    gap: 8px;
+  }
+
+  .seam-header-left {
+    gap: 10px;
+  }
+
+  .seam-scope-legend {
+    gap: 8px;
+    font-size: 10.5px;
+  }
+
+  .seam-metrics {
+    gap: 6px;
+  }
+
+  .seam-metric {
+    padding: 2px 7px;
+    gap: 4px;
+    font-size: 10.5px;
+  }
 }
 
 @media (max-width: 960px) {
@@ -323,7 +371,7 @@
   }
 
   .seam-scope {
-    margin: 10px 12px 0;
+    border-right: 0;
+    border-bottom: 1px solid var(--border-subtle);
   }
 }
-

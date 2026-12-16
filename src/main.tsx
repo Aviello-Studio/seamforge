@@ -4,7 +4,12 @@ import App from './App'
 import { I18nProvider } from './lib/i18n'
 import './styles.css'
 
-createRoot(document.getElementById('root')!).render(
+const rootEl = document.getElementById('root')
+if (!rootEl) {
+  throw new Error('Missing #root mount element')
+}
+
+createRoot(rootEl).render(
   <StrictMode>
     <I18nProvider>
       <App />

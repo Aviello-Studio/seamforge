@@ -1,21 +1,11 @@
 import type React from 'react'
-import { useCallback, useEffect, useRef, useState } from 'react'
-import {
-  Check,
-  ChevronUp,
-  Download,
-  Files,
-  Info,
-  Loader2,
-  Pause,
-  Play,
-  Repeat,
-  Tag,
-} from 'lucide-react'
+import { memo, useCallback, useRef } from 'react'
+import { Pause, Play, Repeat } from 'lucide-react'
 import type { ExportMode, WavFormat } from '../api/types'
 import { clamp, formatTime } from '../lib/format'
 import { useI18n } from '../lib/i18n'
 import { type PlayheadStore, usePlayheadSubscription } from '../lib/playheadStore'
+import { ExportControls } from './ExportControls'
 import { VolumeControl } from './VolumeControl'
 
 export interface TransportBarProps {
@@ -42,18 +32,10 @@ export interface TransportBarProps {
   onChangeExportMode: (mode: ExportMode) => void
   onChangeExportFormat: (format: WavFormat) => void
   onExport: () => void
+  onExportMenuOpenChange?: (open: boolean) => void
 }
 
-function nextRadioIndex(key: string, current: number, count: number): number | null {
-  if (count <= 0) return null
-  if (key === 'ArrowDown' || key === 'ArrowRight') return (current + 1) % count
-  if (key === 'ArrowUp' || key === 'ArrowLeft') return (current - 1 + count) % count
-  if (key === 'Home') return 0
-  if (key === 'End') return count - 1
-  return null
-}
-
-export function TransportBar({
+export const TransportBar = memo(function TransportBar({
   isPlaying,
   audioAvailable,
   audioError = null,
@@ -77,48 +59,12 @@ export function TransportBar({
   onChangeExportMode,
   onChangeExportFormat,
   onExport,
+  onExportMenuOpenChange,
 }: TransportBarProps) {
   const { t } = useI18n()
   const currentTimeElRef = useRef<HTMLSpanElement | null>(null)
   const scrubberInputRef = useRef<HTMLInputElement | null>(null)
-  const exportWrapRef = useRef<HTMLDivElement | null>(null)
-  const exportTriggerRef = useRef<HTMLButtonElement | null>(null)
-  const modeRadioRefs = useRef<(HTMLButtonElement | null)[]>([])
-  const formatRadioRefs = useRef<(HTMLButtonElement | null)[]>([])
   const isScrubbingRef = useRef(false)
-  const [exportMenuOpen, setExportMenuOpen] = useState(defaultExportMenuOpen)
-
-  useEffect(() => {
-    if (disabled || exporting) {
-      setExportMenuOpen(false)
-    }
-  }, [disabled, exporting])
-
-  useEffect(() => {
-    if (!exportMenuOpen) return
-    const onPointerDown = (event: PointerEvent) => {
-      const container = exportWrapRef.current
-      if (container && !container.contains(event.target as Node)) {
-        setExportMenuOpen(false)
-      }
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        const hadFocusInside = exportWrapRef.current?.contains(document.activeElement) ?? false
-        setExportMenuOpen(false)
-        if (hadFocusInside) {
-          exportTriggerRef.current?.focus()
-        }
-      }
-    }
-    window.addEventListener('pointerdown', onPointerDown)
-    window.addEventListener('keydown', onKeyDown)
-    return () => {
-      window.removeEventListener('pointerdown', onPointerDown)
-      window.removeEventListener('keydown', onKeyDown)
-    }
-  }, [exportMenuOpen])
 
   const syncDomFromPlayhead = useCallback(() => {
     const safeEnd = Math.max(start + 0.01, end)
@@ -132,6 +78,7 @@ export function TransportBar({
     }
     if (scrubberInputRef.current && !isScrubbingRef.current) {
       scrubberInputRef.current.value = pos.toFixed(3)
+      scrubberInputRef.current.setAttribute('aria-valuetext', formatTime(offset))
       const span = Math.max(0.001, safeEnd - start)
       const pct = clamp(((pos - start) / span) * 100, 0, 100)
       scrubberInputRef.current.style.setProperty('--range-progress', `${pct.toFixed(1)}%`)
@@ -145,80 +92,10 @@ export function TransportBar({
   const initialPos = clamp(initialSnap.positionSec, start, safeMax)
   const initialRel = clamp(initialSnap.loopOffsetSec, 0, Math.max(0, loopDuration))
   const initialScrubPct = clamp(((initialPos - start) / Math.max(0.001, safeMax - start)) * 100, 0, 100)
-  const hasIntro = start > 0.01
-
-  const exportModeOptions: {
-    mode: ExportMode
-    shortLabel: string
-    title: string
-    desc: string
-    icon: typeof Repeat
-    badge: string
-    showNoIntroNote?: boolean
-  }[] = [
-    {
-      mode: 'loopOnly',
-      shortLabel: t.transportExportModeLoopOnly,
-      title: t.transportExportModeLoopOnly,
-      desc: t.transportExportModeLoopOnlyDesc,
-      icon: Repeat,
-      badge: `${t.transportExportLoopTag} · ${formatTime(loopDuration)}`,
-    },
-    {
-      mode: 'taggedWav',
-      shortLabel: t.transportExportModeTaggedWavShort,
-      title: t.transportExportModeTaggedWav,
-      desc: t.transportExportModeTaggedWavDesc,
-      icon: Tag,
-      badge: hasIntro
-        ? `${t.transportExportIntroTag} ${formatTime(start)} → ${t.transportExportLoopTag} ${formatTime(loopDuration)}`
-        : `${t.transportExportLoopTag} · ${formatTime(loopDuration)}`,
-      showNoIntroNote: !hasIntro,
-    },
-    {
-      mode: 'splitIntroLoop',
-      shortLabel: t.transportExportModeSplitShort,
-      title: t.transportExportModeSplit,
-      desc: t.transportExportModeSplitDesc,
-      icon: Files,
-      badge: hasIntro ? '-intro.wav  +  -loop.wav' : '-loop.wav',
-      showNoIntroNote: !hasIntro,
-    },
-  ]
-
-  const wavFormatOptions: { format: WavFormat; label: string; hint: string }[] = [
-    { format: 'pcm16', label: t.transportWav16Short, hint: t.transportWav16Hint },
-    { format: 'pcm24', label: t.transportWav24Short, hint: t.transportWav24Hint },
-    { format: 'float32', label: t.transportWav32Short, hint: t.transportWav32Hint },
-  ]
-
-  const activeMode = exportModeOptions.find((opt) => opt.mode === exportMode) ?? exportModeOptions[0]
-  const activeFormat =
-    wavFormatOptions.find((opt) => opt.format === exportFormat) ?? wavFormatOptions[1]
-  const ActiveModeIcon = activeMode.icon
   const audioUnavailableDetail =
     audioError && audioError.trim().length > 0
       ? `${t.transportAudioUnavailable}: ${audioError.trim()}`
       : t.transportAudioUnavailable
-
-  const handleModeRadioKeyDown = (index: number, event: React.KeyboardEvent<HTMLButtonElement>) => {
-    const nextIdx = nextRadioIndex(event.key, index, exportModeOptions.length)
-    if (nextIdx === null) return
-    event.preventDefault()
-    onChangeExportMode(exportModeOptions[nextIdx].mode)
-    modeRadioRefs.current[nextIdx]?.focus()
-  }
-
-  const handleFormatRadioKeyDown = (
-    index: number,
-    event: React.KeyboardEvent<HTMLButtonElement>,
-  ) => {
-    const nextIdx = nextRadioIndex(event.key, index, wavFormatOptions.length)
-    if (nextIdx === null) return
-    event.preventDefault()
-    onChangeExportFormat(wavFormatOptions[nextIdx].format)
-    formatRadioRefs.current[nextIdx]?.focus()
-  }
 
   return (
     <footer className="transport-bar" aria-label={t.transportRegionAria}>
@@ -265,7 +142,7 @@ export function TransportBar({
       <div className="transport-scrubber">
         <input
           ref={scrubberInputRef}
-          className="studio-range transport-range"
+          className="studio-range"
           type="range"
           min={start}
           max={safeMax}
@@ -273,6 +150,7 @@ export function TransportBar({
           defaultValue={initialPos.toFixed(3)}
           disabled={disabled}
           aria-label={t.transportPlaybackPositionAria}
+          aria-valuetext={formatTime(initialRel)}
           style={{ '--range-progress': `${initialScrubPct.toFixed(1)}%` } as React.CSSProperties}
           onPointerDown={() => {
             isScrubbingRef.current = true
@@ -290,19 +168,33 @@ export function TransportBar({
             const nextPos = Number(event.target.value)
             const pct = clamp(((nextPos - start) / Math.max(0.001, safeMax - start)) * 100, 0, 100)
             event.currentTarget.style.setProperty('--range-progress', `${pct.toFixed(1)}%`)
+            const rel = clamp(nextPos - start, 0, Math.max(0, loopDuration))
+            const formattedRel = formatTime(rel)
+            event.currentTarget.setAttribute('aria-valuetext', formattedRel)
             if (currentTimeElRef.current) {
-              const rel = clamp(nextPos - start, 0, Math.max(0, loopDuration))
-              currentTimeElRef.current.textContent = formatTime(rel)
+              currentTimeElRef.current.textContent = formattedRel
             }
             onSeek(nextPos)
           }}
         />
         {!audioAvailable ? (
-          <div className="transport-status is-warning" title={audioUnavailableDetail}>
+          <div
+            className="transport-status is-warning"
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            title={audioUnavailableDetail}
+          >
             {audioUnavailableDetail}
           </div>
         ) : statusText ? (
-          <div className="transport-status" title={statusText}>
+          <div
+            className="transport-status"
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            title={statusText}
+          >
             {statusText}
           </div>
         ) : null}
@@ -321,138 +213,19 @@ export function TransportBar({
         onToggleMute={onToggleMute}
       />
 
-      <div className="transport-export" ref={exportWrapRef}>
-        <div className="export-popover-anchor">
-          <button
-            ref={exportTriggerRef}
-            type="button"
-            className={`btn export-options-trigger ${exportMenuOpen ? 'is-open' : ''}`}
-            disabled={disabled || exporting}
-            aria-label={t.transportExportModeAria}
-            title={t.transportExportModeTitle}
-            aria-haspopup="dialog"
-            aria-expanded={exportMenuOpen}
-            aria-controls="export-options-popover"
-            onClick={() => setExportMenuOpen((prev) => !prev)}
-          >
-            <ActiveModeIcon size={13} strokeWidth={1.9} className="export-trigger-icon" aria-hidden="true" />
-            <span className="export-trigger-label">{activeMode.shortLabel}</span>
-            <span className="export-trigger-sep" aria-hidden="true">·</span>
-            <span className="export-trigger-fmt">{activeFormat.label}</span>
-            <ChevronUp
-              size={13}
-              strokeWidth={2}
-              className={`export-trigger-chevron ${exportMenuOpen ? 'is-open' : ''}`}
-              aria-hidden="true"
-            />
-          </button>
-
-          {exportMenuOpen && (
-            <div
-              id="export-options-popover"
-              className="export-popover"
-              role="dialog"
-              aria-label={t.transportExportOptionsAria}
-            >
-              <div className="export-popover-section">
-                <div className="export-popover-heading">{t.transportExportSectionMode}</div>
-                <div className="export-mode-list" role="radiogroup" aria-label={t.transportExportModeAria}>
-                  {exportModeOptions.map((opt, index) => {
-                    const Icon = opt.icon
-                    const isSelected = exportMode === opt.mode
-                    return (
-                      <button
-                        key={opt.mode}
-                        ref={(el) => {
-                          modeRadioRefs.current[index] = el
-                        }}
-                        type="button"
-                        role="radio"
-                        tabIndex={isSelected ? 0 : -1}
-                        aria-checked={isSelected}
-                        className={`export-mode-card ${isSelected ? 'is-selected' : ''}`}
-                        onClick={() => onChangeExportMode(opt.mode)}
-                        onKeyDown={(event) => handleModeRadioKeyDown(index, event)}
-                      >
-                        <div className="export-mode-card-head">
-                          <span className="export-mode-card-title">
-                            <Icon size={13} strokeWidth={1.9} className="export-mode-card-icon" aria-hidden="true" />
-                            <span>{opt.title}</span>
-                          </span>
-                          {isSelected && (
-                            <Check size={13} strokeWidth={2.3} className="export-mode-card-check" aria-hidden="true" />
-                          )}
-                        </div>
-                        <p className="export-mode-card-desc">{opt.desc}</p>
-                        <div className="export-mode-card-foot">
-                          <span className="export-mode-badge">{opt.badge}</span>
-                          {opt.showNoIntroNote && (
-                            <span className="export-mode-note">
-                              <Info size={11} strokeWidth={2} aria-hidden="true" />
-                              <span>{t.transportExportNoIntroHint}</span>
-                            </span>
-                          )}
-                        </div>
-                      </button>
-                    )
-                  })}
-                </div>
-              </div>
-
-              <div className="export-popover-divider" aria-hidden="true" />
-
-              <div className="export-popover-section">
-                <div className="export-popover-heading">{t.transportExportSectionQuality}</div>
-                <div
-                  className="export-quality-toggle"
-                  role="radiogroup"
-                  aria-label={t.transportWavFormatAria}
-                >
-                  {wavFormatOptions.map((opt, index) => {
-                    const isSelected = exportFormat === opt.format
-                    return (
-                      <button
-                        key={opt.format}
-                        ref={(el) => {
-                          formatRadioRefs.current[index] = el
-                        }}
-                        type="button"
-                        role="radio"
-                        tabIndex={isSelected ? 0 : -1}
-                        className={`export-quality-btn ${isSelected ? 'is-active' : ''}`}
-                        aria-checked={isSelected}
-                        onClick={() => onChangeExportFormat(opt.format)}
-                        onKeyDown={(event) => handleFormatRadioKeyDown(index, event)}
-                      >
-                        {opt.label}
-                      </button>
-                    )
-                  })}
-                </div>
-                <p className="export-quality-hint">{activeFormat.hint}</p>
-              </div>
-            </div>
-          )}
-        </div>
-
-        <button
-          type="button"
-          className="btn btn--primary transport-export-btn"
-          onClick={() => {
-            setExportMenuOpen(false)
-            onExport()
-          }}
-          disabled={disabled || exporting}
-          title={t.transportExportTitle}
-        >
-          {exporting ? (
-            <Loader2 size={14} strokeWidth={2} className="is-spinning" aria-hidden="true" />
-          ) : (
-            <Download size={14} strokeWidth={2} aria-hidden="true" />
-          )}
-          <span>{exporting ? t.transportExporting : t.transportExport}</span>
-        </button>
-      </div>
+      <ExportControls
+        start={start}
+        loopDuration={loopDuration}
+        exportMode={exportMode}
+        exportFormat={exportFormat}
+        exporting={exporting}
+        disabled={disabled}
+        defaultExportMenuOpen={defaultExportMenuOpen}
+        onChangeExportMode={onChangeExportMode}
+        onChangeExportFormat={onChangeExportFormat}
+        onExport={onExport}
+        onExportMenuOpenChange={onExportMenuOpenChange}
+      />
     </footer>
   )
-}
+})

@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { Crosshair, Grid3x3, Maximize2, ZoomIn, ZoomOut } from 'lucide-react'
 import type { AnalysisRegime } from '../api/types'
 import { shouldRenderBeatGrid } from '../lib/analysis'
 import { prepareCanvas2d } from '../lib/canvas'
-import { useElementSize } from '../lib/dom'
+import { useElementSize, useRafCoalesced } from '../lib/dom'
 import { clamp } from '../lib/format'
 import { useI18n } from '../lib/i18n'
 import { type PlayheadStore, usePlayheadSubscription } from '../lib/playheadStore'
@@ -33,7 +33,7 @@ export interface WaveformCanvasProps {
 const MIN_ZOOM = 1
 const MAX_ZOOM = 64
 
-export function WaveformCanvas({
+export const WaveformCanvas = memo(function WaveformCanvas({
   peaks,
   duration,
   start,
@@ -205,14 +205,20 @@ export function WaveformCanvas({
       playheadSec: playheadStore.get().positionSec,
       timeToX,
     })
-  }, [clampedViewStart, playheadStore, size.height, size.width, timeToX, viewDuration])
+  }, [clampedViewStart, playheadStore, size.dpr, size.height, size.width, timeToX, viewDuration])
 
-  usePlayheadSubscription(playheadStore, drawOverlay)
+  const scheduleOverlay = useRafCoalesced(drawOverlay)
+
+  useEffect(() => {
+    scheduleOverlay()
+  }, [drawOverlay, scheduleOverlay])
+
+  usePlayheadSubscription(playheadStore, scheduleOverlay)
 
   const {
-    cursor,
     handlePointerDown,
     handlePointerMove,
+    handlePointerLeave,
     endDrag,
     cancelDrag,
     handlePanbarPointerDown,
@@ -230,11 +236,12 @@ export function WaveformCanvas({
     maxViewStart,
     stageWidth: size.width,
     disabled,
+    stageRef,
     panbarRef,
     selectBandRef,
     timeToX,
     xToTimeAt,
-    drawOverlay,
+    drawOverlay: scheduleOverlay,
     setViewStart,
     onChangeBounds,
     onCommitBounds,
@@ -243,11 +250,12 @@ export function WaveformCanvas({
 
   const thumbLeftPct = (clampedViewStart / safeDuration) * 100
   const thumbWidthPct = clamp((viewDuration / safeDuration) * 100, 4, 100)
+  const panProgressPct = maxViewStart > 0 ? Math.round((clampedViewStart / maxViewStart) * 100) : 0
   const loopLeftPct = (start / safeDuration) * 100
   const loopWidthPct = clamp(((end - start) / safeDuration) * 100, 0.5, 100)
 
   return (
-    <section className="panel waveform-panel" aria-label={t.waveformRegionAria}>
+    <section className="panel" aria-label={t.waveformRegionAria}>
       <div className="panel-header waveform-toolbar">
         <div className="waveform-toolbar-group">
           <div className="waveform-zoom-group" role="group" aria-label={t.waveformZoomGroupAria}>
@@ -339,13 +347,18 @@ export function WaveformCanvas({
           id="waveform-stage"
           ref={stageRef}
           className="waveform-stage"
-          style={{ cursor }}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
+          onPointerLeave={handlePointerLeave}
           onPointerUp={endDrag}
           onPointerCancel={cancelDrag}
         >
-          <canvas ref={baseCanvasRef} className="waveform-canvas" />
+          <canvas
+            ref={baseCanvasRef}
+            className="waveform-canvas"
+            role="img"
+            aria-label={t.waveformCanvasAria}
+          />
           <canvas ref={overlayCanvasRef} className="waveform-overlay" aria-hidden="true" />
         </div>
 
@@ -360,7 +373,7 @@ export function WaveformCanvas({
             aria-orientation="horizontal"
             aria-valuemin={0}
             aria-valuemax={100}
-            aria-valuenow={Math.round(thumbLeftPct)}
+            aria-valuenow={panProgressPct}
             onKeyDown={handlePanbarKeyDown}
             onPointerDown={handlePanbarPointerDown}
             onPointerMove={handlePanbarPointerMove}
@@ -380,4 +393,4 @@ export function WaveformCanvas({
       </div>
     </section>
   )
-}
+})

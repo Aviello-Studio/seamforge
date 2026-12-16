@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent } from 'react'
 import type { LoopCandidate } from '../api/types'
-import { isTextEditableTarget } from './dom'
+import { isInteractiveSpaceTarget, isTextEditableTarget } from './dom'
 
 export interface ShortcutDeps {
   /** True while a modal/dialog owns the keyboard (trim, confirm, shortcuts). */
@@ -20,7 +20,7 @@ export interface ShortcutDeps {
 export function useShortcuts(deps: ShortcutDeps): void {
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (deps.blocked) return
-    const target = event.target as HTMLElement | null
+    const target = event.target instanceof HTMLElement ? event.target : null
 
     if ((event.ctrlKey || event.metaKey) && !event.altKey && event.code === 'KeyO') {
       event.preventDefault()
@@ -51,6 +51,7 @@ export function useShortcuts(deps: ShortcutDeps): void {
     if (!deps.hasAudio) return
 
     if (event.code === 'Space' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      if (isInteractiveSpaceTarget(event.target)) return
       event.preventDefault()
       event.stopPropagation()
       if (!event.repeat) {
@@ -78,7 +79,7 @@ export function useShortcuts(deps: ShortcutDeps): void {
   })
 
   useEffect(() => {
-    // Capture phase intercepts Space before a focused button consumes it.
+    // Capture phase intercepts Space on non-interactive targets before default page scrolling.
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [])

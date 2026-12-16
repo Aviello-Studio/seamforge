@@ -1,3 +1,5 @@
+mod agreement;
+mod beat_features;
 mod beats;
 mod meter;
 mod onset;
@@ -8,9 +10,11 @@ mod types;
 
 use std::sync::atomic::AtomicBool;
 
+use self::agreement::compute_ibi_cv;
+use self::beat_features::build_beat_features;
 use self::beats::{
-    MultiTrackerSelection, RhythmTrackCtx, build_beat_features, compute_ibi_cv, refine_beat_times,
-    run_multi_odf_trackers, track_beats_dp_adaptive,
+    MultiTrackerSelection, RhythmTrackCtx, refine_beat_times, run_multi_odf_trackers,
+    track_beats_dp_adaptive,
 };
 use self::meter::detect_meter_dbn;
 use self::onset::{build_normalized_odfs, compute_meter_low_envelope, compute_onset_crispness};
@@ -81,13 +85,17 @@ fn classify_rhythm_regime(
                 ctx.tempo.period_frames,
                 3.0,
             );
-            let (r_phys, r_crest) = beat_physical_impulse_score(
-                &ctx.odfs.mel_int,
-                &ctx.odfs.low_int,
-                &ctx.feat.frames,
-                &rubato_bf,
-                ctx.fps,
-            );
+            let (r_phys, r_crest) = if rubato_bf == sel.beat_frames {
+                (phys_score, crest_score)
+            } else {
+                beat_physical_impulse_score(
+                    &ctx.odfs.mel_int,
+                    &ctx.odfs.low_int,
+                    &ctx.feat.frames,
+                    &rubato_bf,
+                    ctx.fps,
+                )
+            };
             let onset_crispness = compute_onset_crispness(&ctx.feat.odf_mel_raw);
             if rubato_bf.len() >= 4 && r_phys >= 0.42 && r_crest >= 7.0 && onset_crispness >= 5.0 {
                 sel.beat_frames = rubato_bf;

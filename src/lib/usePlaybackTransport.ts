@@ -8,45 +8,18 @@ import {
   playLoop,
   playTrimPreview,
   seekPlayback,
-  setPlaybackVolume,
 } from '../api/backend'
 import type { CrossfadeCurve, PlaybackMode, PlaybackState } from '../api/types'
 import { DEFAULT_AUDITION_LEAD_SEC } from './analysis'
 import { clamp } from './format'
+import { useI18n } from './i18n'
 import { createPlayheadStore, type PlayheadStore } from './playheadStore'
 import { createRequestSeq } from './requestSeq'
-
-const VOLUME_STORAGE_KEY = 'seamforge.volume'
-const MUTED_STORAGE_KEY = 'seamforge.muted'
-
-function readStorage(key: string): string | null {
-  try {
-    return window.localStorage.getItem(key)
-  } catch {
-    return null
-  }
-}
-
-function writeStorage(key: string, value: string): void {
-  try {
-    window.localStorage.setItem(key, value)
-  } catch {
-    // Ignore storage quota or restricted-context failures.
-  }
-}
-
-function readSavedVolume(): number {
-  const saved = readStorage(VOLUME_STORAGE_KEY)
-  const parsed = saved === null ? Number.NaN : Number(saved)
-  return Number.isFinite(parsed) ? clamp(parsed, 0, 1) : 0.85
-}
-
-function readSavedMuted(): boolean {
-  return readStorage(MUTED_STORAGE_KEY) === '1'
-}
+import { useVolumeControl } from './useVolumeControl'
 
 // Matches Rust playback::engine::MAX_AUDITION_DURATION_FRAC (0.45).
 const MAX_AUDITION_DURATION_FRAC = 0.45
+const MAX_CONSECUTIVE_POLL_ERRORS = 5
 
 export function defaultAuditionPoint(loopStart: number, loopEnd: number): number {
   return Math.max(
@@ -69,14 +42,8 @@ export interface PlaybackTransportOptions {
     fadeMs: number,
     curve: CrossfadeCurve,
   ) => Promise<boolean>
-  /** Composes the localized status text for playback errors. */
-  reportPlaybackError: (message: string) => void
-  /** Composes the localized transient status for seam-audition errors. */
-  reportAuditionError: (message: string) => void
-  /** Composes the localized persistent status for trim-preview errors. */
-  reportTrimPreviewError: (message: string) => void
-  /** Clears the persistent status after a successful audition. */
-  onAuditionSuccess: () => void
+  setStatus: (next: string | ((prev: string) => string)) => void
+  flashStatus: (text: string, durationMs: number) => void
 }
 
 export interface PlaybackTransport {
@@ -88,6 +55,10 @@ export interface PlaybackTransport {
   muted: boolean
   playheadStore: PlayheadStore
   applyPlaybackState: (state: PlaybackState) => void
+  /** Live ref read for async flows that need current playback state after an await. */
+  isPlayingNow: () => boolean
+  /** Starts loop playback from `fromSec`, guarded by playSeq against stale resolutions. */
+  playLoopFrom: (fromSec: number) => Promise<boolean>
   /** Invalidates in-flight poll results; call before mutating playback state externally. */
   bumpSeekSeq: () => void
   /** Best-effort teardown used before loading, clearing, or confirming a trim. */
@@ -105,20 +76,27 @@ export interface PlaybackTransport {
 // Owns playback state, the push-based playhead store, the backend state poll, volume persistence,
 // and trim-preview seek plumbing.
 export function usePlaybackTransport(options: PlaybackTransportOptions): PlaybackTransport {
+  const { t } = useI18n()
   const [isPlaying, setIsPlaying] = useState(false)
   const [playbackMode, setPlaybackMode] = useState<PlaybackMode>('idle')
   const [audioAvailable, setAudioAvailable] = useState(true)
   const [audioError, setAudioError] = useState<string | null>(null)
-  const [volume, setVolume] = useState<number>(readSavedVolume)
-  const [muted, setMuted] = useState<boolean>(readSavedMuted)
+  const { volume, muted, handleChangeVolume, handleToggleMute } = useVolumeControl()
 
   const [playheadStore] = useState(() => createPlayheadStore(0, 0))
   const [seekSeq] = useState(createRequestSeq)
+  const [playSeq] = useState(createRequestSeq)
   const pendingTrimSeekRef = useRef<number | null>(null)
   const trimSeekInFlightRef = useRef(false)
 
   const optionsRef = useRef(options)
   optionsRef.current = options
+  const labelsRef = useRef(t)
+  labelsRef.current = t
+  const isPlayingRef = useRef(isPlaying)
+  isPlayingRef.current = isPlaying
+  const playbackModeRef = useRef(playbackMode)
+  playbackModeRef.current = playbackMode
 
   const applyPlaybackState = useCallback(
     (state: PlaybackState) => {
@@ -138,51 +116,66 @@ export function usePlaybackTransport(options: PlaybackTransportOptions): Playbac
 
   const resetTransport = useCallback(() => {
     pendingTrimSeekRef.current = null
+    playSeq.invalidate()
     seekSeq.invalidate()
     setIsPlaying(false)
     setPlaybackMode('idle')
-  }, [seekSeq])
+  }, [playSeq, seekSeq])
 
-  const handleChangeVolume = useCallback((nextVolume: number) => {
-    const clamped = clamp(nextVolume, 0, 1)
-    setVolume(clamped)
-    if (clamped > 0) setMuted(false)
-  }, [])
+  const isPlayingNow = useCallback(() => isPlayingRef.current, [])
 
-  const handleToggleMute = useCallback(() => {
-    if (muted) {
-      setMuted(false)
-      if (volume <= 0.001) setVolume(0.5)
-    } else {
-      setMuted(true)
-    }
-  }, [muted, volume])
-
-  // Sync effective gain to backend; ignore errors when audio output is unavailable.
-  useEffect(() => {
-    if (!isTauriRuntime()) return
-    void setPlaybackVolume(muted ? 0 : volume).catch(() => undefined)
-  }, [muted, volume])
-
-  useEffect(() => {
-    writeStorage(VOLUME_STORAGE_KEY, volume.toFixed(2))
-  }, [volume])
-
-  useEffect(() => {
-    writeStorage(MUTED_STORAGE_KEY, muted ? '1' : '0')
-  }, [muted])
+  const playLoopFrom = useCallback(
+    async (fromSec: number): Promise<boolean> => {
+      if (!optionsRef.current.hasAudio) return false
+      const seq = playSeq.next()
+      try {
+        const state = await playLoop(fromSec)
+        if (!playSeq.isCurrent(seq) || !optionsRef.current.hasAudio) return false
+        applyPlaybackState(state)
+        return true
+      } catch (error) {
+        if (playSeq.isCurrent(seq)) {
+          optionsRef.current.setStatus(
+            `${labelsRef.current.errorPlaybackPrefix}: ${parseBackendError(error).message}`,
+          )
+        }
+        return false
+      }
+    },
+    [applyPlaybackState, playSeq],
+  )
 
   // Poll playback position into playheadStore so playback never re-renders the React tree per tick.
+  // Pauses while the window/tab is hidden and resumes immediately on visibilitychange.
   useEffect(() => {
     if (!isPlaying || !isTauriRuntime()) return
     let stopped = false
-    let timerId = 0
+    let timerId: number | null = null
+    let inFlight = false
+    let consecutiveErrors = 0
+
+    const clearTimer = () => {
+      if (timerId !== null) {
+        window.clearTimeout(timerId)
+        timerId = null
+      }
+    }
+
+    const scheduleNext = () => {
+      if (stopped || document.hidden || timerId !== null) return
+      timerId = window.setTimeout(() => {
+        timerId = null
+        void poll()
+      }, 24)
+    }
 
     const poll = async () => {
-      if (stopped) return
+      if (stopped || document.hidden || inFlight) return
+      inFlight = true
       const seqBefore = seekSeq.peek()
       try {
         const state = await getPlaybackState()
+        consecutiveErrors = 0
         if (stopped) return
         setAudioAvailable(state.audioAvailable)
         setAudioError(state.audioError ?? null)
@@ -195,18 +188,40 @@ export function usePlaybackTransport(options: PlaybackTransportOptions): Playbac
             return
           }
         }
-      } catch {
-        // Transient IPC poll failures self-heal on the next tick.
+      } catch (error) {
+        if (!stopped) {
+          consecutiveErrors += 1
+          if (consecutiveErrors === MAX_CONSECUTIVE_POLL_ERRORS) {
+            optionsRef.current.setStatus(
+              `${labelsRef.current.errorPlaybackPrefix}: ${parseBackendError(error).message}`,
+            )
+          }
+        }
+      } finally {
+        inFlight = false
       }
-      if (!stopped) {
-        timerId = window.setTimeout(() => void poll(), 24)
+      if (!stopped && !document.hidden) {
+        scheduleNext()
       }
     }
 
-    void poll()
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        clearTimer()
+      } else if (!stopped) {
+        clearTimer()
+        void poll()
+      }
+    }
+
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    if (!document.hidden) {
+      void poll()
+    }
     return () => {
       stopped = true
-      window.clearTimeout(timerId)
+      clearTimer()
+      document.removeEventListener('visibilitychange', onVisibilityChange)
     }
   }, [isPlaying, playheadStore, seekSeq])
 
@@ -218,34 +233,54 @@ export function usePlaybackTransport(options: PlaybackTransportOptions): Playbac
   const handleTogglePlay = useCallback(async () => {
     const opts = optionsRef.current
     if (!opts.hasAudio) return
+    const seq = playSeq.next()
     try {
-      if (isPlaying && playbackMode === 'loop') {
-        applyPlaybackState(await pausePlayback())
+      if (isPlayingRef.current && playbackModeRef.current === 'loop') {
+        const state = await pausePlayback()
+        if (!playSeq.isCurrent(seq)) return
+        applyPlaybackState(state)
       } else {
         if (!(await ensureSeamSynced(opts))) return
+        if (!playSeq.isCurrent(seq) || !optionsRef.current.hasAudio) return
+        const liveOpts = optionsRef.current
         const curPos = playheadStore.get().positionSec
         const from =
-          curPos >= opts.start && curPos < opts.end
+          curPos >= liveOpts.start && curPos < liveOpts.end
             ? curPos
-            : defaultAuditionPoint(opts.start, opts.end)
-        applyPlaybackState(await playLoop(from))
+            : defaultAuditionPoint(liveOpts.start, liveOpts.end)
+        const state = await playLoop(from)
+        if (!playSeq.isCurrent(seq) || !optionsRef.current.hasAudio) return
+        applyPlaybackState(state)
       }
     } catch (error) {
-      opts.reportPlaybackError(parseBackendError(error).message)
+      if (playSeq.isCurrent(seq)) {
+        optionsRef.current.setStatus(
+          `${labelsRef.current.errorPlaybackPrefix}: ${parseBackendError(error).message}`,
+        )
+      }
     }
-  }, [applyPlaybackState, isPlaying, playbackMode, playheadStore])
+  }, [applyPlaybackState, playSeq, playheadStore])
 
   const handleAuditionSeam = useCallback(async () => {
     const opts = optionsRef.current
     if (!opts.hasAudio) return
+    const seq = playSeq.next()
     try {
       if (!(await ensureSeamSynced(opts))) return
-      applyPlaybackState(await auditionSeam(DEFAULT_AUDITION_LEAD_SEC))
-      opts.onAuditionSuccess()
+      if (!playSeq.isCurrent(seq) || !optionsRef.current.hasAudio) return
+      const state = await auditionSeam(DEFAULT_AUDITION_LEAD_SEC)
+      if (!playSeq.isCurrent(seq) || !optionsRef.current.hasAudio) return
+      applyPlaybackState(state)
+      optionsRef.current.setStatus('')
     } catch (error) {
-      opts.reportAuditionError(parseBackendError(error).message)
+      if (playSeq.isCurrent(seq)) {
+        optionsRef.current.flashStatus(
+          `${labelsRef.current.errorAuditionPrefix}: ${parseBackendError(error).message}`,
+          4500,
+        )
+      }
     }
-  }, [applyPlaybackState])
+  }, [applyPlaybackState, playSeq])
 
   const handleSeek = useCallback(
     async (timeSec: number) => {
@@ -254,18 +289,20 @@ export function usePlaybackTransport(options: PlaybackTransportOptions): Playbac
       const clamped = clamp(timeSec, opts.start, opts.end)
       const seq = seekSeq.next()
       playheadStore.set(clamped, clamp(clamped - opts.start, 0, Math.max(0, opts.loopDuration)))
-      if (isPlaying && playbackMode === 'loop') {
+      if (isPlayingRef.current && playbackModeRef.current === 'loop') {
         try {
           const state = await seekPlayback(clamped)
           if (seekSeq.isCurrent(seq)) {
             playheadStore.set(state.positionSec, state.loopOffsetSec)
           }
         } catch (error) {
-          opts.reportPlaybackError(parseBackendError(error).message)
+          optionsRef.current.setStatus(
+            `${labelsRef.current.errorPlaybackPrefix}: ${parseBackendError(error).message}`,
+          )
         }
       }
     },
-    [isPlaying, playbackMode, playheadStore, seekSeq],
+    [playheadStore, seekSeq],
   )
 
   const flushPendingTrimSeek = useCallback(async () => {
@@ -282,7 +319,10 @@ export function usePlaybackTransport(options: PlaybackTransportOptions): Playbac
         }
       }
     } catch (error) {
-      optionsRef.current.reportPlaybackError(parseBackendError(error).message)
+      pendingTrimSeekRef.current = null
+      optionsRef.current.setStatus(
+        `${labelsRef.current.errorPlaybackPrefix}: ${parseBackendError(error).message}`,
+      )
     } finally {
       trimSeekInFlightRef.current = false
     }
@@ -292,31 +332,40 @@ export function usePlaybackTransport(options: PlaybackTransportOptions): Playbac
     (positionSec: number) => {
       seekSeq.invalidate()
       playheadStore.set(positionSec)
-      if (isPlaying && playbackMode === 'trim') {
+      if (isPlayingRef.current && playbackModeRef.current === 'trim') {
         pendingTrimSeekRef.current = positionSec
         void flushPendingTrimSeek()
       }
     },
-    [flushPendingTrimSeek, isPlaying, playbackMode, playheadStore, seekSeq],
+    [flushPendingTrimSeek, playheadStore, seekSeq],
   )
 
   const handleTrimPlayPreview = useCallback(
     async (trimStart: number, trimEnd: number, fromSec?: number) => {
+      const seq = playSeq.next()
       try {
         pendingTrimSeekRef.current = null
-        applyPlaybackState(await playTrimPreview(trimStart, trimEnd, fromSec ?? trimStart))
+        const state = await playTrimPreview(trimStart, trimEnd, fromSec ?? trimStart)
+        if (!playSeq.isCurrent(seq)) return
+        applyPlaybackState(state)
       } catch (error) {
-        optionsRef.current.reportTrimPreviewError(parseBackendError(error).message)
+        if (playSeq.isCurrent(seq)) {
+          optionsRef.current.setStatus(
+            `${labelsRef.current.errorAuditionPrefix}: ${parseBackendError(error).message}`,
+          )
+        }
       }
     },
-    [applyPlaybackState],
+    [applyPlaybackState, playSeq],
   )
 
   const handleTrimPausePreview = useCallback(async () => {
+    const pSeq = playSeq.next()
     const seq = seekSeq.next()
     try {
       pendingTrimSeekRef.current = null
       const state = await pausePlayback()
+      if (!playSeq.isCurrent(pSeq)) return
       setIsPlaying(state.playing)
       setPlaybackMode(state.mode)
       setAudioAvailable(state.audioAvailable)
@@ -326,11 +375,14 @@ export function usePlaybackTransport(options: PlaybackTransportOptions): Playbac
         playheadStore.set(state.positionSec, state.loopOffsetSec)
       }
     } catch (error) {
+      if (!playSeq.isCurrent(pSeq)) return
       seekSeq.invalidate()
       setIsPlaying(false)
-      optionsRef.current.reportPlaybackError(parseBackendError(error).message)
+      optionsRef.current.setStatus(
+        `${labelsRef.current.errorPlaybackPrefix}: ${parseBackendError(error).message}`,
+      )
     }
-  }, [playheadStore, seekSeq])
+  }, [playSeq, playheadStore, seekSeq])
 
   return {
     isPlaying,
@@ -341,6 +393,8 @@ export function usePlaybackTransport(options: PlaybackTransportOptions): Playbac
     muted,
     playheadStore,
     applyPlaybackState,
+    isPlayingNow,
+    playLoopFrom,
     bumpSeekSeq,
     resetTransport,
     handleChangeVolume,

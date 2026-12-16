@@ -1,8 +1,10 @@
 use std::f64::consts::PI;
 use std::sync::atomic::AtomicBool;
 
+use rustfft::FftPlanner;
+
+use super::hnr::{HnrPeak, find_hnr_peak};
 use super::precondition::*;
-use super::svad::{HnrPeak, find_hnr_peak};
 use super::*;
 use crate::dsp::biquad::Biquad;
 
@@ -790,6 +792,64 @@ fn acf_fft_matches_direct_autocorrelation_exactly() {
                 "f0 mismatch: ref={} fft={}",
                 ref_pk.f0_hz,
                 fft_pk.f0_hz
+            );
+        }
+    }
+}
+
+#[test]
+fn hpss_sliding_median_matches_direct_median_for_even_windows() {
+    let num_frames = 12usize;
+    let l_h = 4usize;
+    let l_p = 6usize;
+    let mut rng = TestLcg(0xA5A5_1234_5678_9ABC);
+    let mut s_harm = vec![0.0f32; num_frames * HPSS_BINS];
+    for slot in &mut s_harm {
+        *slot = (rng.next_f64().abs() * 3.0) as f32;
+    }
+
+    let got = compute_hpss_harmonic(&s_harm, num_frames, l_h, l_p);
+    assert_eq!(got.len(), s_harm.len());
+
+    let direct_median = |vals: &mut [f32]| -> f32 {
+        let mid = vals.len() / 2;
+        let (_, m, _) = vals.select_nth_unstable_by(mid, |a, b| a.to_bits().cmp(&b.to_bits()));
+        *m
+    };
+
+    let h_half = l_h / 2;
+    let p_half = l_p / 2;
+    let mut h_ref = vec![0.0f32; num_frames * HPSS_BINS];
+    let mut win_h = vec![0.0f32; l_h];
+    for t in 0..num_frames {
+        for m in 0..HPSS_BINS {
+            for (j, slot) in win_h.iter_mut().enumerate() {
+                let tt = (t as isize + j as isize - h_half as isize)
+                    .clamp(0, num_frames as isize - 1) as usize;
+                *slot = s_harm[tt * HPSS_BINS + m];
+            }
+            h_ref[t * HPSS_BINS + m] = direct_median(&mut win_h);
+        }
+    }
+
+    let mut win_p = vec![0.0f32; l_p];
+    for t in 0..num_frames {
+        for m in 0..HPSS_BINS {
+            for (j, slot) in win_p.iter_mut().enumerate() {
+                let mm = (m as isize + j as isize - p_half as isize)
+                    .clamp(0, HPSS_BINS as isize - 1) as usize;
+                *slot = s_harm[t * HPSS_BINS + mm];
+            }
+            let p_m = direct_median(&mut win_p);
+            let h_m = h_ref[t * HPSS_BINS + m];
+            let h2 = (h_m as f64) * (h_m as f64);
+            let p2 = (p_m as f64) * (p_m as f64);
+            let expected = ((h2 / (h2 + p2 + 1e-12)) * s_harm[t * HPSS_BINS + m] as f64) as f32;
+            let actual = got[t * HPSS_BINS + m];
+            assert_eq!(
+                actual.to_bits(),
+                expected.to_bits(),
+                "HPSS mismatch at t={t} m={m}: got={actual} expected={expected}"
             );
         }
     }

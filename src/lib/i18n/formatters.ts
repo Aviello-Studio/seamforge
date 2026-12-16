@@ -45,6 +45,10 @@ export function formatBarsLocalized(bars: number, locale: Locale): string {
       return `${n} 小节`
     case 'ja':
       return `${n} 小節`
+    case 'ko':
+      return `${n} 마디`
+    case 'hi':
+      return `${n} बार`
     case 'es':
       return n === 1 ? '1 compás' : `${n} compases`
     case 'de':
@@ -73,6 +77,8 @@ const CHANNEL_LABELS: Record<Locale, { mono: string; stereo: string; multi: (n: 
   ru: { mono: 'Моно', stereo: 'Стерео', multi: (n) => `${n} кан.` },
   zh: { mono: '单声道', stereo: '立体声', multi: (n) => `${n} 声道` },
   ja: { mono: 'モノラル', stereo: 'ステレオ', multi: (n) => `${n} ch` },
+  ko: { mono: '모노', stereo: '스테레오', multi: (n) => `${n} ch` },
+  hi: { mono: 'मोनो', stereo: 'स्टीरियो', multi: (n) => `${n} ch` },
   es: { mono: 'Mono', stereo: 'Estéreo', multi: (n) => `${n} can.` },
   de: { mono: 'Mono', stereo: 'Stereo', multi: (n) => `${n} Kan.` },
 }
