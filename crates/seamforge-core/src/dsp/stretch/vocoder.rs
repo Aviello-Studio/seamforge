@@ -334,10 +334,13 @@ fn synthesize_and_overlap_add(
         }
     }
 
-    for n in n_start..n_end {
-        let out_idx = out_center + n - half;
-        let w = st.window[n];
-        norm[out_idx] += w * w;
+    let out_start = out_center + n_start - half;
+    let out_end = out_center + n_end - half;
+    for (dst, &w) in norm[out_start..out_end]
+        .iter_mut()
+        .zip(&st.window[n_start..n_end])
+    {
+        *dst += w * w;
     }
 }
 
