@@ -168,6 +168,7 @@ export function useMashupStudio({
       setSelectedId(cand.id)
       setConfig((prev) => ({ ...prev, role: cand.role }))
       const next = paramsFromCandidate(cand, active)
+      latestParamsRef.current = next
       setParams(next)
       await commitRender(next)
     },
@@ -188,6 +189,7 @@ export function useMashupStudio({
         const best = res.candidates[0]
         setSelectedId(best.id)
         const next = paramsFromCandidate(best, res)
+        latestParamsRef.current = next
         setParams(next)
         await commitRender(next)
       } else {
@@ -229,6 +231,7 @@ export function useMashupStudio({
       const next: MashupRenderParams = { ...latestParamsRef.current, ...patch }
       const nextRole = patch.role
       if (nextRole !== undefined) setConfig((prev) => ({ ...prev, role: nextRole }))
+      latestParamsRef.current = next
       setParams(next)
       if (!secondaryAudio || (!preview && selectedId === null)) return
       if (mode === 'immediate') {

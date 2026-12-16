@@ -35,11 +35,12 @@ fn commit_secondary_and_reset(
 }
 
 fn clear_secondary_and_reset(state: &AppState) -> Result<(), AppError> {
+    let mut session = state.lock_session()?;
+    session.clear_secondary();
     state.analysis_cancel().cancel_current();
     state.render_tracker().cancel_current();
     state.decode_tracker().cancel_current();
     state.playback().reset();
-    state.lock_session()?.clear_secondary();
     Ok(())
 }
 
@@ -102,9 +103,12 @@ pub(crate) async fn update_full_loop_params(
     params: FullLoopRenderParams,
     state: State<'_, AppState>,
 ) -> Result<SeamPreviewData, AppError> {
-    let (audio, expected_gen, expected_render_seq) =
-        state.lock_session()?.next_render_snapshot()?;
-    let (cancel, _cancel_guard) = state.render_tracker().begin();
+    let ((audio, expected_gen, expected_render_seq), (cancel, _cancel_guard)) = {
+        let mut session = state.lock_session()?;
+        let snapshot = session.next_render_snapshot()?;
+        let cancel_pair = state.render_tracker().begin();
+        (snapshot, cancel_pair)
+    };
 
     let (rendered, preview) = run_blocking("FullLoopRender", move || {
         let (rendered, preview) =
@@ -122,8 +126,12 @@ pub(crate) async fn preview_full_loop_params(
     params: FullLoopRenderParams,
     state: State<'_, AppState>,
 ) -> Result<SeamPreviewData, AppError> {
-    let (audio, expected_gen) = state.lock_session()?.active_snapshot()?;
-    let (cancel, _cancel_guard) = state.render_tracker().begin();
+    let ((audio, expected_gen), (cancel, _cancel_guard)) = {
+        let session = state.lock_session()?;
+        let snapshot = session.active_snapshot()?;
+        let cancel_pair = state.render_tracker().begin();
+        (snapshot, cancel_pair)
+    };
 
     let preview = run_blocking("FullLoopPreview", move || {
         compute_full_loop_preview(&audio.channels, audio.sample_rate, &params, &cancel)
@@ -165,9 +173,12 @@ pub(crate) async fn render_transition_mix(
     params: TransitionRenderParams,
     state: State<'_, AppState>,
 ) -> Result<TransitionPreviewData, AppError> {
-    let (track_a, track_b, expected_gen, expected_render_seq) =
-        state.lock_session()?.next_dual_render_snapshot()?;
-    let (cancel, _cancel_guard) = state.render_tracker().begin();
+    let ((track_a, track_b, expected_gen, expected_render_seq), (cancel, _cancel_guard)) = {
+        let mut session = state.lock_session()?;
+        let snapshot = session.next_dual_render_snapshot()?;
+        let cancel_pair = state.render_tracker().begin();
+        (snapshot, cancel_pair)
+    };
 
     let (rendered, preview) = run_blocking("TransitionRender", move || {
         let (rendered, preview) = render_transition(&track_a, &track_b, &params, &cancel)?;
@@ -210,9 +221,12 @@ pub(crate) async fn render_mashup_mix(
     params: MashupRenderParams,
     state: State<'_, AppState>,
 ) -> Result<MashupPreviewData, AppError> {
-    let (track_a, track_b, expected_gen, expected_render_seq) =
-        state.lock_session()?.next_dual_render_snapshot()?;
-    let (cancel, _cancel_guard) = state.render_tracker().begin();
+    let ((track_a, track_b, expected_gen, expected_render_seq), (cancel, _cancel_guard)) = {
+        let mut session = state.lock_session()?;
+        let snapshot = session.next_dual_render_snapshot()?;
+        let cancel_pair = state.render_tracker().begin();
+        (snapshot, cancel_pair)
+    };
 
     let (rendered, preview) = run_blocking("MashupRender", move || {
         let (rendered, preview) = render_mashup(&track_a, &track_b, &params, &cancel)?;

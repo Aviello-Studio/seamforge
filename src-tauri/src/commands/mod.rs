@@ -132,11 +132,12 @@ pub(crate) fn cancel_trim(state: State<'_, AppState>) -> Result<(), AppError> {
 
 #[tauri::command]
 pub(crate) fn clear_audio(state: State<'_, AppState>) -> Result<(), AppError> {
+    let mut session = state.lock_session()?;
+    session.clear();
     state.analysis_cancel().cancel_current();
     state.render_tracker().cancel_current();
     state.decode_tracker().cancel_current();
     state.playback().reset();
-    state.lock_session()?.clear();
     Ok(())
 }
 
@@ -180,8 +181,12 @@ pub(crate) async fn update_loop_params(
     curve: CrossfadeCurve,
     state: State<'_, AppState>,
 ) -> Result<SeamPreviewData, AppError> {
-    let (audio, expected_gen, expected_render_seq) =
-        state.lock_session()?.next_render_snapshot()?;
+    let (audio, expected_gen, expected_render_seq) = {
+        let mut session = state.lock_session()?;
+        let snapshot = session.next_render_snapshot()?;
+        state.render_tracker().cancel_current();
+        snapshot
+    };
 
     let (rendered, preview) = run_blocking("Render", move || {
         let (rendered, preview) =

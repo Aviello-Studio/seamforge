@@ -163,13 +163,14 @@ export function useMixStudio({
       if (nextMode === studioMode) return
       const seq = modeSeq.next()
       const hadMixAnalysis = transition.analyzing || mashup.analyzing
+      const hadPendingMix = transition.rendering || mashup.rendering || mashup.isPending()
       transition.cancelLocal()
       mashup.cancelLocal()
       transition.cancelPendingRender()
       mashup.cancelPendingRender()
       onEndProgress()
       const hadPendingLoop = await cancelLoopWork()
-      if (hadPendingLoop) {
+      if (hadPendingLoop || hadPendingMix) {
         lastCommittedModeRef.current = null
       }
       if (hadMixAnalysis) {
@@ -196,7 +197,9 @@ export function useMixStudio({
       mashup.analyzing,
       mashup.cancelLocal,
       mashup.cancelPendingRender,
+      mashup.isPending,
       mashup.reRenderLast,
+      mashup.rendering,
       modeSeq,
       onEndProgress,
       resetTransport,
@@ -206,6 +209,7 @@ export function useMixStudio({
       transition.cancelLocal,
       transition.cancelPendingRender,
       transition.reRenderLast,
+      transition.rendering,
     ],
   )
 
