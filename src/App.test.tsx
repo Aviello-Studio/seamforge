@@ -8,6 +8,7 @@ import type {
   PlaybackState,
   SeamPreviewData,
 } from './api/types'
+import { resetInteractionModalityForTests } from './lib/dom'
 import { I18nProvider } from './lib/i18n'
 import App from './App'
 
@@ -209,6 +210,7 @@ function stubPointerCapture(el: HTMLElement) {
 
 beforeEach(() => {
   window.localStorage.clear()
+  resetInteractionModalityForTests('keyboard')
   vi.clearAllMocks()
   backendMocks.resetListeners()
   backendMocks.isTauriRuntime.mockReturnValue(true)
@@ -1121,5 +1123,186 @@ describe('App behavioral contracts (happy-dom)', () => {
     })
 
     expect(backendMocks.setPlaybackVolume).toHaveBeenLastCalledWith(0.85)
+  })
+
+  it('plays trim preview on Space instead of loading when opening a second file, and does not hijack Space after pointer clicks', async () => {
+    const SECOND_AUDIO: AudioSummary = {
+      ...SAMPLE_AUDIO,
+      fileName: 'second-track.wav',
+      filePath: 'C:/tracks/second-track.wav',
+    }
+    backendMocks.pickAudioFile
+      .mockResolvedValueOnce(SAMPLE_AUDIO.filePath)
+      .mockResolvedValueOnce(SECOND_AUDIO.filePath)
+    backendMocks.loadAudio
+      .mockResolvedValueOnce(SAMPLE_AUDIO)
+      .mockResolvedValueOnce(SECOND_AUDIO)
+    backendMocks.playTrimPreview.mockResolvedValue({
+      playing: true,
+      mode: 'trim',
+      positionSec: 0,
+      loopOffsetSec: 0,
+      loopDurationSec: 20,
+      audioAvailable: true,
+      audioError: null,
+    })
+    let loopPlaying = false
+    backendMocks.playLoop.mockImplementation(async () => {
+      loopPlaying = true
+      return {
+        playing: true,
+        mode: 'loop',
+        positionSec: 0,
+        loopOffsetSec: 0,
+        loopDurationSec: 20,
+        audioAvailable: true,
+        audioError: null,
+      }
+    })
+    backendMocks.pausePlayback.mockImplementation(async () => {
+      loopPlaying = false
+      return IDLE_PLAYBACK
+    })
+    backendMocks.getPlaybackState.mockImplementation(async () => ({
+      playing: loopPlaying,
+      mode: loopPlaying ? 'loop' : 'idle',
+      positionSec: 0,
+      loopOffsetSec: 0,
+      loopDurationSec: loopPlaying ? 20 : 0,
+      audioAvailable: true,
+      audioError: null,
+    }))
+
+    renderApp()
+
+    // Load first file via pointer click.
+    const chooseBtn = screen.getByRole('button', { name: /Choose file/i })
+    fireEvent.pointerDown(chooseBtn)
+    fireEvent.click(chooseBtn)
+    const firstTrim = await screen.findByRole('dialog', { name: 'Trim source file' })
+    fireEvent.pointerDown(within(firstTrim).getByRole('button', { name: 'Use full file' }))
+    fireEvent.click(within(firstTrim).getByRole('button', { name: 'Use full file' }))
+    await screen.findByRole('region', { name: 'Seam inspector' })
+    expect(backendMocks.applyTrim).toHaveBeenCalledTimes(1)
+
+    // Mouse-click the TitleBar Open button to load a second file (pointer modality).
+    const openBtn = screen.getByRole('button', { name: 'Open' })
+    fireEvent.pointerDown(openBtn)
+    openBtn.focus()
+    fireEvent.click(openBtn)
+
+    const secondTrim = await screen.findByRole('dialog', { name: 'Trim source file' })
+    // Focus lands on the dialog container, never the Apply button, so Space plays preview instead of loading.
+    expect(document.activeElement).toBe(secondTrim)
+    fireEvent.keyDown(document.activeElement as HTMLElement, { code: 'Space', key: ' ' })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(backendMocks.playTrimPreview).toHaveBeenCalledTimes(1)
+    expect(backendMocks.applyTrim).toHaveBeenCalledTimes(1)
+
+    // Shift+Tab from the TrimModal container wraps cleanly to the last focusable button (Apply trim).
+    const applyBtn = within(secondTrim).getByRole('button', { name: 'Apply trim' })
+    fireEvent.keyDown(secondTrim, { code: 'Tab', key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(applyBtn)
+
+    // Close TrimModal by confirming via pointer click, then verify Space plays loop even if Open/Find loops was clicked.
+    fireEvent.pointerDown(applyBtn)
+    fireEvent.click(applyBtn)
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(backendMocks.applyTrim).toHaveBeenCalledTimes(2)
+    expect(document.activeElement).not.toBe(openBtn)
+
+    // Click Find loops (leaves pointer focus on the button), then press Space -> toggles playback instead of re-clicking.
+    const findLoopsBtn = screen.getByRole('button', { name: /Find loops/i })
+    fireEvent.pointerDown(findLoopsBtn)
+    findLoopsBtn.focus()
+    const spaceAfterPointer = new KeyboardEvent('keydown', {
+      code: 'Space',
+      key: ' ',
+      bubbles: true,
+      cancelable: true,
+    })
+    findLoopsBtn.dispatchEvent(spaceAfterPointer)
+    expect(spaceAfterPointer.defaultPrevented).toBe(true)
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(backendMocks.playLoop).toHaveBeenCalledTimes(1)
+    expect(document.activeElement).not.toBe(findLoopsBtn)
+
+    // Pointer-clicking Zoom in and panning with ArrowRight must not re-enable Space button hijacking.
+    const pauseCallsBefore = backendMocks.pausePlayback.mock.calls.length
+    const zoomInBtn = screen.getByRole('button', { name: 'Zoom in' })
+    fireEvent.pointerDown(zoomInBtn)
+    zoomInBtn.focus()
+    fireEvent.click(zoomInBtn)
+    fireEvent.keyDown(zoomInBtn, { code: 'ArrowRight', key: 'ArrowRight' })
+    const spaceAfterArrowPan = new KeyboardEvent('keydown', {
+      code: 'Space',
+      key: ' ',
+      bubbles: true,
+      cancelable: true,
+    })
+    zoomInBtn.dispatchEvent(spaceAfterArrowPan)
+    expect(spaceAfterArrowPan.defaultPrevented).toBe(true)
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(backendMocks.pausePlayback.mock.calls.length).toBe(pauseCallsBefore + 1)
+    expect(document.activeElement).not.toBe(zoomInBtn)
+  })
+
+  it('supports keyboard zoom (+ / - / 0 / Ctrl++ / ISO / Z) and arrow panning on the waveform', async () => {
+    backendMocks.pickAudioFile.mockResolvedValue(SAMPLE_AUDIO.filePath)
+    renderApp()
+
+    fireEvent.click(screen.getByRole('button', { name: /Choose file/i }))
+    const trimDialog = await screen.findByRole('dialog', { name: 'Trim source file' })
+    fireEvent.click(within(trimDialog).getByRole('button', { name: 'Use full file' }))
+    await screen.findByRole('region', { name: 'Seam inspector' })
+
+    expect(screen.getByText('1.0×')).toBeTruthy()
+
+    // Plain '=' / '+' zooms in to 1.5x.
+    fireEvent.keyDown(window, { code: 'Equal', key: '+' })
+    expect(screen.getByText('1.5×')).toBeTruthy()
+
+    // Ctrl+'+' zooms in further and prevents browser page zoom.
+    const ctrlZoom = new KeyboardEvent('keydown', {
+      code: 'Equal',
+      key: '+',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    act(() => {
+      window.dispatchEvent(ctrlZoom)
+    })
+    expect(ctrlZoom.defaultPrevented).toBe(true)
+    expect(screen.getByText('2.3×')).toBeTruthy()
+
+    // ArrowRight pans while zoomed without focusing the panbar.
+    const panbar = screen.getByRole('scrollbar', { name: 'Waveform navigation' })
+    const initialVal = Number(panbar.getAttribute('aria-valuenow'))
+    fireEvent.keyDown(window, { code: 'ArrowRight', key: 'ArrowRight' })
+    expect(Number(panbar.getAttribute('aria-valuenow'))).toBeGreaterThan(initialVal)
+
+    // '-' zooms out, ISO '+' zooms in, ISO '-' zooms out, and '0' resets back to 1.0x.
+    fireEvent.keyDown(window, { code: 'Minus', key: '-' })
+    expect(screen.getByText('1.5×')).toBeTruthy()
+    fireEvent.keyDown(window, { code: 'BracketRight', key: '+' })
+    expect(screen.getByText('2.3×')).toBeTruthy()
+    fireEvent.keyDown(window, { code: 'Slash', key: '-' })
+    expect(screen.getByText('1.5×')).toBeTruthy()
+    fireEvent.keyDown(window, { code: 'Digit0', key: '0' })
+    expect(screen.getByText('1.0×')).toBeTruthy()
+
+    // 'Z' zooms to seam.
+    fireEvent.keyDown(window, { code: 'KeyZ', key: 'z' })
+    expect(screen.queryByText('1.0×')).toBeNull()
   })
 })

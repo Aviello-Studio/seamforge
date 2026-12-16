@@ -4,6 +4,7 @@ import { Pause, Play, Scissors, X } from 'lucide-react'
 import type { AudioSummary } from '../api/types'
 import { prepareCanvas2d } from '../lib/canvas'
 import {
+  blurPointerFocusedButton,
   isInteractiveSpaceTarget,
   isTextEditableTarget,
   useElementSize,
@@ -56,15 +57,15 @@ export function TrimModal({
   const [trimEnd, setTrimEnd] = useState(pending.duration)
 
   const modalRef = useRef<HTMLDivElement | null>(null)
-  const applyButtonRef = useRef<HTMLButtonElement | null>(null)
   const wrapRef = useRef<HTMLDivElement | null>(null)
   const baseCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const size = useElementSize(wrapRef)
 
   useModalFocusTrap(modalRef, {
-    initialFocusRef: applyButtonRef,
+    initialFocusRef: modalRef,
     active: !shortcutsDisabled,
+    restoreFocus: false,
   })
 
   useEffect(() => {
@@ -94,6 +95,7 @@ export function TrimModal({
 
     if (event.code === 'Space' && !event.ctrlKey && !event.metaKey && !event.altKey) {
       if (isTextEditable || isInteractiveSpaceTarget(event.target)) return
+      blurPointerFocusedButton(event.target)
       event.preventDefault()
       event.stopPropagation()
       if (!event.repeat) {
@@ -366,7 +368,6 @@ export function TrimModal({
             </button>
 
             <button
-              ref={applyButtonRef}
               type="button"
               className="btn btn--primary"
               onClick={() => onConfirm(trimStart, trimEnd)}

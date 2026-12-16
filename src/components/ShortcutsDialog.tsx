@@ -37,7 +37,7 @@ export function ShortcutsDialog({ onClose }: ShortcutsDialogProps) {
     { id: 'candidates', keys: '1–8', desc: t.helpRowCandidates },
     { id: 'open', keys: 'Ctrl+O', desc: t.helpRowOpen },
     { id: 'export', keys: 'Ctrl+S', desc: t.helpRowExport },
-    { id: 'zoom', keys: t.keyWheel, desc: t.helpRowZoom },
+    { id: 'zoom', keys: `${t.keyWheel} / + / - / 0`, desc: t.helpRowZoom },
     { id: 'pan', keys: t.keyShiftWheel, desc: t.helpRowPan },
   ]
 

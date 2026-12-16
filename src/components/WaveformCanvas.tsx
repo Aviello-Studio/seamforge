@@ -3,7 +3,7 @@ import { Crosshair, Grid3x3, Maximize2, ZoomIn, ZoomOut } from 'lucide-react'
 import type { AnalysisRegime } from '../api/types'
 import { shouldRenderBeatGrid } from '../lib/analysis'
 import { prepareCanvas2d } from '../lib/canvas'
-import { useElementSize, useRafCoalesced } from '../lib/dom'
+import { isTextEditableTarget, useElementSize, useRafCoalesced } from '../lib/dom'
 import { clamp } from '../lib/format'
 import { useI18n } from '../lib/i18n'
 import { type PlayheadStore, usePlayheadSubscription } from '../lib/playheadStore'
@@ -23,6 +23,7 @@ export interface WaveformCanvasProps {
   regime?: AnalysisRegime | null
   showBeats: boolean
   disabled?: boolean
+  shortcutsBlocked?: boolean
   onChangeBounds: (nextStart: number, nextEnd: number) => void
   /** Fired once when a bounds drag or region selection ends, with the final committed bounds. */
   onCommitBounds?: (nextStart: number, nextEnd: number) => void
@@ -46,6 +47,7 @@ export const WaveformCanvas = memo(function WaveformCanvas({
   regime = null,
   showBeats,
   disabled = false,
+  shortcutsBlocked = false,
   onChangeBounds,
   onCommitBounds,
   onSeek,
@@ -125,19 +127,23 @@ export const WaveformCanvas = memo(function WaveformCanvas({
 
   const handleWheel = useEffectEvent((event: WheelEvent) => {
     const stage = stageRef.current
-    if (!stage || size.width <= 0 || duration <= 0) return
+    if (!stage || duration <= 0) return
+    const rect = stage.getBoundingClientRect()
+    const stageWidth = size.width > 0 ? size.width : rect.width
+    if (stageWidth <= 0) return
     event.preventDefault()
 
     const horizontalPan = event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)
     if (horizontalPan) {
       if (zoom <= 1) return
       const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY
-      const panSec = (delta / size.width) * viewDuration * 0.85
+      if (delta === 0) return
+      const panSec = (delta / stageWidth) * viewDuration * 0.85
       setViewStart((prev) => clamp(prev + panSec, 0, maxViewStart))
       return
     }
 
-    const rect = stage.getBoundingClientRect()
+    if (event.deltaY === 0) return
     const cursorRatio = clamp((event.clientX - rect.left) / Math.max(1, rect.width), 0, 1)
     const factor = event.deltaY < 0 ? 1.28 : 1 / 1.28
     applyZoom(zoom * factor, cursorRatio)
@@ -150,6 +156,67 @@ export const WaveformCanvas = memo(function WaveformCanvas({
     // Non-passive listener lets wheel zoom call preventDefault without console warnings.
     stage.addEventListener('wheel', handleWheel, { passive: false })
     return () => stage.removeEventListener('wheel', handleWheel)
+  }, [])
+
+  const getKeyboardZoomAnchor = (): number => {
+    const playheadSec = playheadStore.get().positionSec
+    if (playheadSec >= clampedViewStart && playheadSec <= clampedViewStart + viewDuration) {
+      return clamp((playheadSec - clampedViewStart) / viewDuration, 0, 1)
+    }
+    return 0.5
+  }
+
+  const handleWaveformKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    if (shortcutsBlocked || duration <= 0 || event.altKey) return
+    const target = event.target instanceof HTMLElement ? event.target : null
+    if (isTextEditableTarget(target)) return
+
+    const hasCtrlOrMeta = event.ctrlKey || event.metaKey
+    if (
+      event.code === 'Equal' ||
+      event.code === 'NumpadAdd' ||
+      event.key === '+' ||
+      event.key === '='
+    ) {
+      if (!hasCtrlOrMeta && target?.tagName === 'SELECT') return
+      event.preventDefault()
+      applyZoom(zoom * 1.5, getKeyboardZoomAnchor())
+      return
+    }
+    if (event.code === 'Minus' || event.code === 'NumpadSubtract' || event.key === '-') {
+      if (!hasCtrlOrMeta && target?.tagName === 'SELECT') return
+      event.preventDefault()
+      applyZoom(zoom / 1.5, getKeyboardZoomAnchor())
+      return
+    }
+    if ((event.code === 'Digit0' || event.code === 'Numpad0') && !event.shiftKey) {
+      if (!hasCtrlOrMeta && target?.tagName === 'SELECT') return
+      event.preventDefault()
+      setZoom(1)
+      setViewStart(0)
+      return
+    }
+    if (hasCtrlOrMeta) return
+
+    if (event.code === 'KeyZ' && !event.repeat && target?.tagName !== 'SELECT') {
+      event.preventDefault()
+      handleZoomToSeam()
+      return
+    }
+
+    if ((event.code === 'ArrowLeft' || event.code === 'ArrowRight') && zoom > 1) {
+      if (target && target.closest('input, select, textarea, [role="scrollbar"]')) return
+      event.preventDefault()
+      const step = viewDuration * (event.shiftKey ? 0.45 : 0.15)
+      setViewStart((prev) =>
+        clamp(event.code === 'ArrowLeft' ? prev - step : prev + step, 0, maxViewStart),
+      )
+    }
+  })
+
+  useEffect(() => {
+    window.addEventListener('keydown', handleWaveformKeyDown, true)
+    return () => window.removeEventListener('keydown', handleWaveformKeyDown, true)
   }, [])
 
   useEffect(() => {

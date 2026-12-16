@@ -20,14 +20,10 @@ const FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(', ')
 
-const INTERACTIVE_SPACE_SELECTOR = [
-  'button',
+const ALWAYS_INTERACTIVE_SPACE_SELECTOR = [
   'select',
   'a[href]',
   'summary',
-  'input[type="button"]',
-  'input[type="submit"]',
-  'input[type="reset"]',
   'input[type="checkbox"]',
   'input[type="radio"]',
   '[role="radio"]',
@@ -36,6 +32,50 @@ const INTERACTIVE_SPACE_SELECTOR = [
   '[role="checkbox"]',
   '[role="switch"]',
 ].join(', ')
+
+const BUTTON_SPACE_SELECTOR = [
+  'button',
+  'input[type="button"]',
+  'input[type="submit"]',
+  'input[type="reset"]',
+].join(', ')
+
+export type InteractionModality = 'keyboard' | 'pointer'
+
+let interactionModality: InteractionModality = 'keyboard'
+let modalityListenersInstalled = false
+
+export function ensureModalityListeners(): void {
+  if (modalityListenersInstalled || typeof window === 'undefined') return
+  modalityListenersInstalled = true
+  window.addEventListener(
+    'pointerdown',
+    () => {
+      interactionModality = 'pointer'
+    },
+    { capture: true, passive: true },
+  )
+  window.addEventListener(
+    'keydown',
+    (event: KeyboardEvent) => {
+      // Only Tab moves focus onto native buttons; Arrow keys pan/scrub without moving focus to buttons.
+      if (event.key === 'Tab') {
+        interactionModality = 'keyboard'
+      }
+    },
+    { capture: true, passive: true },
+  )
+}
+
+export function getInteractionModality(): InteractionModality {
+  ensureModalityListeners()
+  return interactionModality
+}
+
+export function resetInteractionModalityForTests(modality: InteractionModality = 'keyboard'): void {
+  ensureModalityListeners()
+  interactionModality = modality
+}
 
 export function isTextEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false
@@ -47,10 +87,22 @@ export function isTextEditableTarget(target: EventTarget | null): boolean {
 }
 
 export function isInteractiveSpaceTarget(target: EventTarget | null): boolean {
+  ensureModalityListeners()
   const element =
     target instanceof Element ? target : target instanceof Node ? target.parentElement : null
   if (!element) return false
-  return element.closest(INTERACTIVE_SPACE_SELECTOR) !== null
+  if (element.closest(ALWAYS_INTERACTIVE_SPACE_SELECTOR) !== null) return true
+  if (element.closest(BUTTON_SPACE_SELECTOR) !== null) {
+    return interactionModality === 'keyboard'
+  }
+  return false
+}
+
+export function blurPointerFocusedButton(target: EventTarget | null): void {
+  if (interactionModality !== 'pointer') return
+  if (target instanceof HTMLElement && target.closest(BUTTON_SPACE_SELECTOR) !== null) {
+    target.blur()
+  }
 }
 
 export interface ElementSize {
@@ -166,21 +218,31 @@ function getFocusableElements(container: HTMLElement): HTMLElement[] {
 export interface ModalFocusTrapOptions {
   initialFocusRef?: RefObject<HTMLElement | null>
   active?: boolean
+  restoreFocus?: boolean
 }
 
 export function useModalFocusTrap(
   containerRef: RefObject<HTMLElement | null>,
   options: ModalFocusTrapOptions = {},
 ): void {
-  const { initialFocusRef, active = true } = options
+  const { initialFocusRef, active = true, restoreFocus = true } = options
   const initializedRef = useRef(false)
+  const restoreFocusRef = useRef(restoreFocus)
+  restoreFocusRef.current = restoreFocus
 
-  // Save prior focus on mount and restore on unmount only, so stacked modals do not fight.
+  // Save prior focus on mount and restore on unmount only when navigated by keyboard,
+  // so mouse clicks on toolbar buttons (like Open) never trap subsequent Space playback.
   useEffect(() => {
+    ensureModalityListeners()
     const previouslyFocused =
       document.activeElement instanceof HTMLElement ? document.activeElement : null
     return () => {
-      if (previouslyFocused && previouslyFocused.isConnected) {
+      if (
+        restoreFocusRef.current &&
+        previouslyFocused &&
+        previouslyFocused.isConnected &&
+        interactionModality === 'keyboard'
+      ) {
         previouslyFocused.focus()
       }
     }
@@ -201,8 +263,13 @@ export function useModalFocusTrap(
         }
       }
       if (!container.contains(document.activeElement)) {
-        const focusables = getFocusableElements(container)
-        ;(focusables[0] ?? container).focus()
+        const preferred = initialFocusRef?.current
+        if (preferred && container.contains(preferred)) {
+          preferred.focus()
+        } else {
+          const focusables = getFocusableElements(container)
+          ;(focusables[0] ?? container).focus()
+        }
       }
     }
 
@@ -222,7 +289,12 @@ export function useModalFocusTrap(
         document.activeElement instanceof HTMLElement ? document.activeElement : null
 
       if (event.shiftKey) {
-        if (!activeEl || !container.contains(activeEl) || activeEl === first) {
+        if (
+          !activeEl ||
+          !container.contains(activeEl) ||
+          activeEl === container ||
+          activeEl === first
+        ) {
           event.preventDefault()
           last.focus()
         }

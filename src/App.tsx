@@ -105,9 +105,11 @@ function App() {
     void analysisCtrl.handleAnalyze()
   }, [analysisCtrl.handleAnalyze])
 
+  const shortcutsBlocked =
+    Boolean(pendingAudio) || files.confirmAction !== null || showShortcuts || exportMenuOpen
+
   useShortcuts({
-    blocked:
-      Boolean(pendingAudio) || files.confirmAction !== null || showShortcuts || exportMenuOpen,
+    blocked: shortcutsBlocked,
     hasAudio: audio !== null,
     candidates: loop.candidates,
     openFile: files.handleOpenFile,
@@ -156,6 +158,7 @@ function App() {
                 regime={session.analysis?.regime ?? null}
                 showBeats={showBeats}
                 disabled={analyzing}
+                shortcutsBlocked={shortcutsBlocked}
                 onChangeBounds={loop.updateBounds}
                 onCommitBounds={loop.commitBounds}
                 onSeek={transport.handleSeek}
