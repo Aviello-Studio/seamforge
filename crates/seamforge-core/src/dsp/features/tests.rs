@@ -225,8 +225,8 @@ fn hpss_and_tuning_compensated_cens_chroma() {
     let mut sum_triad = 0.0f64;
     let mut sum_all = 0.0f64;
     for f in mid {
-        for c in 0..12 {
-            let p = (f.cens_chroma[c] as f64).powi(2);
+        for (c, &chroma) in f.cens_chroma.iter().enumerate() {
+            let p = (chroma as f64).powi(2);
             sum_all += p;
             if c == 9 || c == 1 || c == 4 {
                 sum_triad += p;
