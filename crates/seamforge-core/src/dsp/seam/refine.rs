@@ -139,7 +139,9 @@ pub(super) fn refine_percussive_hf_cliff(ctx: &SeamContext<'_>, pocket: &mut Poc
     else {
         return;
     };
-    if orig_hf <= 3.5 {
+    let natural_hf =
+        hf_band_jump_db(&ctx.data.channels, ctx.sr, pocket.end_idx, pocket.end_idx).unwrap_or(0.0);
+    if orig_hf <= 3.5 || orig_hf <= natural_hf + 1.5 {
         return;
     }
 

@@ -24,17 +24,21 @@ export function formatTimeDetailed(seconds: number): string {
   return formatClock(seconds, 1000, 3)
 }
 
-export function defaultExportFileName(sourceName: string): string {
+export type ExportNameKind = 'loop' | 'transition' | 'mashup'
+
+export function defaultExportFileName(sourceName: string, kind: ExportNameKind = 'loop'): string {
+  const tag = kind === 'loop' ? 'seamless' : kind
+  const fallbackBase = kind === 'loop' ? 'loop' : 'mix'
   const trimmed = sourceName.trim()
   if (!trimmed) {
-    return 'loop-seamless.wav'
+    return `${fallbackBase}-${tag}.wav`
   }
   const lastSlash = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
   const fileOnly = lastSlash >= 0 ? trimmed.slice(lastSlash + 1) : trimmed
   if (!fileOnly) {
-    return 'loop-seamless.wav'
+    return `${fallbackBase}-${tag}.wav`
   }
   const dotIndex = fileOnly.lastIndexOf('.')
   const base = dotIndex > 0 ? fileOnly.slice(0, dotIndex) : fileOnly
-  return `${base}-seamless.wav`
+  return `${base}-${tag}.wav`
 }

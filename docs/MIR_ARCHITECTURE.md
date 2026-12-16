@@ -59,11 +59,20 @@ During modularization of the initial monolithic `src-tauri/src/dsp.rs`, each ear
 ```
 crates/seamforge-core/src/dsp/
 ├── mod.rs          # Public contracts, backward-compatible API, 6-stage orchestrator
+├── types.rs        # Shared DSP wire DTOs and metrics
+├── math.rs         # Shared numeric/correlation helpers
 ├── biquad.rs       # Shared zero-allocation second-order IIR biquad filters
 ├── features/       # Stage 1: Preconditioning, Multi-res STFT, HPSS, CENS, MFCC+Δ, Contrast, SVAD
 ├── rhythm/         # Stage 2: 6 ODFs, Octave-aware Tempo, Parallel DP Beats, Regime Gate, Bar-Phase DBN
-├── candidates.rs   # Stage 3–4: Dual-Regime Candidate Discovery, Vocal Guardrail, Symmetric Context Ranking
-└── seam/           # Stage 5–6: Sub-Band WSOLA Lag Lock, Dual-Band Adaptive Rendering, Zero-Crossing, SeamMetrics
+├── candidates/     # Stage 3–4: Dual-Regime Candidate Discovery, Vocal Guardrail, Symmetric Context Ranking
+├── seam/           # Stage 5–6: Sub-Band WSOLA Lag Lock, Dual-Band Adaptive Rendering, Zero-Crossing, SeamMetrics
+├── key/            # Musical key detection (Krumhansl/Temperley/Sha'ath profiles) & Camelot wheel scoring
+├── stretch/        # Phase-locked STFT time-stretching & pitch-shifting (no external GPL/commercial DSP)
+├── loudness/       # ITU-R BS.1770-4 K-weighted integrated LUFS measurement & true-peak limiting
+├── full_loop/      # Full-track seamless looping (Edge wrap + micro-tempo snap, Reverb tail foldback)
+├── transition/     # 2-track DJ transitions (A -> B): cue discovery, Camelot/tempo ramp, 4 transition styles
+├── separation/     # Pure-DSP vocal/backing carving (Center/Side + HPSS + REPET-SIM) & vocal ducking
+└── mashup/         # Full 2-track mashups (A + B): beat-sync mashability, harmonic/tempo align, LUFS mixdown
 ```
 
 ### Stage Summary
@@ -76,7 +85,7 @@ crates/seamforge-core/src/dsp/
    - Estimates tempo over `[40, 220]` BPM using a `C^1`-smooth log-Gaussian plateau prior, fast-range (`>=110 BPM`) seeding, and continuous `smoothstep` pulse-coverage scoring (`drum_cov`, `parity_min`, `hat_only_frac`, `mid_drum_cov`, `tri_pen`) with zero hard BPM cliffs.
    - Runs 4 parallel adaptive DP beat trackers, measures pairwise circular phase-error mutual information (`min(1.5, 0.1 * dur)` adaptive trim with 2:1 sub-harmonic lock handling), applies continuous `±120 ms` median-subtracted physical impulse/crest gating (`g_phys`) + hop-aware `rubato_cv_thresh`, and routes into `AnalysisRegime::{Metered, ElasticRubato, BeatlessContinuous}` respecting `AnalysisMode` hints.
    - Evaluates a pure-DSP harmonic-debiased Bar-Phase Viterbi/DBN across $M \in \{2, 3, 4, 5, 6, 7, 8, 9, 11, 12\}$ beats/bar using interior-beat `mod_gated_zscore` channels (`meter_low`, `odf_drum`, `d_nov`, `d_harm`), rhythm/harmonic ACF + L1 bar recurrence (excluding raw chroma-cosine inflation), and `u_downbeat = 0.58*u_low + 0.34*u_harm + 0.08*u_drum` downbeat voting, emitting `beats_per_bar`, `downbeat_offset`, and `meter_confidence`.
-3. **Stage 3–4 (`dsp/candidates.rs`):**
+3. **Stage 3–4 (`dsp/candidates/`):**
    - *Metered / ElasticRubato:* Bar-phase-locked pairs with pre-onset valley backtracking and vocal/consonant boundary guardrail (allowing exact vocal hooks via symmetric `±0.85 s` MFCC + `ΔMFCC` + pitch match).
    - *BeatlessContinuous:* Strided time-delay-embedded multi-feature SSM with diagonal path enhancement and novelty-minima stationary region selection.
    - Symmetric pre+post context scoring and stratified duration-bucket pooling.
@@ -111,3 +120,21 @@ Full multi-genre DSP, vocal guardrail, odd-meter, and WAV export E2E verificatio
 ```powershell
 cargo test -p seamforge_e2e --release --features live-seamforge
 ```
+
+---
+
+## 6. Studio Mix & Full-Loop Modules (`v0.9.2`)
+
+Version `0.9.2` extends `crates/seamforge-core/src/dsp/` with seven pure-Rust MIT modules built on the same zero-copied-code, zero-copyleft, zero-neural-runtime foundation (`std` + `rustfft` + optional `rayon`):
+
+| Module | Role | Algorithmic Foundation (Zero Copied Code) |
+| :--- | :--- | :--- |
+| **`key/`** | Tonic/mode detection, Camelot wheel code (`1A`–`12B`), and harmonic compatibility scoring across pitch transpositions. | Weighted pitch-class profile correlation (Krumhansl-Kessler / Temperley / Sha'ath EDMA) over tuning-compensated CENS chroma, plus circular Camelot distance. |
+| **`stretch/`** | Phase-coherent audio time-stretching and pitch-shifting (including time-varying tempo ramps). | Identity phase-locked STFT phase vocoder with spectral peak phase locking (informed by Laroche & Dolson and Geraint Luff's ADC'22 spectral phase-locking principles). |
+| **`loudness/`** | Integrated loudness matching and oversampled true-peak ceiling protection for transitions and mashups. | ITU-R BS.1770-4 K-weighting biquad cascade, 400 ms gated loudness integration (`-70 LKFS` absolute / `-10 LU` relative gates), and lookahead true-peak limiting. |
+| **`full_loop/`** | Seamless end-to-start looping of an entire track via **Edge wrap** (silence trim, wrap-duration optimization, optional `±2.5%` micro-tempo snap) or **Reverb tail** (tail foldback preserving 100% track length). | Reuses SeamForge's sub-band WSOLA lag lock, dual-band `<150 Hz` LR4 crossfade, and `stretch/` for bounded micro-tempo snapping. |
+| **`transition/`** | 2-track DJ transitions (`A → B`) with automatic outro/drop cue discovery, beat-locked tempo ramp, and 4 mix styles (**Bass Swap**, **Smooth**, **Filter Sweep**, **Echo Out**). | Structural novelty/energy phrase cueing and DJ cue compatibility informed by Vande Veire & De Bie (*AutoDJ*), combined with LR4/biquad crossover automation and tempo-synced stereo feedback delay. |
+| **`separation/`** | Pure-DSP vocal/backing spectral carving and sidechain vocal ducking for 2-track mashups without shipping multi-hundred-MB neural separation models. | Center/Side spatial extraction combined with FitzGerald's median Harmonic-Percussive Source Separation (HPSS) and Rafii & Pardo's REPET-SIM repeating-background similarity masking. |
+| **`mashup/`** | Full 2-track mashup discovery and rendering (`A + B`) across beat-synchronous alignments and semitone shifts. | Beat-synchronous harmonic, rhythmic, and spectral balance mashability scoring informed by Davies et al. (*AutoMashUpper*), paired with `stretch/`, `separation/`, dynamic vocal ducking, and `loudness/` BS.1770-4 mixdown. |
+
+Core SVAD vocal protection in `dsp/features/` and `dsp/candidates/` was also hardened in `v0.9.2` to reject purely instrumental tonal leads (synths, guitars, bowed strings) while adding sustained-vowel hysteresis and wider phrase context for drawn-out legato vocals.

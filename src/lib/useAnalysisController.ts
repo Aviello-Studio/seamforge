@@ -1,12 +1,22 @@
 import type React from 'react'
 import { useCallback, useEffect } from 'react'
 import {
+  analyzeFullTrackLoop,
   analyzeLoops,
   cancelAnalysis,
   onAnalysisProgress,
   parseBackendError,
 } from '../api/backend'
-import type { AnalysisMode, AudioSummary, CrossfadeCurve, LoopCandidate } from '../api/types'
+import type {
+  AnalysisMode,
+  AnalysisResult,
+  AudioSummary,
+  CrossfadeCurve,
+  FullLoopStrategy,
+  FullTrackLoopResult,
+  LoopCandidate,
+  LoopScope,
+} from '../api/types'
 import { useI18n } from './i18n'
 import type { LoopSessionAction } from './loopSessionReducer'
 import type { PlayheadStore } from './playheadStore'
@@ -17,6 +27,11 @@ export interface UseAnalysisControllerParams {
   analyzing: boolean
   analysisMode: AnalysisMode
   hasAnalysis: boolean
+  loopScope?: LoopScope
+  fullLoopStrategy?: FullLoopStrategy
+  fullLoopTailMs?: number
+  fullLoopMicroStretch?: boolean
+  onFullLoopAnalyzed?: (result: FullTrackLoopResult) => void
   dispatch: React.Dispatch<LoopSessionAction>
   playheadStore: PlayheadStore
   nextAnalysisRunId: () => number
@@ -36,11 +51,31 @@ export interface UseAnalysisControllerParams {
   flashStatus: (text: string, durationMs: number) => void
 }
 
+function fullTrackToAnalysisResult(full: FullTrackLoopResult): AnalysisResult {
+  return {
+    bpm: full.bpm ?? 0,
+    beatsPerBar: full.beatsPerBar ?? 4,
+    beatTimes: full.beatTimes,
+    candidates: full.candidates,
+    downbeatOffset: full.downbeatOffset,
+    regime: full.regime,
+    meterConfidence: full.beatsPerBar !== null ? 0.9 : 0,
+    bpmConfidence: full.bpm !== null ? 0.9 : 0,
+    durationSec: full.durationSec,
+    sampleRate: full.sampleRate,
+  }
+}
+
 export function useAnalysisController({
   audio,
   analyzing,
   analysisMode,
   hasAnalysis,
+  loopScope = 'section',
+  fullLoopStrategy = 'edgeWrap',
+  fullLoopTailMs = 250,
+  fullLoopMicroStretch = true,
+  onFullLoopAnalyzed,
   dispatch,
   playheadStore,
   nextAnalysisRunId,
@@ -114,15 +149,29 @@ export function useAnalysisController({
   )
 
   const handleAnalyze = useCallback(
-    async (modeOverride?: AnalysisMode) => {
+    async (modeOverride?: AnalysisMode, scopeOverride?: LoopScope) => {
       if (!audio || analyzing) return
       const effectiveMode = modeOverride ?? analysisMode
+      const effectiveScope = scopeOverride ?? loopScope
       const runId = nextAnalysisRunId()
       dispatch({ type: 'ANALYSIS_STARTED', mode: effectiveMode })
       setStatus(t.statusAnalyzingAudio)
       try {
-        const result = await analyzeLoops({ mode: effectiveMode })
-        if (!isCurrentAnalysisRun(runId)) return
+        let result: AnalysisResult
+        if (effectiveScope === 'fullTrack') {
+          const fullResult = await analyzeFullTrackLoop({
+            strategy: fullLoopStrategy,
+            mode: effectiveMode,
+            tailMs: fullLoopTailMs,
+            enableMicroStretch: fullLoopMicroStretch,
+          })
+          if (!isCurrentAnalysisRun(runId)) return
+          onFullLoopAnalyzed?.(fullResult)
+          result = fullTrackToAnalysisResult(fullResult)
+        } else {
+          result = await analyzeLoops({ mode: effectiveMode })
+          if (!isCurrentAnalysisRun(runId)) return
+        }
         dispatch({ type: 'ANALYSIS_SUCCEEDED', result })
         if (result.candidates.length > 0) {
           const { ok } = await applyCandidate(result.candidates[0])
@@ -152,8 +201,13 @@ export function useAnalysisController({
       audio,
       dispatch,
       flashStatus,
+      fullLoopMicroStretch,
+      fullLoopStrategy,
+      fullLoopTailMs,
       isCurrentAnalysisRun,
+      loopScope,
       nextAnalysisRunId,
+      onFullLoopAnalyzed,
       setStatus,
       t,
     ],

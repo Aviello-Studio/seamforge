@@ -18,9 +18,12 @@ import {
   LOCALES,
   useI18n,
 } from '../lib/i18n'
+import type { StudioMode } from '../lib/useMixStudio'
 
 export interface TitleBarProps {
   audio: AudioSummary | null
+  studioMode?: StudioMode
+  onChangeStudioMode?: (mode: StudioMode) => void
   onOpenFile: () => void
   onClearFile: () => void
   onShowHelp: () => void
@@ -29,6 +32,8 @@ export interface TitleBarProps {
 
 export const TitleBar = memo(function TitleBar({
   audio,
+  studioMode = 'loop',
+  onChangeStudioMode,
   onOpenFile,
   onClearFile,
   onShowHelp,
@@ -83,8 +88,17 @@ export const TitleBar = memo(function TitleBar({
           .filter(Boolean)
           .join(' · ')
 
+  const modeTabs: { mode: StudioMode; label: string }[] = [
+    { mode: 'loop', label: t.studioModeLoop },
+    { mode: 'transition', label: t.studioModeTransition },
+    { mode: 'mashup', label: t.studioModeMashup },
+  ]
+
   return (
-    <header className="titlebar" data-tauri-drag-region>
+    <header
+      className={`titlebar ${audio && onChangeStudioMode ? 'titlebar--has-modes' : ''}`}
+      data-tauri-drag-region
+    >
       <div className="titlebar-brand" title="SeamForge — Aviello Studio" data-tauri-drag-region>
         <img
           src={appIcon}
@@ -104,6 +118,26 @@ export const TitleBar = memo(function TitleBar({
           </span>
         )}
       </div>
+
+      {audio && onChangeStudioMode && (
+        <nav className="titlebar-mode-tabs" aria-label={t.studioModeGroupAria}>
+          {modeTabs.map((tab) => {
+            const active = studioMode === tab.mode
+            return (
+              <button
+                key={tab.mode}
+                type="button"
+                className={`titlebar-mode-tab ${active ? 'is-active' : ''}`}
+                aria-pressed={active}
+                disabled={disabled}
+                onClick={() => onChangeStudioMode(tab.mode)}
+              >
+                {tab.label}
+              </button>
+            )
+          })}
+        </nav>
+      )}
 
       <div className="titlebar-meta" data-tauri-drag-region>
         {audio && (

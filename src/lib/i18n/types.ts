@@ -247,6 +247,125 @@ export interface TranslationMap {
   stageSelect: string
   stageRendering: string
   stageDone: string
+
+  studioModeGroupAria: string
+  studioModeLoop: string
+  studioModeTransition: string
+  studioModeMashup: string
+
+  loopScopeAria: string
+  loopScopeSection: string
+  loopScopeSectionTitle: string
+  loopScopeFullTrack: string
+  loopScopeFullTrackTitle: string
+  fullLoopStrategyAria: string
+  fullLoopEdgeWrap: string
+  fullLoopEdgeWrapTitle: string
+  fullLoopTailFoldback: string
+  fullLoopTailFoldbackTitle: string
+  fullLoopMicroLock: string
+  fullLoopMicroLockTitle: string
+  sidebarFindFullLoop: string
+  sidebarEmptyFullTrackIdle: string
+
+  trackALabel: string
+  trackBLabel: string
+  mixLoadTrackB: string
+  mixChangeTrackB: string
+  mixClearTrackB: string
+  mixTrackBEmptyTitle: string
+  mixTrackBEmptyHint: string
+  mixTrackBLoading: string
+  mixDialogOpenTrackBTitle: string
+  mixCompatibilityExact: string
+  mixCompatibilityClose: string
+  mixCompatibilityShift: string
+  mixVocalSafe: string
+  mixVocalClash: string
+  mixBpmUnknown: string
+  mixKeyUnknown: string
+  mixMatchTitle: string
+  mixStatusRendering: string
+  mixStatusReady: string
+  mixErrorPrefix: string
+  mixErrorLoadBPrefix: string
+
+  transitionWorkspaceAria: string
+  transitionDecksTitle: string
+  transitionDeckACanvasAria: string
+  transitionDeckBCanvasAria: string
+  transitionExitLabel: string
+  transitionEntryLabel: string
+  transitionOverlapLabel: string
+  transitionInspectorTitle: string
+  transitionCurveCanvasAria: string
+  transitionLegendLow: string
+  transitionLegendHigh: string
+  transitionStyleLabel: string
+  transitionStyleAria: string
+  transitionStyleBassSwap: string
+  transitionStyleSmooth: string
+  transitionStyleFilter: string
+  transitionStyleEcho: string
+  transitionBarsLabel: string
+  transitionBarsAria: string
+  transitionKeyMatch: string
+  transitionKeyMatchTitle: string
+  transitionTempoRamp: string
+  transitionTempoRampTitle: string
+  transitionPitchBLabel: string
+  transitionPitchBAria: string
+  transitionSidebarTitle: string
+  transitionFindBtn: string
+  transitionReanalyzeTitle: string
+  transitionEmptyIdle: string
+  transitionEmptyNoTrackB: string
+  transitionEmptyAnalyzing: string
+  transitionNoResults: string
+  transportTestTransition: string
+  transportTestTransitionTitle: string
+
+  mashupWorkspaceAria: string
+  mashupDecksTitle: string
+  mashupDeckACanvasAria: string
+  mashupDeckBCanvasAria: string
+  mashupInspectorTitle: string
+  mashupCurveCanvasAria: string
+  mashupLegendA: string
+  mashupLegendB: string
+  mashupLegendDuck: string
+  mashupRoleLabel: string
+  mashupRoleAria: string
+  mashupRoleABeatBVocal: string
+  mashupRoleBBeatAVocal: string
+  mashupRoleBlend: string
+  mashupRoleCustom: string
+  mashupTargetBpmLabel: string
+  mashupTargetBpmAria: string
+  mashupPitchALabel: string
+  mashupPitchBLabel: string
+  mashupBalanceLabel: string
+  mashupBalanceAria: string
+  mashupBassSourceLabel: string
+  mashupBassSourceAria: string
+  mashupBassAuto: string
+  mashupBassA: string
+  mashupBassB: string
+  mashupBassBoth: string
+  mashupSeparationLabel: string
+  mashupSeparationAria: string
+  mashupDuckingLabel: string
+  mashupDuckingAria: string
+  mashupSidebarTitle: string
+  mashupFindBtn: string
+  mashupReanalyzeTitle: string
+  mashupEmptyIdle: string
+  mashupEmptyNoTrackB: string
+  mashupEmptyAnalyzing: string
+  mashupNoResults: string
+  mashupOffsetLabel: string
+  unitSemitones: string
+  unitDb: string
 }
 
 export interface I18nContextValue {

@@ -71,6 +71,7 @@ export type LoopSessionAction =
   | { type: 'ANALYSIS_STARTED'; mode: AnalysisMode }
   | { type: 'ANALYSIS_PROGRESS'; progress: number; stage: AnalysisStageKey }
   | { type: 'ANALYSIS_SUCCEEDED'; result: AnalysisResult }
+  | { type: 'ANALYSIS_CLEARED' }
   | { type: 'ANALYSIS_STOPPED' }
   | { type: 'CANDIDATE_APPLIED'; candidate: LoopCandidate }
   | { type: 'BOUNDS_CHANGED'; start: number; end: number; crossfadeMs: number }
@@ -173,6 +174,13 @@ export function loopSessionReducer(
         ...(action.result.candidates.length === 0
           ? { selectedCandidateId: null, metricAnchor: null }
           : null),
+      }
+    case 'ANALYSIS_CLEARED':
+      return {
+        ...state,
+        analysis: null,
+        selectedCandidateId: null,
+        metricAnchor: null,
       }
     case 'ANALYSIS_STOPPED':
       return {

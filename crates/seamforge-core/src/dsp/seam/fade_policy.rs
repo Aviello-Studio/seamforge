@@ -85,10 +85,22 @@ const GENERAL_FADE_LADDER: FadeLadder = FadeLadder {
     low_span: 80.0,
 };
 
+const LEGATO_VOCAL_FADE_LADDER: FadeLadder = FadeLadder {
+    high: FADE_CORR_AMB_HIGH,
+    med: FADE_CORR_AMB_MED,
+    high_base: 140.0,
+    high_span: 70.0,
+    med_base: 210.0,
+    med_span: 110.0,
+    low_base: 320.0,
+    low_span: 130.0,
+};
+
 #[derive(Clone, Copy)]
 pub(super) struct AdaptiveFadeConfig {
     pub is_percussive: bool,
     pub is_long_ambient: bool,
+    pub is_legato_vocal: bool,
     pub cap_ms: f64,
     pub min_sub_xfade_ms: f64,
 }
@@ -98,13 +110,19 @@ impl AdaptiveFadeConfig {
         let period_sec = period_samples as f64 / sr;
         let ladder = if self.is_percussive {
             PERCUSSIVE_FADE_LADDER
+        } else if self.is_legato_vocal {
+            LEGATO_VOCAL_FADE_LADDER
         } else if self.is_long_ambient {
             AMBIENT_FADE_LADDER
         } else {
             GENERAL_FADE_LADDER
         };
         let raw_xf_ms = ladder.eval(corr_in);
-        let period_cap_factor = if self.is_long_ambient { 220.0 } else { 140.0 };
+        let period_cap_factor = if self.is_long_ambient || self.is_legato_vocal {
+            220.0
+        } else {
+            140.0
+        };
         let cap_ms = if self.cap_ms.is_finite() {
             self.cap_ms.max(0.0)
         } else {
@@ -112,7 +130,9 @@ impl AdaptiveFadeConfig {
         };
         let min_cap_ms = 10.0f64.min(cap_ms);
         let max_xf_ms = (period_sec * period_cap_factor).clamp(min_cap_ms, cap_ms);
-        let min_xf_ms = if self.is_long_ambient {
+        let min_xf_ms = if self.is_legato_vocal {
+            140.0f64.min(max_xf_ms)
+        } else if self.is_long_ambient {
             100.0f64.min(max_xf_ms)
         } else {
             self.min_sub_xfade_ms.min(max_xf_ms)
@@ -146,8 +166,16 @@ pub(super) struct PocketShift {
     pub eval_win: isize,
 }
 
-pub(super) fn select_crossfade_curve(is_percussive: bool, corr: f64) -> CrossfadeCurve {
-    let min_constant_gain_corr = if is_percussive {
+pub(super) fn select_crossfade_curve(
+    is_percussive: bool,
+    is_legato_vocal: bool,
+    corr: f64,
+) -> CrossfadeCurve {
+    // Sustained legato vocal tracks default to EqualPower unless the seam is very strongly
+    // phase-coherent (>= 0.92, where ConstantGain avoids any coherent midpoint bump).
+    let min_constant_gain_corr = if is_legato_vocal {
+        0.92
+    } else if is_percussive {
         FADE_CORR_MED
     } else {
         FADE_CORR_HIGH

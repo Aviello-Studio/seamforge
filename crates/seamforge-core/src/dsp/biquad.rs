@@ -61,6 +61,22 @@ impl Biquad {
         Self::butterworth(fc, sr, HP_MIN_CUTOFF_HZ, true)
     }
 
+    pub(crate) fn from_coeffs(b0: f64, b1: f64, b2: f64, a1: f64, a2: f64) -> Self {
+        if !(b0.is_finite() && b1.is_finite() && b2.is_finite() && a1.is_finite() && a2.is_finite())
+        {
+            return Self::passthrough();
+        }
+        Self {
+            b0,
+            b1,
+            b2,
+            a1,
+            a2,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+
     #[inline]
     pub(crate) fn process(&mut self, x: f64) -> f64 {
         let y = self.b0 * x + self.z1;

@@ -37,6 +37,8 @@ pub(crate) struct EvaluatedCandidate {
 
 pub(crate) struct TrackSeamStats {
     track_has_vocals: bool,
+    sustained_vocal_frac: f64,
+    max_vocal_run_sec: f64,
     low_onset_crispness: bool,
     p90_rms_db: Option<f64>,
 }
@@ -49,6 +51,31 @@ impl TrackSeamStats {
             .map(|f| f.vocal_cut_mask)
             .fold(0.0f32, f32::max)
             > VOCAL_TRACK_MASK_THRESH;
+        let sustained_vocal_frac = if feat.frames.is_empty() {
+            0.0
+        } else {
+            feat.frames.iter().filter(|f| f.svad >= 0.35).count() as f64 / feat.frames.len() as f64
+        };
+        let mut cur_run = 0usize;
+        let mut best_run = 0usize;
+        let mut dip_gap = 0usize;
+        for f in &feat.frames {
+            if f.svad >= 0.35 {
+                cur_run += 1 + dip_gap;
+                dip_gap = 0;
+                best_run = best_run.max(cur_run);
+            } else if cur_run > 0 && dip_gap < 1 {
+                dip_gap += 1;
+            } else {
+                cur_run = 0;
+                dip_gap = 0;
+            }
+        }
+        let max_vocal_run_sec = if feat.frames_per_sec > 0.0 {
+            best_run as f64 / feat.frames_per_sec
+        } else {
+            0.0
+        };
 
         let low_onset_crispness = if feat.odf_mel_raw.len() >= 16 {
             let mut vals: Vec<f64> = feat
@@ -86,6 +113,8 @@ impl TrackSeamStats {
 
         Self {
             track_has_vocals,
+            sustained_vocal_frac,
+            max_vocal_run_sec,
             low_onset_crispness,
             p90_rms_db,
         }
@@ -181,7 +210,10 @@ impl SeamScorer<'_> {
                 && (raw.start_beat.is_none()
                     || (raw.regime == AnalysisRegime::ElasticRubato
                         && self.track_stats.low_onset_crispness)));
-        let default_cap_ms = if is_long_ambient {
+        let is_legato_vocal = self.is_legato_vocal(raw);
+        let default_cap_ms = if is_legato_vocal {
+            450.0
+        } else if is_long_ambient {
             900.0
         } else if raw.is_percussive {
             85.0
@@ -199,6 +231,7 @@ impl SeamScorer<'_> {
         let fade_cfg = AdaptiveFadeConfig {
             is_percussive: raw.is_percussive,
             is_long_ambient,
+            is_legato_vocal,
             cap_ms,
             min_sub_xfade_ms,
         };
@@ -366,6 +399,13 @@ impl SeamScorer<'_> {
         }
     }
 
+    #[inline]
+    fn is_legato_vocal(&self, raw: &RawCandidate) -> bool {
+        !raw.is_percussive
+            && self.track_stats.sustained_vocal_frac >= 0.30
+            && self.track_stats.max_vocal_run_sec >= 1.8
+    }
+
     fn assemble_evaluated_candidate(
         &self,
         raw: &RawCandidate,
@@ -373,7 +413,11 @@ impl SeamScorer<'_> {
         pen: &CandidatePenalties,
         sr: f64,
     ) -> EvaluatedCandidate {
-        let curve = select_crossfade_curve(raw.is_percussive, aligned.actual_corr);
+        let curve = select_crossfade_curve(
+            raw.is_percussive,
+            self.is_legato_vocal(raw),
+            aligned.actual_corr,
+        );
         let final_crossfade_ms =
             ((aligned.placed.fade_samples as f64 / sr) * 1000.0).clamp(0.0, aligned.cap_ms);
         let final_crossfade_ms = (final_crossfade_ms * 10.0).round() / 10.0;

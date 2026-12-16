@@ -77,7 +77,8 @@ pub(super) fn extract_formant_invariants(
         subtract_mean(&mut b_voc);
     }
 
-    let k_max = (3500.0 / f0_hz.max(40.0)).floor().clamp(1.0, 36.0) as usize;
+    let max_harm_hz = (0.45 * grid.sr).min(5500.0);
+    let k_max = (max_harm_hz / f0_hz.max(40.0)).floor().clamp(1.0, 36.0) as usize;
     let mut p_harm = [0.0f64; 36];
     let mut log_fk = [0.0f64; 36];
     let mut p_max = 0.0f64;

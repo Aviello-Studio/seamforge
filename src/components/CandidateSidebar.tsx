@@ -1,6 +1,13 @@
 import { memo } from 'react'
 import { AlertTriangle, AudioWaveform, RefreshCw, X } from 'lucide-react'
-import type { AnalysisMode, AnalysisRegime, AnalysisStageKey, LoopCandidate } from '../api/types'
+import type {
+  AnalysisMode,
+  AnalysisRegime,
+  AnalysisStageKey,
+  FullLoopStrategy,
+  LoopCandidate,
+  LoopScope,
+} from '../api/types'
 import {
   classifyVocalCutRisk,
   formatTimeSignature,
@@ -28,6 +35,12 @@ export interface CandidateSidebarProps {
   regime: AnalysisRegime | null
   meterConfidence?: number | null
   bpmConfidence?: number | null
+  loopScope?: LoopScope
+  fullLoopStrategy?: FullLoopStrategy
+  fullLoopMicroStretch?: boolean
+  onChangeLoopScope?: (scope: LoopScope) => void
+  onChangeFullLoopStrategy?: (strategy: FullLoopStrategy) => void
+  onChangeFullLoopMicroStretch?: (enabled: boolean) => void
   onChangeAnalysisMode: (mode: AnalysisMode) => void
   onAnalyze: () => void
   onCancelAnalysis: () => void
@@ -69,6 +82,12 @@ export const CandidateSidebar = memo(function CandidateSidebar({
   regime,
   meterConfidence = null,
   bpmConfidence = null,
+  loopScope = 'section',
+  fullLoopStrategy = 'edgeWrap',
+  fullLoopMicroStretch = true,
+  onChangeLoopScope,
+  onChangeFullLoopStrategy,
+  onChangeFullLoopMicroStretch,
   onChangeAnalysisMode,
   onAnalyze,
   onCancelAnalysis,
@@ -108,7 +127,7 @@ export const CandidateSidebar = memo(function CandidateSidebar({
               {regimeInfo.label}
             </span>
           )}
-          {bpm !== null && regime !== 'beatlessContinuous' && (
+          {bpm !== null && bpm > 0 && regime !== 'beatlessContinuous' && (
             <span className="sidebar-bpm-meta" title={bpmTooltip}>
               {bpm.toFixed(1)} BPM{timeSignature ? ` · ${timeSignature}` : ''}
             </span>
@@ -117,6 +136,78 @@ export const CandidateSidebar = memo(function CandidateSidebar({
       </div>
 
       <div className="sidebar-action">
+        {onChangeLoopScope && (
+          <div className="sidebar-scope-block">
+            <div className="mix-seg-group mix-seg-group--2" role="group" aria-label={t.loopScopeAria}>
+              <button
+                type="button"
+                className={`mix-seg-btn ${loopScope === 'section' ? 'is-active' : ''}`}
+                aria-pressed={loopScope === 'section'}
+                disabled={analyzing}
+                title={t.loopScopeSectionTitle}
+                onClick={() => onChangeLoopScope('section')}
+              >
+                {t.loopScopeSection}
+              </button>
+              <button
+                type="button"
+                className={`mix-seg-btn ${loopScope === 'fullTrack' ? 'is-active' : ''}`}
+                aria-pressed={loopScope === 'fullTrack'}
+                disabled={analyzing}
+                title={t.loopScopeFullTrackTitle}
+                onClick={() => onChangeLoopScope('fullTrack')}
+              >
+                {t.loopScopeFullTrack}
+              </button>
+            </div>
+
+            {loopScope === 'fullTrack' && (
+              <div className="sidebar-fullloop-row">
+                {onChangeFullLoopStrategy && (
+                  <div
+                    className="mix-seg-group mix-seg-group--2 sidebar-strategy-toggle"
+                    role="group"
+                    aria-label={t.fullLoopStrategyAria}
+                  >
+                    <button
+                      type="button"
+                      className={`mix-seg-btn ${fullLoopStrategy === 'edgeWrap' ? 'is-active' : ''}`}
+                      aria-pressed={fullLoopStrategy === 'edgeWrap'}
+                      disabled={analyzing}
+                      title={t.fullLoopEdgeWrapTitle}
+                      onClick={() => onChangeFullLoopStrategy('edgeWrap')}
+                    >
+                      {t.fullLoopEdgeWrap}
+                    </button>
+                    <button
+                      type="button"
+                      className={`mix-seg-btn ${fullLoopStrategy === 'tailFoldback' ? 'is-active' : ''}`}
+                      aria-pressed={fullLoopStrategy === 'tailFoldback'}
+                      disabled={analyzing}
+                      title={t.fullLoopTailFoldbackTitle}
+                      onClick={() => onChangeFullLoopStrategy('tailFoldback')}
+                    >
+                      {t.fullLoopTailFoldback}
+                    </button>
+                  </div>
+                )}
+                {onChangeFullLoopMicroStretch && (
+                  <button
+                    type="button"
+                    className={`mix-pill-toggle sidebar-microlock-btn ${fullLoopMicroStretch ? 'is-active' : ''}`}
+                    aria-pressed={fullLoopMicroStretch}
+                    disabled={analyzing}
+                    title={t.fullLoopMicroLockTitle}
+                    onClick={() => onChangeFullLoopMicroStretch(!fullLoopMicroStretch)}
+                  >
+                    {t.fullLoopMicroLock}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         <span className="sidebar-mode-label">{t.sidebarModeLabel}</span>
         <div className="sidebar-mode-row">
           <div className="mode-toggle" role="group" aria-label={t.sidebarModeAria}>
@@ -183,14 +274,20 @@ export const CandidateSidebar = memo(function CandidateSidebar({
             onClick={onAnalyze}
           >
             <AudioWaveform size={14} strokeWidth={1.9} aria-hidden="true" />
-            <span>{t.sidebarFindSeams}</span>
+            <span>{loopScope === 'fullTrack' ? t.sidebarFindFullLoop : t.sidebarFindSeams}</span>
           </button>
         ) : null}
       </div>
 
       {!hasResults ? (
         <div className="sidebar-empty">
-          <p>{analyzing ? t.sidebarEmptyAnalyzing : t.sidebarEmptyIdle}</p>
+          <p>
+            {analyzing
+              ? t.sidebarEmptyAnalyzing
+              : loopScope === 'fullTrack'
+                ? t.sidebarEmptyFullTrackIdle
+                : t.sidebarEmptyIdle}
+          </p>
         </div>
       ) : (
         <ul className="candidate-list">

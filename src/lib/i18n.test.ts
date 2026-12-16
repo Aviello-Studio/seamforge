@@ -99,7 +99,7 @@ describe('i18n translations', () => {
 
   it('uses plain user-facing language without raw DSP jargon across all 8 locales', () => {
     const forbiddenRe =
-      /\(STFT\)|zero crossing|过零点|ゼロクロス|제로\s*크로싱|ज़ीरो\s*क्रॉसिंग|जीरो\s*क्रॉसिंग|cruce por cero|Nulldurchgang|oscilloscope|осциллограм|示波器|オシロスコープ|오실로스코프|ऑसिलोस्कोप|osciloscopio|Oszilloskop|phase-align|위상\s*정렬|फ़ेज़[\s-]*अलाइन|फेज[\s-]*अलाइन|sub-bass|\bRMS\b|\bFFT\b|constant-gain/i
+      /\(STFT\)|zero crossing|过零点|ゼロクロス|제로\s*크로싱|ज़ीरो\s*क्रॉसिंग|जीरो\s*क्रॉसिंग|cruce por cero|Nulldurchgang|oscilloscope|осциллограм|示波器|オシロスコープ|오실로스코프|ऑसिलोस्कोप|osciloscopio|Oszilloskop|phase-align|위상\s*정렬|फ़ेज़[\s-]*अलाइन|फेज[\s-]*अलाइन|sub-bass|\bRMS\b|\bFFT\b|\bHPSS\b|REPET-SIM|\bLR4\b|\bWSOLA\b|\bSVAD\b|\bLUFS\b|\bCENS\b|constant-gain/i
 
     for (const locale of EXPECTED_LOCALES) {
       const map = TRANSLATIONS[locale]

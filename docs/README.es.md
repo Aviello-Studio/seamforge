@@ -7,7 +7,7 @@
 **Estudio de escritorio de precisión para bucles musicales sin cortes** · *por **Aviello Studio***
 
 [![CI](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml/badge.svg)](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v0.9.0-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
+[![Release](https://img.shields.io/badge/Release-v0.9.2-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-5da3e0.svg)](../LICENSE)
 ![Platform: Windows · macOS · Linux](https://img.shields.io/badge/Platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-272b33.svg)
 ![Stack: Tauri v2 + Rust](https://img.shields.io/badge/Stack-Tauri%20v2%20%2B%20Rust-191c21.svg)
@@ -15,7 +15,7 @@
 
 [English](../README.md) · [Русский](README.ru.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [हिन्दी](README.hi.md) · **Español** · [Deutsch](README.de.md)
 
-DSP multihilo en Rust · Etiquetas WAV de bucle e Intro+Bucle · Windows, macOS y Linux · EXE portátil de 8.37 MB
+DSP multihilo en Rust · Etiquetas WAV de bucle e Intro+Bucle · Windows, macOS y Linux · EXE portátil de 8.80 MB
 
 <br/>
 
@@ -27,13 +27,13 @@ DSP multihilo en Rust · Etiquetas WAV de bucle e Intro+Bucle · Windows, macOS 
 
 ## Descripción general
 
-**SeamForge v0.9** localiza automáticamente límites de bucle musicalmente coherentes en archivos de audio y vídeo sobre material rítmico, vocal, orquestal y ambiental, alinea la fase estéreo en el punto de corte, muestra el empalme en un osciloscopio en tiempo real y exporta archivos WAV limpios con marcadores de bucle para motores de videojuegos (`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`) o pistas separadas `Intro + Bucle` a la frecuencia de muestreo original exacta — 100 % sin conexión en **Windows, macOS y Linux**, con 8 idiomas de interfaz integrados.
+**SeamForge v0.9.2** localiza automáticamente límites de bucle musicalmente coherentes en archivos de audio y vídeo sobre material rítmico, vocal, orquestal y ambiental, permite crear bucles continuos de pista completa, transiciones DJ de 2 pistas (`A → B`) y mashups completos (`A + B`), alinea la fase estéreo en el punto de corte, muestra el empalme en un osciloscopio en tiempo real y exporta archivos WAV limpios con marcadores de bucle para motores de videojuegos (`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`) o pistas separadas `Intro + Bucle` a la frecuencia de muestreo original exacta — 100 % sin conexión en **Windows, macOS y Linux**, con 8 idiomas de interfaz integrados.
 
-Construido con **Tauri v2 + Rust** (aprovechando el WebView2/WebKit del sistema operativo en lugar de empaquetar Chromium), el ejecutable portátil de Windows pesa **8.37 MB** (`3.50 MB` en ZIP) y ejecuta un flujo STFT multihilo acelerado en Rust con `hop = 512` (`11.6 ms` a 44.1 kHz) que analiza 180 s de audio estéreo en `~273 ms` (`~1685 ms` en un hilo/WASM).
+Construido con **Tauri v2 + Rust** (aprovechando el WebView2/WebKit del sistema operativo en lugar de empaquetar Chromium), el ejecutable portátil de Windows pesa **8.80 MB** (`3.71 MB` en ZIP) y ejecuta un flujo STFT multihilo acelerado en Rust con `hop = 512` (`11.6 ms` a 44.1 kHz) que analiza 180 s de audio estéreo en `~273 ms` (`~1685 ms` en un hilo/WASM).
 
 <div align="center">
 
-![Comparativa de tamaño y rendimiento DSP de SeamForge v0.9](comparison-chart.svg)
+![Comparativa de tamaño y rendimiento DSP de SeamForge v0.9.2](comparison-chart.svg)
 
 </div>
 
@@ -41,11 +41,12 @@ Construido con **Tauri v2 + Rust** (aprovechando el WebView2/WebKit del sistema 
 
 ## Comparativa
 
-| Característica | **SeamForge v0.9** | REAPER | PyMusicLooper | Audacity |
+| Característica | **SeamForge v0.9.2** | REAPER | PyMusicLooper | Audacity |
 | :--- | :--- | :--- | :--- | :--- |
-| **Stack y tamaño** | Tauri v2 + Rust (`8.37 MB` EXE único, `3.50 MB` ZIP; WebView2 del SO; macOS y Linux; MIT) | DAW nativo en C++ (`~70 MB` instalado; licencia comercial: `$60` reducida / `$225` comercial) | CLI en Python / TUI opcional (requiere Python + NumPy/SciPy/librosa; MIT) | C++ / wxWidgets (`~120 MB` instalado; GPL) |
+| **Stack y tamaño** | Tauri v2 + Rust (`8.80 MB` EXE único, `3.71 MB` ZIP; WebView2 del SO; macOS y Linux; MIT) | DAW nativo en C++ (`~70 MB` instalado; licencia comercial: `$60` reducida / `$225` comercial) | CLI en Python / TUI opcional (requiere Python + NumPy/SciPy/librosa; MIT) | C++ / wxWidgets (`~120 MB` instalado; GPL) |
 | **Motor DSP** | Rust multihilo (`rustfft` + `rayon`), paso de `11.6 ms` (`hop=512`), `~273 ms` en 180 s estéreo; modos Auto / Ritmo / Vocal / Ambiente | Motor DAW multipista completo (FX, ReaScript, JSFX; edición manual de bucles) | Análisis musical de bucles y ataques en Python (`librosa` / SciPy) | Editor de audio general (búsqueda manual de bucles) |
 | **Búsqueda automática de bucles** | Hasta 8 candidatos compactos (puntuación global + protección vocal + compases `2/4`–`12/8`, tempo libre y sin ritmo) | Corte manual de ondas y bucles con línea de tiempo DAW, marcadores, regiones y ajuste a cuadrícula | Sólida detección automática de bucles musicales | Selección manual (sin ranking por matriz de recurrencia) |
+| **Pista completa, transiciones y mashups** | Modos integrados de **Bucle completo** (`Edge wrap` / `Reverb tail`), **Transición DJ (`A → B`)** (tonalidad Camelot, rampa de tempo, 4 estilos) y **Mashup (`A + B`)** (time-stretch/pitch-shift en fase, separación vocal DSP, BS.1770 LUFS) | Arreglo manual en línea de tiempo multipista con EQ y automatización | Enfocado en puntos de bucle de una pista | Edición multipista manual |
 | **Osciloscopio de empalme** | Interfaz DAW plana de panel dividido con límites coordinados en azul/ámbar entre onda y osciloscopio, curvas de crossfade y ajuste fino plegable (±1/±10 ms, hasta `1200 ms`) | Línea de tiempo multipista con curvas de crossfade editables (sin superposición de empalme en vivo) | Flujo en terminal / CLI (sin editor visual de osciloscopio) | Línea de tiempo de onda (sin superposición de fase en vivo) |
 | **Extracción directa de vídeo** | Nativa con `symphonia` (`symphonia-opus`) + WMF (Windows) / CoreAudio `afconvert` (macOS) + `ffmpeg` opcional | Decodificación de vídeo/audio mediante FFmpeg / VLC / backends del sistema | CLI orientado a audio (depende de decodificadores externos) | Requiere biblioteca FFmpeg opcional para la mayoría de vídeos |
 | **Reproducción y exportación** | WASAPI / CoreAudio / ALSA sin pausas (`cpal`), WAV `16/24/32-bit float` + etiquetas `smpl`+`ICMT` (`LOOPSTART`) + `Intro + Bucle` separado | Reproducción DAW multipista completa y exportación multiformato (WAV/FLAC/MP3/OGG + marcadores cue/región) | Previsualización y exportación vía bibliotecas Python | Edición multipista y exportación completa |
@@ -79,6 +80,12 @@ flowchart LR
   - Detección de 10 compases (`2/4`, `3/4`, `4/4`, `5/4`, `6/8`, `7/8`, `8/4`, `9/8`, `11/8`, `12/8`), estimación fraccional de BPM y seguimiento de pulsos Ellis DP.
   - Ajuste conjunto de bordes con alineación de fase estéreo y comprobación de continuidad en subgraves.
   - Hasta 8 candidatos ordenados con una única puntuación de calidad y aviso **Corta la voz** cuando un punto de corte coincide con una frase cantada.
+- **Modo de bucle de pista completa (Full-Track Loop)**
+  - Dos modos en Rust puro: **Edge wrap** (recorte automático de silencios, ajuste óptimo de envoltura, crossfade dual-band en fase y ajuste opcional de micro-tempo `±2.5%`) y **Reverb tail** (plegado de la cola al inicio conservando el 100% de la duración original).
+- **Modo de transición DJ de 2 pistas (`A → B`)**
+  - Descubrimiento automático de puntos de entrada/salida, compatibilidad tonal Camelot, rampa de tempo sincronizada al pulso y 4 estilos (**Bass Swap**, **Smooth**, **Filter Sweep**, **Echo Out**).
+- **Modo de mashup completo de 2 pistas (`A + B`)**
+  - Análisis sincronizado al pulso de compatibilidad armónica, rítmica y espectral, time-stretching y pitch-shifting con bloqueo de fase en Rust puro, tallado DSP de voz/base con ducking vocal dinámico y nivelación ITU-R BS.1770-4 LUFS con limitador true-peak.
 - **Editor de onda interactivo e Inspector de empalme en vivo**
   - Forma de onda Canvas High-DPI con zoom mediante rueda del ratón, desplazamiento horizontal, regla temporal y rejilla de pulsos adaptativa.
   - Osciloscopio del Inspector de empalme con zonas etiquetadas (**Fin del bucle**, **Inicio del bucle**, **Onda unida**), curvas de transición en vivo y un único indicador global de calidad (**Sin cortes** / **Bueno** / **Brusco**).
@@ -113,7 +120,7 @@ flowchart LR
 
 Las compilaciones listas para ejecutar en **Windows**, **macOS** y **Linux** se publican en **[GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases)**:
 
-- **Windows 10/11 (x64 portátil):** descarga `SeamForge-portable.zip` (`3.50 MB`) o el ejecutable independiente `SeamForge.exe` (`8.37 MB`) — no requiere instalador y utiliza el entorno WebView2 integrado en Windows.
+- **Windows 10/11 (x64 portátil):** descarga `SeamForge-portable.zip` (`3.71 MB`) o el ejecutable independiente `SeamForge.exe` (`8.80 MB`) — no requiere instalador y utiliza el entorno WebView2 integrado en Windows.
 - **macOS y Linux:** descarga `.dmg` / `.app.tar.gz` (macOS) o `.AppImage` / `.deb` / `.tar.gz` (Linux) — consulta [CROSS_PLATFORM.md](CROSS_PLATFORM.md) para ver notas de cada plataforma e instrucciones de compilación.
 
 ---
@@ -130,7 +137,7 @@ Las compilaciones listas para ejecutar en **Windows**, **macOS** y **Linux** se 
 | `Ctrl+S` (`Cmd+S`) | Exportar WAV sin cortes |
 | `?` | Abrir / cerrar el diálogo de atajos de teclado |
 | Arrastrar en la onda | Seleccionar una nueva región de bucle (un clic mueve el cursor) |
-| `Rueda del ratón` | Acercar / alejar la forma de onda |
+| `Rueda del ratón` / `+` `-` `0` `Z` | Acercar / alejar la forma de onda, restablecer zoom (`0`) o ajustar al bucle (`Z`) |
 | `Shift + rueda` | Desplazar horizontalmente la onda con zoom |
 
 ---
@@ -145,7 +152,7 @@ src-tauri/src/
 ├── decode/             # Decodificación Symphonia + Opus, Windows Media Foundation, macOS afconvert, ffmpeg y protección de subprocesos
 ├── playback/           # Hilo dedicado WASAPI / CoreAudio / ALSA (cpal), estado sin bloqueos y bucle continuo
 ├── runtime.rs          # AppState, ranuras de cancelación, seguimiento de decodificación y cierre limpio
-├── commands.rs         # Manejadores IPC ligeros de Tauri v2
+├── commands/           # Manejadores IPC ligeros de Tauri v2 (bucle, pista completa, transición y mashup)
 ├── lib.rs              # Constructor de Tauri, ciclo de ventana y verificación de contrato Rust/TS
 └── main.rs             # Punto de entrada de escritorio
 

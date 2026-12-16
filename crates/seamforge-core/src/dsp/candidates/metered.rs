@@ -181,6 +181,7 @@ pub(super) struct MeteredEvalCtx<'a> {
     pub(super) path_span: usize,
     pub(super) quiet_threshold: f32,
     pub(super) med_ibi: f64,
+    pub(super) sustained_legato: bool,
 }
 
 impl MeteredEvalCtx<'_> {
@@ -319,6 +320,16 @@ impl MeteredEvalCtx<'_> {
             self.cfg.regime,
         );
 
+        let breath_valley_bonus = if self.sustained_legato
+            && raw_mid_vocal_cut < 0.06
+            && beats[s].vocal_at_boundary < 0.14
+            && beats[e].vocal_at_boundary < 0.14
+        {
+            0.035
+        } else {
+            0.0
+        };
+
         let musical_score = if is_rubato {
             (0.27 * harmony
                 + 0.30 * rec
@@ -326,6 +337,7 @@ impl MeteredEvalCtx<'_> {
                 + 0.17 * timbre
                 + 0.10 * energy_sim
                 + 0.06 * sub_match
+                + breath_valley_bonus
                 - total_pool_penalty)
                 .clamp(0.0, 1.0)
         } else {
@@ -335,6 +347,7 @@ impl MeteredEvalCtx<'_> {
                 + 0.14 * timbre
                 + 0.08 * energy_sim
                 + 0.07 * sub_match
+                + breath_valley_bonus
                 - total_pool_penalty
                 - drift_pen)
                 .clamp(0.0, 1.0)
@@ -378,7 +391,28 @@ pub(super) fn collect_metered_candidates(
     } else {
         bpb.min(n.saturating_sub(1)).max(2)
     };
-    let path_span = (bpb * 2).clamp(3, 8);
+    let med_ibi = median_beat_interval(beat_times);
+    let vocal_active_frac =
+        beats[..n].iter().filter(|b| b.vocal_level >= 0.28).count() as f64 / n.max(1) as f64;
+    let max_vocal_run_beats = beats[..n]
+        .iter()
+        .fold((0usize, 0usize), |(cur, best), b| {
+            if b.vocal_level >= 0.30 {
+                let next = cur + 1;
+                (next, best.max(next))
+            } else {
+                (0, best)
+            }
+        })
+        .1;
+    let sustained_legato = !cfg.is_percussive
+        && vocal_active_frac >= 0.30
+        && (max_vocal_run_beats as f64 * med_ibi) >= 1.8;
+    let path_span = if sustained_legato {
+        (bpb * 2 + 2).clamp(4, 10)
+    } else {
+        (bpb * 2).clamp(3, 8)
+    };
     let quiet_threshold = cfg.ref_rms_db - 26.0;
 
     let mut active_prefix = vec![0u32; n + 1];
@@ -396,7 +430,8 @@ pub(super) fn collect_metered_candidates(
         bpb,
         path_span,
         quiet_threshold,
-        med_ibi: median_beat_interval(beat_times),
+        med_ibi,
+        sustained_legato,
     };
 
     let all_candidates: Vec<RawCandidate> = (0..n.saturating_sub(min_beats))

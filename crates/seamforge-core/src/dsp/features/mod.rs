@@ -7,6 +7,9 @@ mod precondition;
 mod spectral;
 mod stft;
 mod svad;
+mod svad_post;
+#[cfg(test)]
+mod svad_tests;
 #[cfg(test)]
 mod tests;
 

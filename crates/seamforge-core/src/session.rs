@@ -1,10 +1,22 @@
 use std::sync::Arc;
 
+use serde::Serialize;
+
 use crate::dsp::{
     CrossfadeCurve, RenderedLoop, SeamPreviewData, compute_seam_preview, snap_to_zero_crossing,
 };
 use crate::error::AppError;
 use crate::model::{AudioData, validate_uniform_channels};
+
+/// Byte-accurate PCM memory usage snapshot for `Session` buffers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionMemoryStats {
+    pub pending_pcm_bytes: usize,
+    pub active_pcm_bytes: usize,
+    pub secondary_pcm_bytes: usize,
+    pub rendered_pcm_bytes: usize,
+}
 
 /// Consistent `(active_audio, rendered_loop)` snapshot captured atomically for WAV export.
 pub struct ExportContext {
@@ -25,6 +37,7 @@ pub struct ExportContext {
 pub struct Session {
     pending_audio: Option<Arc<AudioData>>,
     active_audio: Option<Arc<AudioData>>,
+    secondary_audio: Option<Arc<AudioData>>,
     rendered_loop: Option<Arc<RenderedLoop>>,
     generation: u64,
     render_seq: u64,
@@ -47,8 +60,40 @@ impl Session {
         self.active_audio.is_some()
     }
 
+    pub fn has_secondary_audio(&self) -> bool {
+        self.secondary_audio.is_some()
+    }
+
     pub fn has_rendered_loop(&self) -> bool {
         self.rendered_loop.is_some()
+    }
+
+    pub fn memory_stats(&self) -> SessionMemoryStats {
+        let pending_pcm_bytes = self
+            .pending_audio
+            .as_ref()
+            .map_or(0, |audio| audio.pcm_byte_len());
+        let active_pcm_bytes = self
+            .active_audio
+            .as_ref()
+            .map_or(0, |audio| audio.pcm_byte_len());
+        let secondary_pcm_bytes = self
+            .secondary_audio
+            .as_ref()
+            .map_or(0, |audio| audio.pcm_byte_len());
+        let rendered_pcm_bytes = self.rendered_loop.as_ref().map_or(0, |loop_data| {
+            loop_data
+                .channels
+                .iter()
+                .map(|ch| ch.len().saturating_mul(std::mem::size_of::<f32>()))
+                .sum()
+        });
+        SessionMemoryStats {
+            pending_pcm_bytes,
+            active_pcm_bytes,
+            secondary_pcm_bytes,
+            rendered_pcm_bytes,
+        }
     }
 
     pub fn trim_source(&self) -> Result<(Arc<AudioData>, u64), AppError> {
@@ -70,6 +115,29 @@ impl Session {
         Ok((audio, self.generation))
     }
 
+    pub fn secondary_snapshot(&self) -> Result<(Arc<AudioData>, u64), AppError> {
+        let audio = self
+            .secondary_audio
+            .as_ref()
+            .map(Arc::clone)
+            .ok_or(AppError::NoAudioLoaded)?;
+        Ok((audio, self.generation))
+    }
+
+    pub fn dual_audio_snapshot(&self) -> Result<(Arc<AudioData>, Arc<AudioData>, u64), AppError> {
+        let track_a = self
+            .active_audio
+            .as_ref()
+            .map(Arc::clone)
+            .ok_or(AppError::NoAudioLoaded)?;
+        let track_b = self
+            .secondary_audio
+            .as_ref()
+            .map(Arc::clone)
+            .ok_or(AppError::NoAudioLoaded)?;
+        Ok((track_a, track_b, self.generation))
+    }
+
     pub fn next_render_snapshot(&mut self) -> Result<(Arc<AudioData>, u64, u64), AppError> {
         let audio = self
             .active_audio
@@ -78,6 +146,23 @@ impl Session {
             .ok_or(AppError::NoAudioLoaded)?;
         self.render_seq = self.render_seq.wrapping_add(1);
         Ok((audio, self.generation, self.render_seq))
+    }
+
+    pub fn next_dual_render_snapshot(
+        &mut self,
+    ) -> Result<(Arc<AudioData>, Arc<AudioData>, u64, u64), AppError> {
+        let track_a = self
+            .active_audio
+            .as_ref()
+            .map(Arc::clone)
+            .ok_or(AppError::NoAudioLoaded)?;
+        let track_b = self
+            .secondary_audio
+            .as_ref()
+            .map(Arc::clone)
+            .ok_or(AppError::NoAudioLoaded)?;
+        self.render_seq = self.render_seq.wrapping_add(1);
+        Ok((track_a, track_b, self.generation, self.render_seq))
     }
 
     pub fn snap_source(&self) -> Result<Arc<AudioData>, AppError> {
@@ -144,6 +229,35 @@ impl Session {
         Ok(self.generation)
     }
 
+    /// Commits Track B into `secondary_audio` if `generation` has not moved since decoding began.
+    pub fn commit_secondary_audio(
+        &mut self,
+        expected_gen: u64,
+        decoded: Arc<AudioData>,
+    ) -> Result<u64, AppError> {
+        if self.generation != expected_gen {
+            return Err(AppError::Cancelled);
+        }
+        self.secondary_audio = Some(decoded);
+        self.rendered_loop = None;
+        self.generation = self.generation.wrapping_add(1);
+        Ok(self.generation)
+    }
+
+    /// Unconditionally stages Track B into `secondary_audio` (synchronous single-threaded callers).
+    pub fn stage_secondary_audio(&mut self, decoded: Arc<AudioData>) -> u64 {
+        self.secondary_audio = Some(decoded);
+        self.rendered_loop = None;
+        self.generation = self.generation.wrapping_add(1);
+        self.generation
+    }
+
+    pub fn clear_secondary(&mut self) {
+        self.secondary_audio = None;
+        self.rendered_loop = None;
+        self.generation = self.generation.wrapping_add(1);
+    }
+
     pub fn commit_rendered_loop(
         &mut self,
         expected_gen: u64,
@@ -174,6 +288,7 @@ impl Session {
     pub fn clear(&mut self) {
         self.pending_audio = None;
         self.active_audio = None;
+        self.secondary_audio = None;
         self.rendered_loop = None;
         self.generation = self.generation.wrapping_add(1);
     }

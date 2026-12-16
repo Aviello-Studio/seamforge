@@ -361,6 +361,7 @@ fn clean_vocal_breath_entry_shifts_seam_blending_to_post_boundary() {
         path_span: 6,
         quiet_threshold: -38.0,
         med_ibi: 0.5,
+        sustained_legato: false,
     };
     let cand_breath = ctx_breath.evaluate_pair(4, 12, false, true);
 

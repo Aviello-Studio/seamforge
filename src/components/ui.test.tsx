@@ -2,16 +2,28 @@ import { useState } from 'react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AudioSummary, ExportMode, LoopCandidate, WavFormat } from '../api/types'
+import type {
+  AudioSummary,
+  ExportMode,
+  LoopCandidate,
+  MashupAnalysisResult,
+  MashupPreviewData,
+  MashupRenderParams,
+  TransitionAnalysisResult,
+  TransitionPreviewData,
+  WavFormat,
+} from '../api/types'
 import { computeCrossfadeGuideGain } from '../lib/analysis'
 import { isMacPlatform } from '../lib/dom'
 import { I18nProvider } from '../lib/i18n'
 import { createPlayheadStore } from '../lib/playheadStore'
 import { CandidateSidebar } from './CandidateSidebar'
 import { ConfirmDialog } from './ConfirmDialog'
+import { MashupWorkspace } from './MashupWorkspace'
 import { SeamInspector } from './SeamInspector'
 import { ShortcutsDialog } from './ShortcutsDialog'
 import { TitleBar } from './TitleBar'
+import { TransitionWorkspace } from './TransitionWorkspace'
 import { TransportBar } from './TransportBar'
 import { TrimModal } from './TrimModal'
 import { WaveformCanvas } from './WaveformCanvas'
@@ -709,5 +721,280 @@ describe('WaveformCanvas panbar keyboard navigation and ConfirmDialog non-danger
       </I18nProvider>,
     )
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Open new file' }))
+  })
+})
+
+describe('Studio Mode, Full-Track Loop, TransitionWorkspace & MashupWorkspace SSR smoke', () => {
+  const SAMPLE_AUDIO_B: AudioSummary = {
+    ...SAMPLE_AUDIO,
+    fileName: 'neon-horizon.wav',
+    filePath: 'C:/audio/neon-horizon.wav',
+    duration: 32.0,
+  }
+
+  const SAMPLE_TRANSITION_ANALYSIS: TransitionAnalysisResult = {
+    bpmA: 124.0,
+    bpmB: 126.0,
+    keyA: { tonic: 9, mode: 'minor', label: 'Am', camelot: '8A', confidence: 0.9 },
+    keyB: { tonic: 9, mode: 'minor', label: 'Am', camelot: '8A', confidence: 0.9 },
+    camelotDistance: 0,
+    recommendedPitchShiftB: 0,
+    durationASec: 24.0,
+    durationBSec: 32.0,
+    beatTimesA: [0.5, 1.0],
+    beatTimesB: [0.5, 1.0],
+    candidates: [
+      {
+        id: 1,
+        exitASec: 18.0,
+        entryBSec: 4.0,
+        overlapSec: 7.74,
+        overlapBars: 8,
+        style: 'eqBassSwap',
+        targetBpm: 125.0,
+        speedRatioB: 0.99,
+        pitchShiftB: 0,
+        confidence: 91,
+        harmonicCompatibility: 1.0,
+        camelotDistance: 0,
+        vocalClashRisk: 0.12,
+        tempoMatchScore: 0.96,
+      },
+    ],
+  }
+
+  const SAMPLE_TRANSITION_PREVIEW: TransitionPreviewData = {
+    curveALow: [1, 0.5, 0],
+    curveBLow: [0, 0.5, 1],
+    curveAMidHigh: [1, 0.6, 0],
+    curveBMidHigh: [0, 0.4, 1],
+    transitionStartSec: 10.26,
+    transitionEndSec: 18.0,
+    totalDurationSec: 46.0,
+    loudnessGainBDb: -0.8,
+  }
+
+  const SAMPLE_MASHUP_ANALYSIS: MashupAnalysisResult = {
+    bpmA: 124.0,
+    bpmB: 122.0,
+    keyA: { tonic: 9, mode: 'minor', label: 'Am', camelot: '8A', confidence: 0.9 },
+    keyB: { tonic: 4, mode: 'minor', label: 'Em', camelot: '9A', confidence: 0.88 },
+    camelotDistance: 1,
+    durationASec: 24.0,
+    durationBSec: 32.0,
+    candidates: [
+      {
+        id: 1,
+        role: 'aBeatBVocal',
+        targetBpm: 123.0,
+        speedRatioA: 0.99,
+        speedRatioB: 1.01,
+        pitchShiftA: 0,
+        pitchShiftB: 0,
+        offsetBSec: 1.95,
+        offsetBarsB: 1,
+        mashability: 89,
+        harmonicScore: 0.94,
+        rhythmScore: 0.92,
+        spectralBalance: 0.88,
+        vocalClashRisk: 0.15,
+      },
+    ],
+  }
+
+  const SAMPLE_MASHUP_PARAMS: MashupRenderParams = {
+    role: 'aBeatBVocal',
+    targetBpm: 123.0,
+    bpmA: 124.0,
+    bpmB: 122.0,
+    pitchShiftA: 0,
+    pitchShiftB: 0,
+    offsetBSec: 1.95,
+    balance: 0.5,
+    separationStrength: 0.75,
+    duckingDb: 4.5,
+    bassSource: 'auto',
+  }
+
+  const SAMPLE_MASHUP_PREVIEW: MashupPreviewData = {
+    energyA: [0.6, 0.7, 0.65],
+    energyB: [0.5, 0.6, 0.55],
+    duckingCurve: [0.9, 0.6, 0.85],
+    totalDurationSec: 24.0,
+    effectiveBpm: 123.0,
+    loudnessGainADb: 0.0,
+    loudnessGainBDb: -1.2,
+  }
+
+  it('renders TitleBar mode switcher and CandidateSidebar Full-Track controls', () => {
+    const titleHtml = renderToStaticMarkup(
+      <I18nProvider initialLocale="en">
+        <TitleBar
+          audio={SAMPLE_AUDIO}
+          studioMode="transition"
+          onChangeStudioMode={vi.fn()}
+          onOpenFile={vi.fn()}
+          onClearFile={vi.fn()}
+          onShowHelp={vi.fn()}
+        />
+      </I18nProvider>,
+    )
+    expect(titleHtml).toContain('Loop')
+    expect(titleHtml).toContain('Transition')
+    expect(titleHtml).toContain('Mashup')
+    expect(titleHtml).toContain('aria-label="Studio mode"')
+
+    const fullTrackHtml = renderToStaticMarkup(
+      <I18nProvider initialLocale="en">
+        <CandidateSidebar
+          candidates={[]}
+          selectedId={null}
+          analyzing={false}
+          progress={0}
+          progressStage=""
+          bpm={null}
+          beatsPerBar={null}
+          analysisMode="auto"
+          regime={null}
+          loopScope="fullTrack"
+          fullLoopStrategy="tailFoldback"
+          fullLoopMicroStretch={true}
+          onChangeLoopScope={vi.fn()}
+          onChangeFullLoopStrategy={vi.fn()}
+          onChangeFullLoopMicroStretch={vi.fn()}
+          onChangeAnalysisMode={vi.fn()}
+          onAnalyze={vi.fn()}
+          onCancelAnalysis={vi.fn()}
+          onSelectCandidate={vi.fn()}
+        />
+      </I18nProvider>,
+    )
+    expect(fullTrackHtml).toContain('Section')
+    expect(fullTrackHtml).toContain('Full track')
+    expect(fullTrackHtml).toContain('Edge wrap')
+    expect(fullTrackHtml).toContain('Reverb tail')
+    expect(fullTrackHtml).toContain('Rhythm lock')
+    expect(fullTrackHtml).toContain('Analyze full track')
+  })
+
+  it('renders TransitionWorkspace with Track B empty card and with loaded dual decks + candidates', () => {
+    const emptyHtml = renderToStaticMarkup(
+      <I18nProvider initialLocale="en">
+        <TransitionWorkspace
+          audioA={SAMPLE_AUDIO}
+          audioB={null}
+          isLoadingTrackB={false}
+          trackBError={null}
+          config={{
+            style: 'eqBassSwap',
+            overlapBars: 8,
+            enableKeyMatch: true,
+            enableTempoRamp: true,
+            maxTempoStretchPct: 8,
+          }}
+          analysis={null}
+          selectedId={null}
+          pitchShiftB={0}
+          preview={null}
+          analyzing={false}
+          rendering={false}
+          progress={0}
+          progressStage=""
+          onLoadTrackB={vi.fn()}
+          onClearTrackB={vi.fn()}
+          onAnalyze={vi.fn()}
+          onCancelAnalysis={vi.fn()}
+          onSelectCandidate={vi.fn()}
+          onChangeStyle={vi.fn()}
+          onChangeOverlapBars={vi.fn()}
+          onToggleKeyMatch={vi.fn()}
+          onToggleTempoRamp={vi.fn()}
+          onChangePitchB={vi.fn()}
+        />
+      </I18nProvider>,
+    )
+    expect(emptyHtml).toContain('Open Track B')
+    expect(emptyHtml).toContain('Find transitions')
+
+    const loadedHtml = renderToStaticMarkup(
+      <I18nProvider initialLocale="en">
+        <TransitionWorkspace
+          audioA={SAMPLE_AUDIO}
+          audioB={SAMPLE_AUDIO_B}
+          isLoadingTrackB={false}
+          trackBError={null}
+          config={{
+            style: 'eqBassSwap',
+            overlapBars: 8,
+            enableKeyMatch: true,
+            enableTempoRamp: true,
+            maxTempoStretchPct: 8,
+          }}
+          analysis={SAMPLE_TRANSITION_ANALYSIS}
+          selectedId={1}
+          pitchShiftB={0}
+          preview={SAMPLE_TRANSITION_PREVIEW}
+          analyzing={false}
+          rendering={false}
+          progress={0}
+          progressStage=""
+          onLoadTrackB={vi.fn()}
+          onClearTrackB={vi.fn()}
+          onAnalyze={vi.fn()}
+          onCancelAnalysis={vi.fn()}
+          onSelectCandidate={vi.fn()}
+          onChangeStyle={vi.fn()}
+          onChangeOverlapBars={vi.fn()}
+          onToggleKeyMatch={vi.fn()}
+          onToggleTempoRamp={vi.fn()}
+          onChangePitchB={vi.fn()}
+        />
+      </I18nProvider>,
+    )
+    expect(loadedHtml).toContain('neon-horizon.wav')
+    expect(loadedHtml).toContain('Bass swap')
+    expect(loadedHtml).toContain('Filter sweep')
+    expect(loadedHtml).toContain('Echo out')
+    expect(loadedHtml).toContain('124.0 BPM · Am (8A)')
+    expect(loadedHtml).toContain('91%')
+    expect(loadedHtml).toContain('8 bars')
+    expect(loadedHtml).toContain('Vocal space')
+  })
+
+  it('renders MashupWorkspace with role presets, BPM, key steppers, bass source, sliders, and ranked candidates', () => {
+    const html = renderToStaticMarkup(
+      <I18nProvider initialLocale="en">
+        <MashupWorkspace
+          audioA={SAMPLE_AUDIO}
+          audioB={SAMPLE_AUDIO_B}
+          isLoadingTrackB={false}
+          trackBError={null}
+          analysis={SAMPLE_MASHUP_ANALYSIS}
+          selectedId={1}
+          params={SAMPLE_MASHUP_PARAMS}
+          preview={SAMPLE_MASHUP_PREVIEW}
+          analyzing={false}
+          rendering={false}
+          progress={0}
+          progressStage=""
+          onLoadTrackB={vi.fn()}
+          onClearTrackB={vi.fn()}
+          onAnalyze={vi.fn()}
+          onCancelAnalysis={vi.fn()}
+          onSelectCandidate={vi.fn()}
+          onUpdateParams={vi.fn()}
+          onCommitParams={vi.fn()}
+          onChangeBassSource={vi.fn()}
+        />
+      </I18nProvider>,
+    )
+    expect(html).toContain('A Beat + B Vocal')
+    expect(html).toContain('B Beat + A Vocal')
+    expect(html).toContain('Blend')
+    expect(html).toContain('Target BPM')
+    expect(html).toContain('Mix balance')
+    expect(html).toContain('Vocal ducking')
+    expect(html).toContain('89%')
+    expect(html).toContain('123.0 BPM')
   })
 })

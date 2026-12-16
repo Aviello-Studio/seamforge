@@ -7,7 +7,7 @@
 **Find and export seamless musical loops — offline desktop studio** · *by **Aviello Studio***
 
 [![CI](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml/badge.svg)](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v0.9.0-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
+[![Release](https://img.shields.io/badge/Release-v0.9.2-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-5da3e0.svg)](LICENSE)
 
 **English** · [Русский](docs/README.ru.md) · [简体中文](docs/README.zh-CN.md) · [日本語](docs/README.ja.md) · [한국어](docs/README.ko.md) · [हिन्दी](docs/README.hi.md) · [Español](docs/README.es.md) · [Deutsch](docs/README.de.md)
@@ -45,7 +45,10 @@ Key design points:
 - **Multi-genre analysis.** Four modes (Auto / Rhythm / Vocal / Ambient) with automatic regime classification: metered, elastic rubato, and beatless/ambient material each take different search paths. Odd meters (`2/4`–`12/8`) and fractional BPM are first-class. On 180 s stereo 44.1 kHz audio, full analysis completes in ~273 ms multithreaded (~1685 ms single-threaded/WASM).
 - **Vocal cut protection.** A cascaded SVAD detector (sub-bass-immune side estimate + HNR pitch + ΔMFCC trajectory + consonant mask) keeps splices out of the middle of words, with a **Cuts vocal** warning in the UI when a candidate is risky.
 - **Phase-coherent splices.** Joint boundary refinement with stereo phase alignment, plus a dual-band equal-power crossfade that keeps sub-bass (<150 Hz) on a constant-gain path to avoid low-end bumps.
-- **Flat split-pane studio UI.** Color-matched blue/amber boundaries linking the waveform editor and live Seam Scope oscilloscope, compact ranked loop rows, WCAG 2.2 AA accessibility, and 8 built-in UI languages (`EN`, `RU`, `ZH`, `JA`, `KO`, `HI`, `ES`, `DE`).
+- **Full-track seamless loop mode.** Loop an entire track end-to-start with two pure-Rust DSP modes: **Edge wrap** (silence trimming, wrap-duration matching, phase-aligned dual-band crossfade, optional `±2.5%` micro-tempo snap) and **Reverb tail** (tail foldback preserving 100% track length).
+- **2-track DJ transitions (`A → B`).** Automatic outro/drop cue discovery, Camelot key compatibility scoring, beat-locked tempo ramp, and 4 transition styles (**Bass Swap**, **Smooth**, **Filter Sweep**, **Echo Out**).
+- **Full 2-track mashups (`A + B`).** Beat-synchronous harmonic/rhythm/spectral mashability analysis, pure-Rust phase-locked time-stretching and pitch-shifting, pure-DSP vocal/backing carving with dynamic vocal ducking, and BS.1770-4 LUFS loudness matching with true-peak limiting.
+- **Flat split-pane studio UI.** Top-level mode switcher (**Loop**, **Transition**, **Mashup**) with a **Section / Full track** scope toggle inside the Loops sidebar, color-matched blue/amber boundaries linking the waveform editor and live Seam Scope oscilloscope, compact ranked loop rows, WCAG 2.2 AA accessibility, and 8 built-in UI languages (`EN`, `RU`, `ZH`, `JA`, `KO`, `HI`, `ES`, `DE`).
 - **Real-time audio engine.** Dedicated `cpal` output thread with lock-free state publication, gapless looping, 4 ms anti-click smoothing, and buffer reclamation kept off the real-time callback.
 - **Tiered decoding.** `symphonia` (+ Opus) → platform decoder (Windows Media Foundation / macOS `afconvert`) → optional system `ffmpeg`, all at the file's native sample rate with no resampling.
 
@@ -54,11 +57,11 @@ Key design points:
 Honest boundaries of the current version — worth knowing before you rely on it:
 
 - **WAV export only** (16/24/32-bit). No MP3/FLAC/OGG rendering.
-- **Not a DAW.** Editing is loop boundaries, crossfade, and source trim — no layers, effects, or time-stretch/pitch tools.
+- **Not a general-purpose DAW.** Editing is focused on seamless loops, full-track wraps, 2-track DJ transitions, and 2-track mashups — no arbitrary multi-track timelines, VST plugin chains, or MIDI sequencing.
 - **Heuristic detection.** Up to 8 ranked candidates; always audition the seam before exporting. Extreme rubato or sparse ambient material relies on regime gating rather than a beat grid.
-- **Classic DSP beat tracking** (Ellis DP), not neural — deliberate, for license simplicity and offline determinism.
+- **Classic DSP beat tracking & separation** (Ellis DP, HPSS, REPET-SIM), not neural — deliberate, for license simplicity, small binary size, and offline determinism.
 - **Video decoding** depends on platform codecs; exotic containers may need system `ffmpeg`.
-- **Single-file workflow.** No batch processing or project persistence yet.
+- **Single-track & 2-track studio workflows.** No batch processing or saved project files yet.
 - A WebAssembly engine (`src-wasm`) exists and is CI-checked; the web build ships separately from this repository.
 
 ## Supported formats
@@ -73,7 +76,7 @@ Loop-tag compatibility: Godot (`AudioStreamWAV` detect-from-WAV), FMOD, Wwise, R
 
 ## Download
 
-Pre-built **Windows / macOS / Linux** binaries are published on [GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases). The portable Windows build is a single ~8 MB EXE that uses the built-in WebView2 runtime. Platform notes: [docs/CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md).
+Pre-built **Windows / macOS / Linux** binaries are published on [GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases). The portable Windows build is a single ~8.8 MB EXE (`3.71 MB` ZIP) that uses the built-in WebView2 runtime. Platform notes: [docs/CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md).
 
 ## Keyboard shortcuts
 
@@ -87,7 +90,7 @@ Pre-built **Windows / macOS / Linux** binaries are published on [GitHub Releases
 | `Ctrl+S` (`Cmd+S`) | Export seamless WAV |
 | `?` | Open / close keyboard shortcuts dialog |
 | Drag on waveform | Select a new loop region (plain click seeks) |
-| `Mouse Wheel` | Zoom waveform in / out |
+| `Mouse Wheel` / `+` `-` `0` `Z` | Zoom waveform in / out, reset zoom (`0`), or fit loop (`Z`) |
 | `Shift + Wheel` | Scroll waveform horizontally while zoomed |
 
 All shortcuts are also listed in-app via the keyboard button in the title bar or by pressing `?`.
@@ -102,7 +105,7 @@ src-tauri/src/
 ├── decode/             # Symphonia + Opus, Windows Media Foundation, macOS afconvert, ffmpeg & subprocess guards
 ├── playback/           # Dedicated real-time audio thread (cpal), lock-free state, gapless loop
 ├── runtime.rs          # AppState, cancellation slots, decode worker tracking & graceful shutdown
-├── commands.rs         # Thin Tauri v2 IPC command handlers
+├── commands/           # Thin Tauri v2 IPC command handlers (loop, full-loop, transition & mashup)
 ├── lib.rs              # Tauri builder, window lifecycle & cross-file Rust/TS contract guard
 └── main.rs             # Desktop entry point
 
@@ -112,7 +115,7 @@ src-wasm/
 
 src/
 ├── api/                # Typed Tauri IPC bridge, structured error parser & native file dialogs
-├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, ExportControls, TrimModal, ShortcutsDialog, TitleBar (+ DOM tests)
+├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, TransitionWorkspace, MashupWorkspace, MixDeckPanel, MixSidebarShell, TransportBar, ExportControls, TrimModal, ShortcutsDialog, TitleBar (+ DOM tests)
 ├── lib/
 │   ├── i18n/           # Modular 8-language catalogs (en, ru, zh, ja, ko, hi, es, de) + parity tests
 │   └── ...             # Session, transport, shortcuts & status hooks, analysis helpers, Canvas/DOM utilities & tests

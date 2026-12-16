@@ -1,9 +1,16 @@
 mod biquad;
 mod candidates;
 mod features;
+pub mod full_loop;
+pub mod key;
+pub mod loudness;
+pub mod mashup;
 mod math;
 mod rhythm;
 mod seam;
+pub mod separation;
+pub mod stretch;
+pub mod transition;
 mod types;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -15,8 +22,21 @@ use crate::par::prelude::*;
 use self::math::check_cancelled;
 use self::types::LONG_TRACK_SEC;
 
+pub use full_loop::{
+    FullLoopConfig, FullLoopRenderParams, FullLoopStrategy, FullTrackLoopResult, LoopScope,
+    compute_full_loop_preview, find_full_track_loops, render_full_track_loop,
+};
+pub use mashup::{
+    BassSource, MashupAnalysisResult, MashupCandidate, MashupConfig, MashupPreviewData,
+    MashupRenderParams, MashupRole, analyze_mashup, render_mashup, render_mashup_with_stems,
+};
 pub use seam::{
     compute_seam_preview, render_loop_and_preview, render_seamless_loop, snap_to_zero_crossing,
+};
+pub use separation::{SeparatedStems, StemMixInput, separate_backing_and_lead};
+pub use transition::{
+    TransitionAnalysisResult, TransitionCandidate, TransitionConfig, TransitionPreviewData,
+    TransitionRenderParams, TransitionStyle, analyze_transition, render_transition,
 };
 pub use types::{
     ANALYSIS_STAGE_KEYS, AnalysisConfig, AnalysisMode, AnalysisRegime, AnalysisResult,
@@ -74,6 +94,7 @@ pub fn find_musical_loops_with_config(
     on_progress(0.30, AnalysisStage::Tempo);
 
     let rhythm_res = rhythm::analyze_rhythm(&pre, &feat, config.mode, cancel)?;
+    drop(pre);
 
     check_cancelled(cancel)?;
     on_progress(0.56, AnalysisStage::Candidates);

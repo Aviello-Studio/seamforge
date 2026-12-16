@@ -7,7 +7,7 @@
 **Präzisions-Desktop-Studio für nahtlose musikalische Audio-Loops** · *von **Aviello Studio***
 
 [![CI](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml/badge.svg)](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v0.9.0-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
+[![Release](https://img.shields.io/badge/Release-v0.9.2-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-5da3e0.svg)](../LICENSE)
 ![Platform: Windows · macOS · Linux](https://img.shields.io/badge/Platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-272b33.svg)
 ![Stack: Tauri v2 + Rust](https://img.shields.io/badge/Stack-Tauri%20v2%20%2B%20Rust-191c21.svg)
@@ -15,7 +15,7 @@
 
 [English](../README.md) · [Русский](README.ru.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [हिन्दी](README.hi.md) · [Español](README.es.md) · **Deutsch**
 
-Offline-Rust-DSP · Game-Engine WAV-Loop-Tags & Intro+Loop-Export · Windows, macOS & Linux · 8.37 MB Windows-EXE
+Offline-Rust-DSP · Game-Engine WAV-Loop-Tags & Intro+Loop-Export · Windows, macOS & Linux · 8.80 MB Windows-EXE
 
 <br/>
 
@@ -27,13 +27,13 @@ Offline-Rust-DSP · Game-Engine WAV-Loop-Tags & Intro+Loop-Export · Windows, ma
 
 ## Überblick
 
-**SeamForge v0.9** findet automatisch musikalisch stimmige Loop-Grenzen in Audio- und Videodateien über rhythmische, vokale, orchestrale und Ambient-Aufnahmen hinweg, richtet die Stereophase am Übergang präzise aus, zeigt die Schnittstelle live im Oszilloskop und exportiert saubere WAV-Dateien mit Game-Engine-Loop-Marken (`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`) oder getrennten `Intro + Loop`-Spuren in exakter Original-Abtastrate — 100 % offline unter **Windows, macOS und Linux** mit 8 integrierten UI-Sprachen.
+**SeamForge v0.9.2** findet automatisch musikalisch stimmige Loop-Grenzen in Audio- und Videodateien über rhythmische, vokale, orchestrale und Ambient-Aufnahmen hinweg, unterstützt nahtlose Voll-Track-Loops, 2-Track-DJ-Übergänge (`A → B`) sowie 2-Track-Mashups (`A + B`), richtet die Stereophase am Übergang präzise aus, zeigt die Schnittstelle live im Oszilloskop und exportiert saubere WAV-Dateien mit Game-Engine-Loop-Marken (`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`) oder getrennten `Intro + Loop`-Spuren in exakter Original-Abtastrate — 100 % offline unter **Windows, macOS und Linux** mit 8 integrierten UI-Sprachen.
 
-Aufgebaut auf **Tauri v2 + Rust** (nutzt das systemeigene WebView2/WebKit statt Chromium mitzuliefern) wiegt der portable Windows-Build nur **8.37 MB** (`3.50 MB` als ZIP) und verarbeitet Audio über eine beschleunigte multithreaded Rust-STFT-Pipeline mit `hop = 512` (`11.6 ms` bei 44.1 kHz): 180 s Stereo-Audio bei 44.1 kHz werden multithreaded in `~273 ms` analysiert (`~1685 ms` Single-Thread/WASM).
+Aufgebaut auf **Tauri v2 + Rust** (nutzt das systemeigene WebView2/WebKit statt Chromium mitzuliefern) wiegt der portable Windows-Build nur **8.80 MB** (`3.71 MB` als ZIP) und verarbeitet Audio über eine beschleunigte multithreaded Rust-STFT-Pipeline mit `hop = 512` (`11.6 ms` bei 44.1 kHz): 180 s Stereo-Audio bei 44.1 kHz werden multithreaded in `~273 ms` analysiert (`~1685 ms` Single-Thread/WASM).
 
 <div align="center">
 
-![SeamForge v0.9 Größen- und Rust-DSP-Übersicht](comparison-chart.svg)
+![SeamForge v0.9.2 Größen- und Rust-DSP-Übersicht](comparison-chart.svg)
 
 </div>
 
@@ -41,11 +41,12 @@ Aufgebaut auf **Tauri v2 + Rust** (nutzt das systemeigene WebView2/WebKit statt 
 
 ## Vergleich
 
-| Funktion | **SeamForge v0.9** | REAPER | PyMusicLooper | Audacity |
+| Funktion | **SeamForge v0.9.2** | REAPER | PyMusicLooper | Audacity |
 | :--- | :--- | :--- | :--- | :--- |
-| **Stack & Größe** | Tauri v2 + Rust (`8.37 MB` Einzel-EXE, `3.50 MB` ZIP; OS WebView2; macOS & Linux; MIT) | Native C++-DAW (`~70 MB` installiert; kommerzielle Lizenz: `$60` ermäßigt / `$225` kommerziell) | Python-CLI / opt. TUI (erfordert Python + NumPy/SciPy/librosa; MIT) | C++ / wxWidgets (`~120 MB` Desktop-Installation; GPL) |
+| **Stack & Größe** | Tauri v2 + Rust (`8.80 MB` Einzel-EXE, `3.71 MB` ZIP; OS WebView2; macOS & Linux; MIT) | Native C++-DAW (`~70 MB` installiert; kommerzielle Lizenz: `$60` ermäßigt / `$225` kommerziell) | Python-CLI / opt. TUI (erfordert Python + NumPy/SciPy/librosa; MIT) | C++ / wxWidgets (`~120 MB` Desktop-Installation; GPL) |
 | **DSP-Analyse-Engine** | Multithreaded Rust (`rustfft` + `rayon`), `11.6 ms` Hop (`hop=512`), `~273 ms` für 180 s Stereo; Auto / Rhythmus / Vokal / Ambient-Engine | Vollständige Mehrspur-DAW-Engine (FX, ReaScript, JSFX; manuelle Loop-Bearbeitung) | Python-Musikanalyse für Loops & Onsets (`librosa` / SciPy) | Allgemeiner Audioeditor (manuelle Loop-Suche) |
 | **Auto-Loop-Erkennung** | Bis zu 8 kompakte Kandidaten (Gesamtwert + Vokalschutz + Taktarten `2/4`–`12/8`, Rubato & beatlos) | Manuelles Schneiden mit DAW-Timeline, Markern, Regionen & Raster-Einrastung | Starke automatische musikalische Loop-Erkennung | Manuelle Auswahl (kein Beat-/Chroma-Rekurrenz-Ranking) |
+| **Voll-Track-Loop, Übergänge & Mashups** | Integrierter **Voll-Track-Loop** (`Edge wrap` / `Reverb tail`), 2-Track-**DJ-Übergang (`A → B`)** (Camelot-Tonart, Tempo-Rampe, 4 Stile) und **Mashup (`A + B`)** (phasenstarres Stretch/Pitch, reines DSP-Vokal-Carving, BS.1770 LUFS) | Manuelles Arrangement über Mehrspur-Timeline, EQ & Automation | Fokus auf Einzeltrack-Loop-Punkte | Manuelle Mehrspur-Bearbeitung |
 | **Naht-Oszilloskop** | Flache Split-Pane-DAW-Oberfläche mit farbcodierten Grenzen (Blau/Bernstein) zwischen Wellenform & Oszilloskop, Live-Crossfade-Kurven & einklappbarem Feintuning (±1/±10 ms, bis `1200 ms`) | Mehrspur-Timeline mit bearbeitbaren Item-Crossfade-Kurven (kein Live-Naht-Overlay) | Terminal-/CLI-Workflow (kein visuelles Oszilloskop) | Wellenform-Timeline (kein Live-Phasen-Overlay) |
 | **Direkter Video-Import** | Nativ via `symphonia` (`symphonia-opus`) + WMF (Windows) / CoreAudio `afconvert` (macOS) + opt. `ffmpeg` | Video-/Audio-Dekodierung über FFmpeg / VLC / OS-Backends | Audio-fokussierte CLI (nutzt externe Decoder-Backends) | Erfordert optionale FFmpeg-Bibliothek für die meisten Videos |
 | **Wiedergabe & Export** | Gapless WASAPI / CoreAudio / ALSA (`cpal`), `16/24/32-bit float` WAV + `smpl`+`ICMT`-Tags (`LOOPSTART`) + getrenntes `Intro + Loop` | Vollständige Mehrspur-Wiedergabe & Multi-Format-Rendering (WAV/FLAC/MP3/OGG + Cue-/Regionsmarker) | Vorschau & Export über Python-Audiobibliotheken | Vollständige Mehrspurbearbeitung & Export |
@@ -79,6 +80,12 @@ flowchart LR
   - Erkennung von 10 Taktarten (`2/4`, `3/4`, `4/4`, `5/4`, `6/8`, `7/8`, `8/4`, `9/8`, `11/8`, `12/8`), fraktionale BPM-Schätzung und Ellis-DP-Beat-Tracking.
   - Gemeinsame Grenzverfeinerung mit Stereophasen-Abgleich und Sub-Bass-Kontinuitätsprüfung.
   - Bis zu 8 sortierte Loop-Kandidaten mit einer kompakten Qualitätsbewertung und gezieltem Hinweis **Schneidet Gesang**, falls ein Schnitt in eine Gesangslinie fällt.
+- **Nahtloser Voll-Track-Loop-Modus (Full-Track Loop)**
+  - Zwei reine Rust-DSP-Modi: **Edge wrap** (automatisches Trimmen von Rand-Stille, optimale Übergangslänge, phasenabgeglichenes Dual-Band-Crossfade und optionales `±2.5%` Mikro-Tempo-Snap) sowie **Reverb tail** (Hallfahne in den Spuranfang zurückgefaltet bei 100% Original-Tracklänge).
+- **2-Track-DJ-Übergangsmodus (`A → B`)**
+  - Automatische Outro-/Drop-Cue-Erkennung, Camelot-Tonart-Kompatibilität, beat-synchronisierte Tempo-Rampe und 4 DJ-Übergangsstile (**Bass Swap**, **Smooth**, **Filter Sweep**, **Echo Out**).
+- **2-Track-Mashup-Modus (`A + B`)**
+  - Beat-synchrone harmonische, rhythmische und spektrale Mashability-Analyse, phasenstarres Time-Stretching & Pitch-Shifting in reinem Rust, reines DSP-Gesangs-/Backing-Carving mit dynamischem Vocal-Ducking sowie ITU-R BS.1770-4 LUFS-Lautheitsanpassung mit True-Peak-Limiter.
 - **Interaktiver Wellenform-Editor & Live-Übergangs-Inspektor**
   - High-DPI-Canvas-Wellenform mit Mausrad-Zoom, horizontalem Verschieben, Zeitleiste und adaptivem Beat-Raster.
   - Echtzeit-Oszilloskop mit Zonenbeschriftung (**Loop-Ende**, **Loop-Anfang**, **Ergebnis**), Live-Crossfade-Kurven und kombinierter Qualitätsanzeige (**Nahtlos** / **Gut** / **Rau**).
@@ -113,7 +120,7 @@ flowchart LR
 
 Fertige Builds für **Windows**, **macOS** und **Linux** stehen unter **[GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases)** bereit:
 
-- **Windows 10/11 (x64 Portable):** `SeamForge-portable.zip` (`3.50 MB`) oder die einzelne Datei `SeamForge.exe` (`8.37 MB`) herunterladen — kein Installer erforderlich, nutzt die in Windows enthaltene WebView2-Laufzeit.
+- **Windows 10/11 (x64 Portable):** `SeamForge-portable.zip` (`3.71 MB`) oder die einzelne Datei `SeamForge.exe` (`8.80 MB`) herunterladen — kein Installer erforderlich, nutzt die in Windows enthaltene WebView2-Laufzeit.
 - **macOS & Linux:** `.dmg` / `.app.tar.gz` (macOS) bzw. `.AppImage` / `.deb` / `.tar.gz` (Linux) — Hinweise zur Plattformeinrichtung und zum Selbstbauen stehen in [CROSS_PLATFORM.md](CROSS_PLATFORM.md).
 
 ---
@@ -130,7 +137,7 @@ Fertige Builds für **Windows**, **macOS** und **Linux** stehen unter **[GitHub 
 | `Ctrl+S` (`Cmd+S`) | Nahtlose WAV-Datei exportieren |
 | `?` | Tastenkürzel-Dialog öffnen / schließen |
 | Auf Wellenform ziehen | Neuen Loop-Bereich auswählen (einfacher Klick setzt Playhead) |
-| `Mausrad` | Wellenform vergrößern / verkleinern |
+| `Mausrad` / `+` `-` `0` `Z` | Wellenform vergrößern / verkleinern, Zoom zurücksetzen (`0`) oder Loop einpassen (`Z`) |
 | `Shift + Mausrad` | Bei aktivem Zoom horizontal scrollen |
 
 ---
@@ -145,7 +152,7 @@ src-tauri/src/
 ├── decode/             # Symphonia + Opus, Windows Media Foundation, macOS afconvert, ffmpeg & Subprozess-Schutz
 ├── playback/           # Dedizierter WASAPI / CoreAudio / ALSA-Thread (cpal), Lock-Free-Status, Gapless-Loop
 ├── runtime.rs          # AppState, Abbruch-Slots, Decode-Worker-Verwaltung & sauberes Beenden
-├── commands.rs         # Schlanke Tauri-v2-IPC-Befehlshandler
+├── commands/           # Schlanke Tauri-v2-IPC-Befehlshandler (Loop, Voll-Track, Übergang & Mashup)
 ├── lib.rs              # Tauri-Builder, Fenster-Lebenszyklus & dateiübergreifende Rust/TS-Vertragsprüfung
 └── main.rs             # Desktop-Einstiegspunkt
 

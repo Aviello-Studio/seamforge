@@ -141,6 +141,7 @@ impl DecodeTracker {
 pub(crate) struct AppState {
     session: Mutex<Session>,
     analysis_cancel: CancelSlot,
+    render_tracker: CancelSlot,
     decode_tracker: Arc<DecodeTracker>,
     playback: PlaybackController,
     shut_down: AtomicBool,
@@ -151,6 +152,7 @@ impl AppState {
         Self {
             session: Mutex::new(Session::new()),
             analysis_cancel: CancelSlot::default(),
+            render_tracker: CancelSlot::default(),
             decode_tracker: Arc::new(DecodeTracker::default()),
             playback: PlaybackController::new(),
             shut_down: AtomicBool::new(false),
@@ -164,6 +166,7 @@ impl AppState {
             Self {
                 session: Mutex::new(Session::new()),
                 analysis_cancel: CancelSlot::default(),
+                render_tracker: CancelSlot::default(),
                 decode_tracker: Arc::new(DecodeTracker::default()),
                 playback,
                 shut_down: AtomicBool::new(false),
@@ -186,6 +189,10 @@ impl AppState {
         &self.analysis_cancel
     }
 
+    pub(crate) fn render_tracker(&self) -> &CancelSlot {
+        &self.render_tracker
+    }
+
     pub(crate) fn decode_tracker(&self) -> &Arc<DecodeTracker> {
         &self.decode_tracker
     }
@@ -195,6 +202,7 @@ impl AppState {
             return;
         }
         self.analysis_cancel.shutdown();
+        self.render_tracker.shutdown();
         self.decode_tracker.shutdown(DECODE_SHUTDOWN_WAIT);
         self.playback.shutdown();
     }
@@ -239,6 +247,25 @@ mod tests {
         slot.shutdown();
         let after_shutdown = slot.next_token();
         assert!(after_shutdown.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn render_tracker_cancels_prior_token_when_new_render_begins() {
+        let (state, _drain) = AppState::new_for_test();
+
+        let (render1, guard1) = state.render_tracker().begin();
+        assert!(!render1.load(Ordering::Acquire));
+
+        let (render2, guard2) = state.render_tracker().begin();
+        assert!(render1.load(Ordering::Acquire));
+        assert!(!render2.load(Ordering::Acquire));
+
+        drop(guard1);
+        assert!(!render2.load(Ordering::Acquire));
+
+        state.shutdown();
+        assert!(render2.load(Ordering::Acquire));
+        drop(guard2);
     }
 
     #[test]

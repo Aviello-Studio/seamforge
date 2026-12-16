@@ -17,7 +17,7 @@ import {
 } from '../api/backend'
 import type { AudioSummary, CrossfadeCurve, ExportMode, WavFormat } from '../api/types'
 import { computeMaxCrossfadeMs, DEFAULT_CROSSFADE_MS } from './analysis'
-import { defaultExportFileName } from './format'
+import { defaultExportFileName, type ExportNameKind } from './format'
 import { interpolate, useI18n } from './i18n'
 import type { PlayheadStore } from './playheadStore'
 import { createRequestSeq } from './requestSeq'
@@ -37,6 +37,7 @@ export interface UseProjectFilesParams {
   pendingAudio: AudioSummary | null
   isLoadingFile: boolean
   analyzing: boolean
+  studioMode?: ExportNameKind
   start: number
   end: number
   effectiveCrossfadeMs: number
@@ -53,8 +54,17 @@ export interface UseProjectFilesParams {
     nextCrossfadeMs: number,
     nextCurve: CrossfadeCurve,
   ) => Promise<boolean>
+  syncLoopNow?: (
+    nextStart: number,
+    nextEnd: number,
+    nextCrossfadeMs: number,
+    nextCurve: CrossfadeCurve,
+  ) => Promise<boolean>
   bumpSeekSeq: () => void
   resetTransport: () => void
+  onProjectCleared?: () => void
+  onPrimaryTrackReplaced?: () => void
+  onDropForSecondary?: (path: string) => boolean
   setStatus: (next: string | ((prev: string) => string)) => void
   flashStatus: (text: string, durationMs: number) => void
 }
@@ -64,6 +74,7 @@ export function useProjectFiles({
   pendingAudio,
   isLoadingFile,
   analyzing,
+  studioMode = 'loop',
   start,
   end,
   effectiveCrossfadeMs,
@@ -75,8 +86,12 @@ export function useProjectFiles({
   invalidateSnapSeq,
   isSeamRenderPending,
   syncSeamNow,
+  syncLoopNow,
   bumpSeekSeq,
   resetTransport,
+  onProjectCleared,
+  onPrimaryTrackReplaced,
+  onDropForSecondary,
   setStatus,
   flashStatus,
 }: UseProjectFilesParams) {
@@ -92,6 +107,7 @@ export function useProjectFiles({
   const openInFlightRef = useRef(false)
   const exportingRef = useRef(false)
   const latestLoopParamsRef = useRef({
+    studioMode,
     start,
     end,
     effectiveCrossfadeMs,
@@ -101,6 +117,7 @@ export function useProjectFiles({
     hasAudio: audio !== null,
   })
   latestLoopParamsRef.current = {
+    studioMode,
     start,
     end,
     effectiveCrossfadeMs,
@@ -217,6 +234,7 @@ export function useProjectFiles({
     }
     playheadStore.set(0, 0)
     dispatch({ type: 'PROJECT_CLEARED' })
+    onProjectCleared?.()
     setStatus(clearError || t.statusReady)
   }
 
@@ -240,6 +258,9 @@ export function useProjectFiles({
       const message = t.errorUnsupportedFormat
       if (!audio) dispatch({ type: 'LOAD_ERROR_SET', error: message })
       setStatus(message)
+      return
+    }
+    if (audio && !pendingAudio && onDropForSecondary?.(first)) {
       return
     }
     if (audio || pendingAudio) {
@@ -298,13 +319,14 @@ export function useProjectFiles({
       invalidateSeamSync()
       invalidateSnapSeq()
       dispatch({ type: 'TRIM_APPLIED', audio: trimmed })
+      onPrimaryTrackReplaced?.()
       playheadStore.set(0, 0)
       setStatus('')
       const initialCrossfadeMs = Math.min(
         DEFAULT_CROSSFADE_MS,
         computeMaxCrossfadeMs(0, trimmed.duration),
       )
-      await syncSeamNow(0, trimmed.duration, initialCrossfadeMs, 'equalPower')
+      await (syncLoopNow ?? syncSeamNow)(0, trimmed.duration, initialCrossfadeMs, 'equalPower')
     } catch (error) {
       setStatus(`${t.errorTrimPrefix}: ${parseBackendError(error).message}`)
     } finally {
@@ -316,10 +338,13 @@ export function useProjectFiles({
     if (!audio || exporting || exportingRef.current) return
     exportingRef.current = true
     try {
-      const outputPath = await pickSaveWavPath(defaultExportFileName(audio.fileName), {
-        title: t.dialogSaveTitle,
-        wavFilter: t.dialogFilterWav,
-      })
+      const outputPath = await pickSaveWavPath(
+        defaultExportFileName(audio.fileName, latestLoopParamsRef.current.studioMode),
+        {
+          title: t.dialogSaveTitle,
+          wavFilter: t.dialogFilterWav,
+        },
+      )
       if (!outputPath) {
         setStatus(t.statusExportCancelled)
         return
@@ -341,11 +366,13 @@ export function useProjectFiles({
           return
         }
       }
-      const result = await exportLoop(outputPath, live.exportFormat, live.exportMode)
+      const effectiveExportMode: ExportMode =
+        live.studioMode === 'loop' ? live.exportMode : 'loopOnly'
+      const result = await exportLoop(outputPath, live.exportFormat, effectiveExportMode)
       if (result.files.length > 1) {
         const names = result.files.map(fileNameFromPath).join(' + ')
         flashStatus(interpolate(t.statusExportSavedSplit, { files: names }), 5500)
-      } else if (live.exportMode === 'taggedWav') {
+      } else if (effectiveExportMode === 'taggedWav') {
         const savedName = fileNameFromPath(result.files[0] ?? outputPath)
         flashStatus(
           interpolate(t.statusExportSavedTagged, {

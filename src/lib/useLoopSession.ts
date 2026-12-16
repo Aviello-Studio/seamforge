@@ -1,12 +1,15 @@
+import type React from 'react'
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import {
   isTauriRuntime,
   parseBackendError,
+  previewFullLoopParams,
   previewSeamParams,
   snapToZeroCrossing,
+  updateFullLoopParams,
   updateLoopParams,
 } from '../api/backend'
-import type { CrossfadeCurve, LoopCandidate } from '../api/types'
+import type { CrossfadeCurve, FullLoopStrategy, LoopCandidate } from '../api/types'
 import { computeMaxCrossfadeMs, MIN_CROSSFADE_MS, MIN_LOOP_GAP_SEC } from './analysis'
 import { clamp } from './format'
 import { useI18n } from './i18n'
@@ -33,12 +36,26 @@ const SEAM_DEBOUNCE_MS = 45
 
 export type BoundsSyncMode = 'preview' | 'commit' | 'immediate'
 
+export interface FullLoopRenderConfig {
+  active: boolean
+  strategy: FullLoopStrategy
+  tailMs: number
+  microStretchRatio: number
+}
+
 export interface UseLoopSessionOptions {
+  fullLoopRef?: React.RefObject<FullLoopRenderConfig>
+  onLoopCommitted?: () => void
   setStatus: (next: string | ((prev: string) => string)) => void
   flashStatus: (text: string, durationMs: number) => void
 }
 
-export function useLoopSession({ setStatus, flashStatus }: UseLoopSessionOptions) {
+export function useLoopSession({
+  fullLoopRef,
+  onLoopCommitted,
+  setStatus,
+  flashStatus,
+}: UseLoopSessionOptions) {
   const { t } = useI18n()
   const [session, dispatch] = useReducer(loopSessionReducer, INITIAL_LOOP_SESSION_STATE)
   const [analysisSeq] = useState(createRequestSeq)
@@ -91,9 +108,21 @@ export function useLoopSession({ setStatus, flashStatus }: UseLoopSessionOptions
       seamRenderPendingRef.current = true
       const reqId = seamSeq.next()
       try {
-        const preview = await updateLoopParams(nextStart, nextEnd, nextFadeMs, nextCurve)
+        const fullCfg = fullLoopRef?.current
+        const preview = fullCfg?.active
+          ? await updateFullLoopParams({
+              strategy: fullCfg.strategy,
+              startSec: nextStart,
+              endSec: nextEnd,
+              crossfadeMs: nextFadeMs,
+              curve: nextCurve,
+              tailMs: fullCfg.tailMs,
+              microStretchRatio: fullCfg.microStretchRatio,
+            })
+          : await updateLoopParams(nextStart, nextEnd, nextFadeMs, nextCurve)
         if (seamSeq.isCurrent(reqId)) {
           seamRenderPendingRef.current = false
+          onLoopCommitted?.()
           dispatch({ type: 'SEAM_PREVIEW_UPDATED', preview })
           return true
         }
@@ -105,7 +134,7 @@ export function useLoopSession({ setStatus, flashStatus }: UseLoopSessionOptions
         return false
       }
     },
-    [clearSeamTimer, seamSeq, setStatus],
+    [clearSeamTimer, fullLoopRef, onLoopCommitted, seamSeq, setStatus],
   )
 
   // Metrics-only sync for debounced boundary drags: avoids the full loop-render cost per tick.
@@ -122,7 +151,18 @@ export function useLoopSession({ setStatus, flashStatus }: UseLoopSessionOptions
       seamRenderPendingRef.current = true
       const reqId = seamSeq.next()
       try {
-        const preview = await previewSeamParams(nextStart, nextEnd, nextFadeMs, nextCurve)
+        const fullCfg = fullLoopRef?.current
+        const preview = fullCfg?.active
+          ? await previewFullLoopParams({
+              strategy: fullCfg.strategy,
+              startSec: nextStart,
+              endSec: nextEnd,
+              crossfadeMs: nextFadeMs,
+              curve: nextCurve,
+              tailMs: fullCfg.tailMs,
+              microStretchRatio: fullCfg.microStretchRatio,
+            })
+          : await previewSeamParams(nextStart, nextEnd, nextFadeMs, nextCurve)
         if (seamSeq.isCurrent(reqId)) {
           dispatch({ type: 'SEAM_PREVIEW_UPDATED', preview })
         }
@@ -132,7 +172,7 @@ export function useLoopSession({ setStatus, flashStatus }: UseLoopSessionOptions
         }
       }
     },
-    [clearSeamTimer, seamSeq, setStatus],
+    [clearSeamTimer, fullLoopRef, seamSeq, setStatus],
   )
 
   const scheduleSeamSync = useCallback(

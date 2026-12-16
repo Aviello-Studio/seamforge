@@ -167,7 +167,7 @@ export const WaveformCanvas = memo(function WaveformCanvas({
   }
 
   const handleWaveformKeyDown = useEffectEvent((event: KeyboardEvent) => {
-    if (shortcutsBlocked || duration <= 0 || event.altKey) return
+    if (event.defaultPrevented || shortcutsBlocked || duration <= 0 || event.altKey) return
     const target = event.target instanceof HTMLElement ? event.target : null
     if (isTextEditableTarget(target)) return
 

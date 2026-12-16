@@ -2,6 +2,19 @@
 
 All notable changes to SeamForge are documented in this file.
 
+## [0.9.2] - 2026-12-16
+
+### Added
+- **Full-Track Seamless Loop mode:** loop an entire track seamlessly from start to end using two pure-Rust DSP modes — **Edge wrap** (automatic leading/trailing silence trimming, optimal wrap-duration matching, phase-aligned dual-band crossfade, and optional `±2.5%` micro-tempo snap to exact bar boundaries) and **Reverb tail** (tail foldback into the track start while preserving 100% original track length).
+- **2-Track DJ Transition mode (`A → B`):** automatic structural cue discovery (outro/drop/breakdown pairing), Camelot key detection and harmonic compatibility scoring, beat-locked tempo ramp with phase-coherent time-stretching, and four DJ transition styles (**Bass Swap**, **Smooth**, **Filter Sweep**, **Echo Out**) with real-time auditioning and WAV export.
+- **Full 2-Track Mashup mode (`A + B`):** beat-synchronous harmonic, rhythmic, and spectral mashability analysis across tempo-aligned candidates, pure-Rust phase-locked time-stretching and pitch-shifting, pure-DSP vocal/backing spectral carving (center/side + HPSS + REPET-SIM), dynamic vocal ducking, and ITU-R BS.1770-4 integrated LUFS loudness matching with true-peak limiting.
+- **Studio mode switching & keyboard polish:** top-level mode switcher (**Loop**, **Transition**, **Mashup**) with a **Section / Full track** scope toggle in the Loops sidebar across all 8 UI languages, keyboard waveform zoom shortcuts (`+`, `-`, `0`, `Z`), and pointer-safe global `Space` playback.
+
+### Changed & Improved
+- **Core MIR vocal & legato hardening:** eliminated false vocal-cut warnings on purely instrumental leads, synths, and bowed strings while adding sustained-vowel hysteresis and wider phrase context so drawn-out legato vocals stay protected against mid-word splices.
+- **Web / WASM RAM reclamation & zero-copy full trim:** Web Worker termination and `AudioContext.close()` on track clear to release linear WASM memory, 1 MiB chunked transferable PCM streaming into WASM (`begin_pcm_load` / `push_pcm_channel_chunk` / `finish_pcm_load`), zero-copy `Arc<AudioData>` reuse on full-file trims (`trim_arc_and_summarize`), immediate release of untrimmed main-thread `AudioBuffer` copies after trim commit, and immediate backing-buffer reclamation after WAV export transfer.
+- **Backend & contract modularization:** split desktop IPC handlers into `src-tauri/src/commands/` (`mod.rs`, `mix_commands.rs`) and WASM bindings into `src-wasm/src/{lib,mix,upload}.rs`, expanded `ipc_contract_tests.rs` across all 26 commands and studio DTOs, and added end-to-end live verification for full-loop, transition, and mashup pipelines (`e2e/tests/studio_mix_e2e.rs`).
+
 ## [0.9.0] - 2026-12-16
 
 ### Added

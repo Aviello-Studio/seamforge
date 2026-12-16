@@ -1069,3 +1069,227 @@ fn live_export_loop_audio_all_modes_riff_tags_and_split_continuity() {
         );
     }
 }
+
+fn synth_live_formant_vowel(phase: f64, f0: f64, f1: f64, f2: f64) -> f64 {
+    let mut sum = 0.0f64;
+    let mut norm = 0.0f64;
+    for k in 1..=12 {
+        let fk = k as f64 * f0;
+        if fk > 3500.0 {
+            break;
+        }
+        let g1 = 1.0 / ((1.0 - (fk / f1).powi(2)).powi(2) + (fk / (6.0 * f1)).powi(2)).sqrt();
+        let g2 = 0.7 / ((1.0 - (fk / f2).powi(2)).powi(2) + (fk / (8.0 * f2)).powi(2)).sqrt();
+        let amp = (g1 + g2) / k as f64;
+        sum += amp * (k as f64 * phase).sin();
+        norm += amp;
+    }
+    sum / norm.max(1.0)
+}
+
+#[test]
+fn live_instrumental_expressive_leads_have_no_false_vocal_cut_risk() -> Result<(), AppError> {
+    use seamforge_core::model::AudioData;
+    use std::f64::consts::PI;
+
+    let sr = 44_100u32;
+    let dur_sec = 16.0;
+    let n = (sr as f64 * dur_sec).round() as usize;
+    let cancel = AtomicBool::new(false);
+
+    // 1. EDM supersaw chord + resonant filter sweep over 120 BPM kick/sub.
+    let detunes = [-18.0f64, -7.0, 0.0, 8.0, 19.0];
+    let chords = [
+        [220.0f64, 261.63, 329.63],
+        [174.61, 220.0, 261.63],
+        [196.0, 246.94, 293.66],
+        [164.81, 196.0, 246.94],
+    ];
+    let mut edm_l = vec![0.0f32; n];
+    let mut edm_r = vec![0.0f32; n];
+    let mut lp_s = 0.0f64;
+    let mut lp_b = 0.0f64;
+    for i in 0..n {
+        let t = i as f64 / sr as f64;
+        let in_beat = t % 0.5;
+        let kick = (2.0 * PI * (55.0 + 70.0 * (-in_beat * 35.0).exp()) * in_beat).sin()
+            * (-in_beat * 18.0).exp()
+            * 0.35;
+        let sub = 0.22 * (2.0 * PI * 55.0 * t).sin();
+        let chord = chords[((t / 2.0) as usize) % chords.len()];
+        let mut saw = 0.0f64;
+        for &root in &chord {
+            for &ct in &detunes {
+                let fc = root * 2.0f64.powf(ct / 1200.0);
+                for k in 1..=20 {
+                    saw += (2.0 * PI * k as f64 * fc * t).sin() / k as f64;
+                }
+            }
+        }
+        let cutoff = 350.0 + 4650.0 * (0.5 - 0.5 * (2.0 * PI * 0.25 * t).cos());
+        let g = (2.0 * PI * cutoff / sr as f64).min(0.65);
+        let hp = saw * 0.03 - lp_s - 0.45 * lp_b;
+        lp_b += g * hp;
+        lp_s += g * lp_b;
+        let s = (kick + sub + lp_s).clamp(-0.95, 0.95) as f32;
+        edm_l[i] = s;
+        edm_r[i] = s;
+    }
+
+    // 2. Synth portamento lead + bass.
+    let lead_notes = [329.63f64, 392.00, 440.00, 349.23];
+    let mut lead_ch = vec![0.0f32; n];
+    let mut ph = 0.0f64;
+    let mut f_cur = lead_notes[0];
+    for (i, slot) in lead_ch.iter_mut().enumerate() {
+        let t = i as f64 / sr as f64;
+        let target = lead_notes[((t / 1.0) as usize) % lead_notes.len()];
+        f_cur += (target - f_cur) * (1.0 - (-1.0 / (0.04 * sr as f64)).exp());
+        let f_vib = f_cur * 2.0f64.powf((24.0 * (2.0 * PI * 5.2 * t).sin()) / 1200.0);
+        ph += 2.0 * PI * f_vib / sr as f64;
+        let mut s = 0.0f64;
+        for k in 1..=16 {
+            s += (k as f64 * ph).sin() / k as f64;
+        }
+        *slot = (s * 0.22 + 0.18 * (2.0 * PI * 110.0 * t).sin()).clamp(-0.95, 0.95) as f32;
+    }
+
+    // 3. Orchestral brass swell.
+    let mut brass_ch = vec![0.0f32; n];
+    let mut ph_b = 0.0f64;
+    for (i, slot) in brass_ch.iter_mut().enumerate() {
+        let t = i as f64 / sr as f64;
+        let swell = 0.30 + 0.70 * (0.5 - 0.5 * (2.0 * PI * 0.25 * t).cos());
+        let f0 = 233.08 * 2.0f64.powf((16.0 * (2.0 * PI * 4.8 * t).sin()) / 1200.0);
+        ph_b += 2.0 * PI * f0 / sr as f64;
+        let mut s = 0.0f64;
+        for k in 1..=16 {
+            let roll = 1.0 / (k as f64).powf(1.8 - 0.9 * swell);
+            s += roll * (k as f64 * ph_b).sin();
+        }
+        *slot = (s * swell * 0.22).clamp(-0.95, 0.95) as f32;
+    }
+
+    for (name, channels) in [
+        ("edm_supersaw_sweep", vec![edm_l, edm_r]),
+        ("synth_portamento_lead", vec![lead_ch.clone(), lead_ch]),
+        ("brass_swell", vec![brass_ch.clone(), brass_ch]),
+    ] {
+        let audio = AudioData::from_planar(
+            channels,
+            sr,
+            format!("{name}.wav"),
+            format!("{name}.wav"),
+            "WAV".to_string(),
+            Some(32),
+        )?;
+        let res = find_musical_loops_with_config(
+            &audio,
+            &AnalysisConfig::default(),
+            &cancel,
+            &|_, _| {},
+        )?;
+        assert!(!res.candidates.is_empty(), "{name}: no candidates");
+        for cand in res.candidates.iter().take(4) {
+            assert!(
+                cand.seam_metrics.vocal_cut_risk <= 0.15,
+                "{name}: false vocal_cut_risk={} on candidate #{} ({:.2}..{:.2}s)",
+                cand.seam_metrics.vocal_cut_risk,
+                cand.id,
+                cand.start,
+                cand.end
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn live_sustained_legato_vocal_avoids_mid_vowel_cuts() -> Result<(), AppError> {
+    use seamforge_core::model::AudioData;
+    use std::f64::consts::PI;
+
+    let sr = 44_100u32;
+    // 24 s sustained legato vocal track: 4-second repeating ambient chord cycle (A minor)
+    // with 3.2 s held sung vowels separated by 0.8 s breath pauses (pauses at [3.2..4.0], [7.2..8.0], ...).
+    let dur_sec = 24.0;
+    let n = (sr as f64 * dur_sec).round() as usize;
+    let vowel_cycle: [(f64, f64, f64); 3] = [
+        (220.0, 730.0, 1090.0),  // "aaaaah"
+        (246.94, 290.0, 2260.0), // "eeeeeh"
+        (220.0, 440.0, 880.0),   // "oooooh"
+    ];
+
+    let mut ch_l = vec![0.0f32; n];
+    let mut ch_r = vec![0.0f32; n];
+    let mut ph = 0.0f64;
+    let mut rng_state = 0x5EED_CAFE_1234_5678u64;
+    let mut next_air = || -> f64 {
+        rng_state = rng_state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let u = ((rng_state >> 33) as f64 / (1u64 << 31) as f64) * 2.0 - 1.0;
+        u * 0.08
+    };
+    let (mut air_l, mut air_r) = (0.0f64, 0.0f64);
+    for i in 0..n {
+        let t = i as f64 / sr as f64;
+        let cycle_idx = (t / 4.0).floor() as usize;
+        let in_cycle = t - cycle_idx as f64 * 4.0;
+        // Slowly evolving chorus-modulated ambient pad + soft uncorrelated air mimics real reverb.
+        air_l = 0.90 * air_l + 0.10 * next_air();
+        air_r = 0.90 * air_r + 0.10 * next_air();
+        let drift_l = 1.8 * (0.41 * t).sin();
+        let drift_r = 1.8 * (0.37 * t + 1.1).sin();
+        let pad_l = 0.06 * (2.0 * PI * 110.0 * t + drift_l).sin()
+            + 0.05 * (2.0 * PI * 164.81 * t + 1.3 * drift_l).sin()
+            + 0.04 * (2.0 * PI * 220.0 * t + 1.7 * drift_l).sin()
+            + air_l;
+        let pad_r = 0.06 * (2.0 * PI * 110.35 * t + drift_r).sin()
+            + 0.05 * (2.0 * PI * 165.40 * t + 1.3 * drift_r).sin()
+            + 0.04 * (2.0 * PI * 220.60 * t + 1.7 * drift_r).sin()
+            + air_r;
+        let mut voc = 0.0f64;
+        if in_cycle < 3.2 {
+            let (base_f0, f1, f2) = vowel_cycle[cycle_idx % vowel_cycle.len()];
+            let env = (in_cycle / 0.08).min(1.0) * ((3.2 - in_cycle) / 0.08).min(1.0);
+            let f0 = base_f0 * 2.0f64.powf((26.0 * (2.0 * PI * 5.4 * t).sin()) / 1200.0);
+            ph += 2.0 * PI * f0 / sr as f64;
+            voc = 0.42 * env * synth_live_formant_vowel(ph, f0, f1, f2);
+        }
+        ch_l[i] = (pad_l + voc).clamp(-0.95, 0.95) as f32;
+        ch_r[i] = (pad_r + voc).clamp(-0.95, 0.95) as f32;
+    }
+
+    let audio = AudioData::from_planar(
+        vec![ch_l, ch_r],
+        sr,
+        "sustained_legato_vocal.wav".to_string(),
+        "sustained_legato_vocal.wav".to_string(),
+        "WAV".to_string(),
+        Some(32),
+    )?;
+    let cancel = AtomicBool::new(false);
+    let cfg = AnalysisConfig {
+        mode: AnalysisMode::Vocal,
+        ..Default::default()
+    };
+    let res = find_musical_loops_with_config(&audio, &cfg, &cancel, &|_, _| {})?;
+    assert!(!res.candidates.is_empty());
+
+    let best = &res.candidates[0];
+    assert!(
+        best.seam_metrics.vocal_cut_risk <= 0.25,
+        "Top legato vocal candidate cut mid-vowel: vocal_cut_risk={:.3} ({:.2}..{:.2}s)",
+        best.seam_metrics.vocal_cut_risk,
+        best.start,
+        best.end
+    );
+    assert!(
+        (120.0..=450.0).contains(&best.crossfade_ms) && best.curve == CrossfadeCurve::EqualPower,
+        "Sustained legato vocal expected 120..=450 ms EqualPower crossfade, got {:.1} ms {:?}",
+        best.crossfade_ms,
+        best.curve
+    );
+    Ok(())
+}

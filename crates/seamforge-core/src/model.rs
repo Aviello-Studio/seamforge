@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::Arc;
 
 use serde::Serialize;
 
@@ -66,6 +67,13 @@ impl AudioData {
 
     pub fn frame_count(&self) -> usize {
         self.channels.first().map_or(0, Vec::len)
+    }
+
+    pub fn pcm_byte_len(&self) -> usize {
+        self.channels
+            .iter()
+            .map(|ch| ch.len().saturating_mul(std::mem::size_of::<f32>()))
+            .sum()
     }
 
     pub fn summary(&self, max_buckets: usize) -> AudioSummary {
@@ -154,7 +162,11 @@ pub fn path_metadata(
     (file_name, file_path, format_label)
 }
 
-pub fn trim_audio(data: &AudioData, start_sec: f64, end_sec: f64) -> Result<AudioData, AppError> {
+fn resolve_trim_bounds(
+    data: &AudioData,
+    start_sec: f64,
+    end_sec: f64,
+) -> Result<(usize, usize, usize), AppError> {
     if !start_sec.is_finite() || !end_sec.is_finite() {
         return Err(AppError::InvalidRange(
             "Trim boundaries must be finite numbers".to_string(),
@@ -184,6 +196,11 @@ pub fn trim_audio(data: &AudioData, start_sec: f64, end_sec: f64) -> Result<Audi
         ));
     }
 
+    Ok((start_idx, end_idx, total_frames))
+}
+
+fn trim_audio_slice(data: &AudioData, start_idx: usize, end_idx: usize) -> AudioData {
+    let sr = data.sample_rate as f64;
     let channels: Vec<Vec<f32>> = data
         .channels
         .iter()
@@ -197,7 +214,7 @@ pub fn trim_audio(data: &AudioData, start_sec: f64, end_sec: f64) -> Result<Audi
         .collect();
     let duration = (end_idx - start_idx) as f64 / sr;
 
-    Ok(AudioData {
+    AudioData {
         channels,
         sample_rate: data.sample_rate,
         duration,
@@ -205,7 +222,12 @@ pub fn trim_audio(data: &AudioData, start_sec: f64, end_sec: f64) -> Result<Audi
         file_path: data.file_path.clone(),
         bit_depth: data.bit_depth,
         format_label: data.format_label.clone(),
-    })
+    }
+}
+
+pub fn trim_audio(data: &AudioData, start_sec: f64, end_sec: f64) -> Result<AudioData, AppError> {
+    let (start_idx, end_idx, _) = resolve_trim_bounds(data, start_sec, end_sec)?;
+    Ok(trim_audio_slice(data, start_idx, end_idx))
 }
 
 pub fn trim_and_summarize(
@@ -214,6 +236,30 @@ pub fn trim_and_summarize(
     end_sec: f64,
 ) -> Result<(AudioData, AudioSummary), AppError> {
     let trimmed = trim_audio(source, start_sec, end_sec)?;
+    let summary = trimmed.summary(DEFAULT_WAVEFORM_BUCKETS);
+    Ok((trimmed, summary))
+}
+
+pub fn trim_arc_and_summarize(
+    source: &Arc<AudioData>,
+    start_sec: f64,
+    end_sec: f64,
+) -> Result<(Arc<AudioData>, AudioSummary), AppError> {
+    let (start_idx, end_idx, total_frames) = resolve_trim_bounds(source, start_sec, end_sec)?;
+    let expected_duration = total_frames as f64 / source.sample_rate as f64;
+    let can_reuse = start_idx == 0
+        && end_idx == total_frames
+        && source.duration.is_finite()
+        && (source.duration - expected_duration).abs() <= 1e-9
+        && source
+            .channels
+            .iter()
+            .all(|ch| ch.iter().all(|sample| sample.is_finite()));
+    let trimmed = if can_reuse {
+        Arc::clone(source)
+    } else {
+        Arc::new(trim_audio_slice(source, start_idx, end_idx))
+    };
     let summary = trimmed.summary(DEFAULT_WAVEFORM_BUCKETS);
     Ok((trimmed, summary))
 }

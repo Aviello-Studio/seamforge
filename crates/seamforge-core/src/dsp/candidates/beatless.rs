@@ -195,9 +195,10 @@ impl BeatlessEvalCtx<'_> {
         };
         let sub_sim = 0.70 * sub_cur + 0.30 * sub_next;
 
-        let mid_vocal_cut = (0.5 * (sframes[i].vocal_cut + sframes[j].vocal_cut) as f64
-            + 0.30 * (0.5 * (sframes[i].consonant + sframes[j].consonant) as f64))
-            .clamp(0.0, 1.0);
+        let raw_v = 0.5 * (sframes[i].vocal_cut + sframes[j].vocal_cut) as f64;
+        let raw_c = 0.5 * (sframes[i].consonant + sframes[j].consonant) as f64;
+        let mid_vocal_cut =
+            (((raw_v - 0.10).max(0.0) / 0.50) + 0.30 * (raw_c - 0.10).max(0.0)).clamp(0.0, 1.0);
 
         // Favor stationary boundaries on ambient tracks, breath pockets on vocal tracks,
         // and matching transition profiles when high recurrence confirms identical context.

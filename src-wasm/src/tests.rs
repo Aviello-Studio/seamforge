@@ -1,5 +1,13 @@
-use super::*;
 use std::f64::consts::PI;
+use std::sync::Arc;
+
+use seamforge_core::audio_io::ExportMode;
+use seamforge_core::dsp::{
+    CrossfadeCurve, FullLoopRenderParams, MashupRenderParams, TransitionRenderParams,
+};
+
+use super::*;
+use crate::upload::{MAX_PCM_CHANNELS, MAX_TOTAL_PCM_SAMPLES};
 
 fn make_planar_sine(sr: u32, duration_sec: f64) -> Vec<f32> {
     let frames = (sr as f64 * duration_sec).round() as usize;
@@ -227,7 +235,8 @@ fn pending_export_files_clear_on_apply_trim_load_pcm_and_clear_audio() {
     assert_eq!(engine.pending_export_files.len(), 1);
     let taken = engine.take_exported_file(0).expect("take file 0");
     assert!(!taken.is_empty());
-    assert!(engine.pending_export_files[0].is_none());
+    assert!(engine.pending_export_files.is_empty());
+    assert_eq!(engine.pending_export_files.capacity(), 0);
 
     engine.clear_audio();
     assert!(engine.pending_export_files.is_empty());
@@ -397,4 +406,351 @@ fn apply_trim_render_loop_and_split_export_handle_edge_cases() {
         .take_exported_file_inner(2)
         .expect_err("out-of-bounds index must error");
     assert_eq!(oob.kind(), "invalidParams");
+}
+
+#[test]
+fn chunked_pcm_load_matches_load_pcm_and_rejects_overflow_or_incomplete_uploads() {
+    let sr = 44_100u32;
+    let planar = make_planar_sine(sr, 1.0);
+    let total_frames = planar.len() / 2;
+    let meta = || PcmTrackMeta {
+        file_name: "streamed.wav".to_string(),
+        file_path: "streamed.wav".to_string(),
+        format_label: "WAV".to_string(),
+        bit_depth: Some(16),
+    };
+
+    let mut direct = SeamForgeEngine::new();
+    let direct_summary = direct
+        .load_pcm_inner(&planar, 2, sr, meta())
+        .expect("direct load_pcm");
+
+    let mut chunked = SeamForgeEngine::new();
+    chunked
+        .begin_pcm_load_inner(2, total_frames, sr, meta())
+        .expect("begin_pcm_load");
+
+    // Stream uneven chunks per channel to exercise boundary handling.
+    let chunk_size = 4096usize;
+    for ch in 0..2 {
+        let ch_slice = &planar[ch * total_frames..(ch + 1) * total_frames];
+        for piece in ch_slice.chunks(chunk_size) {
+            chunked
+                .push_pcm_channel_chunk_inner(ch, piece)
+                .expect("push chunk");
+        }
+    }
+    let chunked_summary = chunked.finish_pcm_load_inner().expect("finish_pcm_load");
+
+    assert_eq!(chunked_summary.sample_rate, direct_summary.sample_rate);
+    assert_eq!(chunked_summary.channels, direct_summary.channels);
+    assert!((chunked_summary.duration - direct_summary.duration).abs() < 1e-12);
+    assert_eq!(chunked_summary.peaks, direct_summary.peaks);
+
+    let (direct_audio, _) = direct.session.trim_source().expect("direct audio");
+    let (chunked_audio, _) = chunked.session.trim_source().expect("chunked audio");
+    assert_eq!(chunked_audio.channels, direct_audio.channels);
+
+    // Reject invalid bounds in begin_pcm_load.
+    for (ch, frames, rate, label) in [
+        (0usize, 100usize, sr, "zero channels"),
+        (2usize, 0usize, sr, "zero frames"),
+        (2usize, 100usize, 0u32, "zero sample rate"),
+        (MAX_PCM_CHANNELS + 1, 100usize, sr, "too many channels"),
+        (
+            2usize,
+            MAX_TOTAL_PCM_SAMPLES,
+            sr,
+            "exceeds max total samples",
+        ),
+    ] {
+        let err = chunked
+            .begin_pcm_load_inner(ch, frames, rate, meta())
+            .expect_err(label);
+        assert!(matches!(err, AppError::Decode(_)), "{label}: {err:?}");
+    }
+
+    // Reject channel overflow and OOB channel index.
+    chunked
+        .begin_pcm_load_inner(2, 8, sr, meta())
+        .expect("begin small upload");
+    let oob_ch = chunked
+        .push_pcm_channel_chunk_inner(2, &[0.0; 4])
+        .expect_err("OOB channel must fail");
+    assert!(matches!(oob_ch, AppError::InvalidRange(_)));
+    chunked
+        .push_pcm_channel_chunk_inner(0, &[0.1; 5])
+        .expect("first 5 frames");
+    let overflow = chunked
+        .push_pcm_channel_chunk_inner(0, &[0.1; 4])
+        .expect_err("overflow chunk must fail");
+    assert!(matches!(overflow, AppError::Decode(_)));
+
+    // Reject incomplete finish and verify pending_upload is released.
+    let incomplete = chunked
+        .finish_pcm_load_inner()
+        .expect_err("incomplete upload must fail");
+    assert!(matches!(incomplete, AppError::Decode(_)));
+    assert!(chunked.pending_upload.is_none());
+
+    // cancel_trim and clear_audio both discard in-flight uploads.
+    chunked
+        .begin_pcm_load_inner(1, 16, sr, meta())
+        .expect("begin upload before cancel");
+    assert!(chunked.pending_upload.is_some());
+    chunked.cancel_trim();
+    assert!(chunked.pending_upload.is_none());
+
+    chunked
+        .begin_pcm_load_inner(1, 16, sr, meta())
+        .expect("begin upload before clear");
+    chunked.clear_audio();
+    assert!(chunked.pending_upload.is_none());
+}
+
+#[test]
+fn full_file_trim_reuses_arc_and_memory_stats_tracks_lifecycle() {
+    let mut engine = SeamForgeEngine::new();
+    let parse_stats = |eng: &SeamForgeEngine| -> serde_json::Value {
+        serde_json::from_str(&eng.memory_stats()).expect("valid memory_stats json")
+    };
+
+    let empty = parse_stats(&engine);
+    assert_eq!(empty["pendingPcmBytes"], 0);
+    assert_eq!(empty["activePcmBytes"], 0);
+    assert_eq!(empty["secondaryPcmBytes"], 0);
+    assert_eq!(empty["renderedPcmBytes"], 0);
+    assert_eq!(empty["exportBytes"], 0);
+
+    let sr = 48_000u32;
+    let planar = make_planar_sine(sr, 1.0);
+    let total_frames = planar.len() / 2;
+    let expected_pcm_bytes = planar.len() * std::mem::size_of::<f32>();
+
+    engine
+        .begin_pcm_load_inner(
+            2,
+            total_frames,
+            sr,
+            PcmTrackMeta {
+                file_name: "full.wav".to_string(),
+                file_path: "full.wav".to_string(),
+                format_label: "WAV".to_string(),
+                bit_depth: Some(16),
+            },
+        )
+        .expect("begin_pcm_load");
+
+    let mid_upload = parse_stats(&engine);
+    assert_eq!(mid_upload["pendingPcmBytes"], expected_pcm_bytes);
+    assert_eq!(mid_upload["activePcmBytes"], 0);
+
+    for ch in 0..2 {
+        let slice = &planar[ch * total_frames..(ch + 1) * total_frames];
+        engine
+            .push_pcm_channel_chunk_inner(ch, slice)
+            .expect("push full channel");
+    }
+    engine.finish_pcm_load_inner().expect("finish_pcm_load");
+
+    let (staged_arc, _) = engine.session.trim_source().expect("staged audio");
+    let after_load = parse_stats(&engine);
+    assert_eq!(after_load["pendingPcmBytes"], expected_pcm_bytes);
+    assert_eq!(after_load["activePcmBytes"], 0);
+
+    // Full-file trim must reuse staged Arc without cloning channel buffers.
+    engine.apply_trim_inner(0.0, 1.0).expect("full-file trim");
+    let (active_arc, _) = engine.session.active_snapshot().expect("active audio");
+    assert!(
+        Arc::ptr_eq(&staged_arc, &active_arc),
+        "full-file apply_trim must zero-copy reuse staged AudioData Arc"
+    );
+
+    let after_trim = parse_stats(&engine);
+    assert_eq!(after_trim["pendingPcmBytes"], 0);
+    assert_eq!(after_trim["activePcmBytes"], expected_pcm_bytes);
+    assert_eq!(after_trim["secondaryPcmBytes"], 0);
+    assert_eq!(after_trim["renderedPcmBytes"], 0);
+
+    // Secondary audio (Track B) bytes appear in memory_stats and clear on clear_secondary/clear_audio.
+    engine
+        .session
+        .stage_secondary_audio(Arc::clone(&active_arc));
+    let with_secondary = parse_stats(&engine);
+    assert_eq!(with_secondary["secondaryPcmBytes"], expected_pcm_bytes);
+    engine.session.clear_secondary();
+    assert_eq!(parse_stats(&engine)["secondaryPcmBytes"], 0);
+    engine
+        .session
+        .stage_secondary_audio(Arc::clone(&active_arc));
+    assert_eq!(
+        parse_stats(&engine)["secondaryPcmBytes"],
+        expected_pcm_bytes
+    );
+
+    engine
+        .update_loop_params_inner(0.1, 0.9, 20.0, "equalPower")
+        .expect("render loop");
+    let after_render = parse_stats(&engine);
+    assert!(after_render["renderedPcmBytes"].as_u64().unwrap_or(0) > 0);
+
+    engine
+        .export_loop_inner("full.wav", "pcm16", "splitIntroLoop")
+        .expect("split export");
+    let after_export = parse_stats(&engine);
+    assert!(after_export["exportBytes"].as_u64().unwrap_or(0) > 0);
+
+    let f0 = engine.take_exported_file_inner(0).expect("take intro");
+    assert!(!f0.is_empty());
+    assert!(!engine.pending_export_files.is_empty());
+    let f1 = engine.take_exported_file_inner(1).expect("take loop");
+    assert!(!f1.is_empty());
+    assert!(engine.pending_export_files.is_empty());
+    assert_eq!(engine.pending_export_files.capacity(), 0);
+
+    let after_take = parse_stats(&engine);
+    assert_eq!(after_take["exportBytes"], 0);
+
+    engine.clear_audio();
+    let after_clear = parse_stats(&engine);
+    assert_eq!(after_clear["pendingPcmBytes"], 0);
+    assert_eq!(after_clear["activePcmBytes"], 0);
+    assert_eq!(after_clear["secondaryPcmBytes"], 0);
+    assert_eq!(after_clear["renderedPcmBytes"], 0);
+    assert_eq!(after_clear["exportBytes"], 0);
+}
+
+#[test]
+fn wasm_engine_full_loop_secondary_chunked_transition_and_mashup_pipelines() {
+    let mut engine = SeamForgeEngine::new();
+    let sr = 22_050u32;
+    let planar_a = make_planar_sine(sr, 2.0);
+    let planar_b = make_planar_sine(sr, 2.0);
+    let frames = planar_a.len() / 2;
+
+    // Load Track A via load_pcm and commit full-file trim.
+    engine
+        .load_pcm_inner(
+            &planar_a,
+            2,
+            sr,
+            PcmTrackMeta {
+                file_name: "track_a.wav".to_string(),
+                file_path: "track_a.wav".to_string(),
+                format_label: "WAV".to_string(),
+                bit_depth: Some(16),
+            },
+        )
+        .expect("load track A");
+    engine.apply_trim_inner(0.0, 2.0).expect("trim track A");
+
+    // 1. Full-Track Seamless Loop analysis, preview, and committed render.
+    let full_res = engine
+        .analyze_full_track_loop_inner(None, &|_, _| {})
+        .expect("analyze_full_track_loop");
+    assert!(!full_res.candidates.is_empty());
+
+    let full_params_json = serde_json::to_string(&FullLoopRenderParams {
+        strategy: seamforge_core::dsp::FullLoopStrategy::TailFoldback,
+        start_sec: 0.0,
+        end_sec: 1.8,
+        crossfade_ms: 40.0,
+        curve: CrossfadeCurve::EqualPower,
+        tail_ms: 200.0,
+        micro_stretch_ratio: 1.0,
+    })
+    .expect("serialize full loop params");
+    let full_preview = engine
+        .preview_full_loop_params_inner(&full_params_json)
+        .expect("preview_full_loop_params");
+    assert!(full_preview.loop_duration > 0.0);
+    assert!(!engine.session.has_rendered_loop());
+
+    let full_rendered_preview = engine
+        .update_full_loop_params_inner(&full_params_json)
+        .expect("update_full_loop_params");
+    assert!(full_rendered_preview.loop_duration > 0.0);
+    assert!(engine.session.has_rendered_loop());
+
+    // 2. Dual-track transition/mashup must reject before Track B is loaded.
+    assert!(matches!(
+        engine.analyze_transition_inner(None, &|_, _| {}),
+        Err(AppError::NoAudioLoaded)
+    ));
+    assert!(matches!(
+        engine.analyze_mashup_inner(None, &|_, _| {}),
+        Err(AppError::NoAudioLoaded)
+    ));
+
+    // Load Track B via chunked streaming API.
+    engine
+        .begin_secondary_pcm_load_inner(
+            2,
+            frames,
+            sr,
+            PcmTrackMeta {
+                file_name: "track_b.wav".to_string(),
+                file_path: "track_b.wav".to_string(),
+                format_label: "WAV".to_string(),
+                bit_depth: Some(16),
+            },
+        )
+        .expect("begin_secondary_pcm_load");
+    assert!(engine.memory_stats_inner().secondary_pcm_bytes > 0);
+    for ch in 0..2 {
+        let slice = &planar_b[ch * frames..(ch + 1) * frames];
+        for piece in slice.chunks(4096) {
+            engine
+                .push_secondary_pcm_channel_chunk_inner(ch, piece)
+                .expect("push secondary chunk");
+        }
+    }
+    let summary_b = engine
+        .finish_secondary_pcm_load_inner()
+        .expect("finish_secondary_pcm_load");
+    assert_eq!(summary_b.channels, 2);
+    assert!(engine.session.has_secondary_audio());
+
+    // 3. DJ Transition analysis + render commits playable RenderedLoop.
+    let trans_res = engine
+        .analyze_transition_inner(None, &|_, _| {})
+        .expect("analyze_transition");
+    assert!(!trans_res.candidates.is_empty());
+    let trans_params_json = serde_json::to_string(&TransitionRenderParams {
+        exit_a_sec: 1.0,
+        entry_b_sec: 0.0,
+        overlap_sec: 0.8,
+        style: seamforge_core::dsp::TransitionStyle::EqBassSwap,
+        enable_tempo_ramp: false,
+        pitch_shift_b: 0,
+        target_bpm: None,
+        bpm_a: None,
+        bpm_b: None,
+    })
+    .expect("serialize transition params");
+    let trans_preview = engine
+        .render_transition_mix_inner(&trans_params_json)
+        .expect("render_transition_mix");
+    assert!(trans_preview.total_duration_sec > 2.0);
+    assert!(engine.session.has_rendered_loop());
+
+    // 4. Mashup analysis + render commits playable RenderedLoop.
+    let mash_res = engine
+        .analyze_mashup_inner(None, &|_, _| {})
+        .expect("analyze_mashup");
+    assert!(!mash_res.candidates.is_empty());
+    let mash_params_json =
+        serde_json::to_string(&MashupRenderParams::default()).expect("serialize mashup params");
+    let mash_preview = engine
+        .render_mashup_mix_inner(&mash_params_json)
+        .expect("render_mashup_mix");
+    assert!(mash_preview.total_duration_sec > 0.0);
+    assert!(engine.session.has_rendered_loop());
+
+    // 5. clear_secondary_audio releases Track B & rendered loop while preserving Track A.
+    engine.clear_secondary_audio();
+    assert!(!engine.session.has_secondary_audio());
+    assert!(engine.session.has_active_audio());
+    assert!(!engine.session.has_rendered_loop());
+    assert_eq!(engine.memory_stats_inner().secondary_pcm_bytes, 0);
 }

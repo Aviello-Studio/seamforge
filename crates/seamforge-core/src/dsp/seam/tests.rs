@@ -651,6 +651,7 @@ fn low_sample_rate_500hz_rendered_seam_eval_and_analysis_do_not_panic() {
     let fade_cfg = AdaptiveFadeConfig {
         is_percussive: false,
         is_long_ambient: false,
+        is_legato_vocal: false,
         cap_ms: 80.0,
         min_sub_xfade_ms: 20.0,
     };

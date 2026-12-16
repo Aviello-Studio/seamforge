@@ -125,3 +125,176 @@ export interface PlaybackState {
   audioAvailable: boolean
   audioError?: string | null
 }
+
+export type KeyMode = 'major' | 'minor'
+
+export interface MusicalKey {
+  tonic: number
+  mode: KeyMode
+  label: string
+  camelot: string
+  confidence: number
+}
+
+export type LoopScope = 'section' | 'fullTrack'
+
+export type FullLoopStrategy = 'edgeWrap' | 'tailFoldback'
+
+export interface FullLoopConfig {
+  strategy: FullLoopStrategy
+  mode: AnalysisMode
+  tailMs: number
+  enableMicroStretch: boolean
+}
+
+export interface FullLoopRenderParams {
+  strategy: FullLoopStrategy
+  startSec: number
+  endSec: number
+  crossfadeMs: number
+  curve: CrossfadeCurve
+  tailMs: number
+  microStretchRatio: number
+}
+
+export interface FullTrackLoopResult {
+  bpm: number | null
+  beatsPerBar: number | null
+  beatTimes: number[]
+  downbeatOffset: number
+  regime: AnalysisRegime
+  key: MusicalKey
+  durationSec: number
+  sampleRate: number
+  activeStartSec: number
+  activeEndSec: number
+  candidates: LoopCandidate[]
+  recommendedMicroStretch: number
+  recommendedTailMs: number
+}
+
+export type TransitionStyle = 'eqBassSwap' | 'smoothCrossfade' | 'filterSweep' | 'echoOut'
+
+export interface TransitionConfig {
+  style: TransitionStyle
+  overlapBars: number
+  enableKeyMatch: boolean
+  enableTempoRamp: boolean
+  maxTempoStretchPct: number
+}
+
+export interface TransitionCandidate {
+  id: number
+  exitASec: number
+  entryBSec: number
+  overlapSec: number
+  overlapBars: number
+  style: TransitionStyle
+  targetBpm: number | null
+  speedRatioB: number
+  pitchShiftB: number
+  confidence: number
+  harmonicCompatibility: number
+  camelotDistance: number
+  vocalClashRisk: number
+  tempoMatchScore: number
+}
+
+export interface TransitionAnalysisResult {
+  bpmA: number | null
+  bpmB: number | null
+  keyA: MusicalKey
+  keyB: MusicalKey
+  camelotDistance: number
+  recommendedPitchShiftB: number
+  durationASec: number
+  durationBSec: number
+  beatTimesA: number[]
+  beatTimesB: number[]
+  candidates: TransitionCandidate[]
+}
+
+export interface TransitionRenderParams {
+  exitASec: number
+  entryBSec: number
+  overlapSec: number
+  style: TransitionStyle
+  enableTempoRamp: boolean
+  pitchShiftB: number
+  targetBpm: number | null
+  bpmA: number | null
+  bpmB: number | null
+}
+
+export interface TransitionPreviewData {
+  curveALow: number[]
+  curveBLow: number[]
+  curveAMidHigh: number[]
+  curveBMidHigh: number[]
+  transitionStartSec: number
+  transitionEndSec: number
+  totalDurationSec: number
+  loudnessGainBDb: number
+}
+
+export type MashupRole = 'aBeatBVocal' | 'bBeatAVocal' | 'harmonicBlend' | 'custom'
+
+export type BassSource = 'auto' | 'trackA' | 'trackB' | 'both'
+
+export interface MashupConfig {
+  role: MashupRole
+  maxPitchShift: number
+  allowTempoMatch: boolean
+}
+
+export interface MashupCandidate {
+  id: number
+  role: MashupRole
+  targetBpm: number
+  speedRatioA: number
+  speedRatioB: number
+  pitchShiftA: number
+  pitchShiftB: number
+  offsetBSec: number
+  offsetBarsB: number
+  mashability: number
+  harmonicScore: number
+  rhythmScore: number
+  spectralBalance: number
+  vocalClashRisk: number
+}
+
+export interface MashupAnalysisResult {
+  bpmA: number | null
+  bpmB: number | null
+  keyA: MusicalKey
+  keyB: MusicalKey
+  camelotDistance: number
+  durationASec: number
+  durationBSec: number
+  candidates: MashupCandidate[]
+}
+
+export interface MashupRenderParams {
+  role: MashupRole
+  targetBpm: number
+  bpmA: number | null
+  bpmB: number | null
+  pitchShiftA: number
+  pitchShiftB: number
+  offsetBSec: number
+  balance: number
+  separationStrength: number
+  duckingDb: number
+  bassSource: BassSource
+}
+
+export interface MashupPreviewData {
+  energyA: number[]
+  energyB: number[]
+  duckingCurve: number[]
+  totalDurationSec: number
+  effectiveBpm: number
+  loudnessGainADb: number
+  loudnessGainBDb: number
+}

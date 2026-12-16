@@ -13,8 +13,19 @@ import type {
   CrossfadeCurve,
   ExportMode,
   ExportResult,
+  FullLoopConfig,
+  FullLoopRenderParams,
+  FullTrackLoopResult,
+  MashupAnalysisResult,
+  MashupConfig,
+  MashupPreviewData,
+  MashupRenderParams,
   PlaybackState,
   SeamPreviewData,
+  TransitionAnalysisResult,
+  TransitionConfig,
+  TransitionPreviewData,
+  TransitionRenderParams,
   WavFormat,
 } from './types'
 
@@ -255,6 +266,57 @@ export async function exportLoop(
 ): Promise<ExportResult> {
   requireTauriRuntime('exporting')
   return invoke<ExportResult>('export_loop', { outputPath, format, mode })
+}
+
+export async function loadSecondaryAudio(path: string): Promise<AudioSummary> {
+  requireTauriRuntime('loading secondary audio')
+  return invoke<AudioSummary>('load_secondary_audio', { path })
+}
+
+export async function clearSecondaryAudio(): Promise<void> {
+  requireTauriRuntime('clearing secondary audio')
+  return invoke<void>('clear_secondary_audio')
+}
+
+export async function analyzeFullTrackLoop(config?: FullLoopConfig): Promise<FullTrackLoopResult> {
+  requireTauriRuntime('analyzing full-track loop')
+  return invoke<FullTrackLoopResult>('analyze_full_track_loop', { config: config ?? null })
+}
+
+export async function updateFullLoopParams(params: FullLoopRenderParams): Promise<SeamPreviewData> {
+  requireTauriRuntime('rendering full-track loop')
+  return invoke<SeamPreviewData>('update_full_loop_params', { params })
+}
+
+export async function previewFullLoopParams(
+  params: FullLoopRenderParams,
+): Promise<SeamPreviewData> {
+  requireTauriRuntime('previewing full-track loop')
+  return invoke<SeamPreviewData>('preview_full_loop_params', { params })
+}
+
+export async function analyzeTransition(
+  config?: TransitionConfig,
+): Promise<TransitionAnalysisResult> {
+  requireTauriRuntime('analyzing transition')
+  return invoke<TransitionAnalysisResult>('analyze_transition', { config: config ?? null })
+}
+
+export async function renderTransitionMix(
+  params: TransitionRenderParams,
+): Promise<TransitionPreviewData> {
+  requireTauriRuntime('rendering transition')
+  return invoke<TransitionPreviewData>('render_transition_mix', { params })
+}
+
+export async function analyzeMashup(config?: MashupConfig): Promise<MashupAnalysisResult> {
+  requireTauriRuntime('analyzing mashup')
+  return invoke<MashupAnalysisResult>('analyze_mashup', { config: config ?? null })
+}
+
+export async function renderMashupMix(params: MashupRenderParams): Promise<MashupPreviewData> {
+  requireTauriRuntime('rendering mashup')
+  return invoke<MashupPreviewData>('render_mashup_mix', { params })
 }
 
 export async function onAnalysisProgress(

@@ -203,8 +203,31 @@ pub(super) fn verify_vocal_hook_match(
     if n == 0 || frame_s >= n || frame_e >= n {
         return 0.0;
     }
-    let half_span = ((0.85 * fps).round() as isize).clamp(4, 96);
-    let step = (half_span / 10).max(1);
+    // Widen symmetric phrase-context comparison when either boundary sits inside a sustained
+    // legato vocal passage so two different held phrases over identical chords cannot falsely match.
+    let local_span = ((1.25 * fps).round() as usize).clamp(4, 140);
+    let local_sustained = |center: usize| -> bool {
+        let lo = center.saturating_sub(local_span);
+        let hi = (center + local_span + 1).min(n);
+        let stride = ((hi - lo) / 16).max(1);
+        let (mut active, mut total) = (0usize, 0usize);
+        let mut idx = lo;
+        while idx < hi {
+            if frames[idx].svad >= 0.35 {
+                active += 1;
+            }
+            total += 1;
+            idx += stride;
+        }
+        total > 0 && (active as f64 / total as f64) >= 0.65
+    };
+    let span_sec = if local_sustained(frame_s) || local_sustained(frame_e) {
+        1.25
+    } else {
+        0.85
+    };
+    let half_span = ((span_sec * fps).round() as isize).clamp(4, 140);
+    let step = (half_span / 12).max(1);
 
     let mut sum = 0.0f64;
     let mut w_total = 0.0f64;

@@ -18,6 +18,7 @@ export interface ShortcutDeps {
   auditionSeam: () => void
   toggleMute: () => void
   selectCandidate: (candidate: LoopCandidate) => void
+  selectCandidateByIndex?: (index: number) => boolean
   openHelp: () => void
 }
 
@@ -76,10 +77,17 @@ export function useShortcuts(deps: ShortcutDeps): void {
       event.preventDefault()
       deps.toggleMute()
     } else if (plainKey && /^Digit[1-8]$/.test(event.code)) {
-      const candidate = deps.candidates[Number(event.code.slice(5)) - 1]
-      if (candidate) {
-        event.preventDefault()
-        deps.selectCandidate(candidate)
+      const idx = Number(event.code.slice(5)) - 1
+      if (deps.selectCandidateByIndex) {
+        if (deps.selectCandidateByIndex(idx)) {
+          event.preventDefault()
+        }
+      } else {
+        const candidate = deps.candidates[idx]
+        if (candidate) {
+          event.preventDefault()
+          deps.selectCandidate(candidate)
+        }
       }
     }
   })

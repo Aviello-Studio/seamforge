@@ -131,12 +131,15 @@ pub(super) fn hf_band_jump_db(channels: &[Vec<f32>], sr: f64, ns: usize, ne: usi
             post_b[k] += ps[k];
         }
     }
-    let norm_e = (pre_b[0] * pre_b[0] + pre_b[1] * pre_b[1] + pre_b[2] * pre_b[2])
-        .sqrt()
-        .max(1e-9);
-    let norm_s = (post_b[0] * post_b[0] + post_b[1] * post_b[1] + post_b[2] * post_b[2])
-        .sqrt()
-        .max(1e-9);
+    let norm_e = (pre_b[0] * pre_b[0] + pre_b[1] * pre_b[1] + pre_b[2] * pre_b[2]).sqrt();
+    let norm_s = (post_b[0] * post_b[0] + post_b[1] * post_b[1] + post_b[2] * post_b[2]).sqrt();
+    // Skip HF cliff detection when >450 Hz contains only quantization noise (< -54 dBFS).
+    let hf_floor = 2e-3 * channels.len().max(1) as f64;
+    if norm_e.max(norm_s) < hf_floor {
+        return Some(0.0);
+    }
+    let norm_e = norm_e.max(1e-9);
+    let norm_s = norm_s.max(1e-9);
     let mut max_db = 0.0f64;
     for k in 0..3 {
         let db = (20.0 * ((post_b[k] / norm_s + 1e-4) / (pre_b[k] / norm_e + 1e-4)).log10()).abs();
@@ -203,7 +206,7 @@ pub(super) fn evaluate_rendered_seam(
         body_start,
     );
     let act_c = (0.55 * cont.worst_corr + 0.45 * cont.avg_corr).clamp(-1.0, 1.0);
-    let est_curve = select_crossfade_curve(ctx.raw.is_percussive, act_c);
+    let est_curve = select_crossfade_curve(ctx.raw.is_percussive, fade_cfg.is_legato_vocal, act_c);
 
     let min_pre = ((0.060 * sr).round() as usize).max(64);
     let ctx_target = ((0.500 * sr).round() as usize).max(fade_s + min_pre);

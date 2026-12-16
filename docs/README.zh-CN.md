@@ -7,7 +7,7 @@
 **专为无缝音乐循环打造的高精度桌面音频工作室** · *由 **Aviello Studio** 打造*
 
 [![CI](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml/badge.svg)](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v0.9.0-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
+[![Release](https://img.shields.io/badge/Release-v0.9.2-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-5da3e0.svg)](../LICENSE)
 ![Platform: Windows · macOS · Linux](https://img.shields.io/badge/Platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-272b33.svg)
 ![Stack: Tauri v2 + Rust](https://img.shields.io/badge/Stack-Tauri%20v2%20%2B%20Rust-191c21.svg)
@@ -15,7 +15,7 @@
 
 [English](../README.md) · [Русский](README.ru.md) · **简体中文** · [日本語](README.ja.md) · [한국어](README.ko.md) · [हिन्दी](README.hi.md) · [Español](README.es.md) · [Deutsch](README.de.md)
 
-离线多线程 Rust DSP · 游戏引擎 WAV 循环标签与前奏+循环导出 · Windows / macOS / Linux · 8.37 MB 便携版 EXE
+离线多线程 Rust DSP · 游戏引擎 WAV 循环标签与前奏+循环导出 · Windows / macOS / Linux · 8.80 MB 便携版 EXE
 
 <br/>
 
@@ -27,13 +27,13 @@
 
 ## 项目简介
 
-**SeamForge v0.9** 可在音频与视频文件的节奏、人声、管弦乐及氛围素材中自动定位音乐结构契合的循环边界，在切点处对齐立体声相位，提供实时接缝示波器视图，并以原始采样率导出带有游戏引擎循环标记（`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`）的 WAV 文件或拆分的 `前奏 + 循环` 音轨——在 **Windows、macOS 与 Linux** 上完全离线运行，内置 8 种界面语言。
+**SeamForge v0.9.2** 可在音频与视频文件的节奏、人声、管弦乐及氛围素材中自动定位音乐结构契合的循环边界，并支持整曲无缝循环、双轨 DJ 过渡（`A → B`）与双轨混音 Mashup（`A + B`）；在切点处对齐立体声相位，提供实时接缝示波器视图，并以原始采样率导出带有游戏引擎循环标记（`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`）的 WAV 文件或拆分的 `前奏 + 循环` 音轨——在 **Windows、macOS 与 Linux** 上完全离线运行，内置 8 种界面语言。
 
-基于 **Tauri v2 + Rust** 构建（直接调用系统内置 WebView2/WebKit，无需打包 Chromium），Windows 便携版仅 **8.37 MB**（ZIP 压缩包 `3.50 MB`），并以 `hop = 512`（44.1 kHz 下为 `11.6 ms`）运行加速的多线程 Rust STFT 分析管线（180 秒 44.1 kHz 立体声音频多线程约 `273 ms`，单线程/WASM 约 `1685 ms`）。
+基于 **Tauri v2 + Rust** 构建（直接调用系统内置 WebView2/WebKit，无需打包 Chromium），Windows 便携版仅 **8.80 MB**（ZIP 压缩包 `3.71 MB`），并以 `hop = 512`（44.1 kHz 下为 `11.6 ms`）运行加速的多线程 Rust STFT 分析管线（180 秒 44.1 kHz 立体声音频多线程约 `273 ms`，单线程/WASM 约 `1685 ms`）。
 
 <div align="center">
 
-![SeamForge v0.9 体积对比与 Rust DSP 性能](comparison-chart.svg)
+![SeamForge v0.9.2 体积对比与 Rust DSP 性能](comparison-chart.svg)
 
 </div>
 
@@ -41,11 +41,12 @@
 
 ## 工具对比
 
-| 特性 | **SeamForge v0.9** | REAPER | PyMusicLooper | Audacity |
+| 特性 | **SeamForge v0.9.2** | REAPER | PyMusicLooper | Audacity |
 | :--- | :--- | :--- | :--- | :--- |
-| **技术栈与体积** | Tauri v2 + Rust（`8.37 MB` 单文件 EXE，`3.50 MB` ZIP；系统 WebView2；macOS / Linux；MIT） | 原生 C++ DAW（约 `70 MB` 安装体积；商业授权：优惠版 `$60` / 商业版 `$225`） | Python CLI / 可选 TUI（需 Python + NumPy/SciPy/librosa；MIT） | C++ / wxWidgets（`~120 MB` 桌面安装包；GPL） |
+| **技术栈与体积** | Tauri v2 + Rust（`8.80 MB` 单文件 EXE，`3.71 MB` ZIP；系统 WebView2；macOS / Linux；MIT） | 原生 C++ DAW（约 `70 MB` 安装体积；商业授权：优惠版 `$60` / 商业版 `$225`） | Python CLI / 可选 TUI（需 Python + NumPy/SciPy/librosa；MIT） | C++ / wxWidgets（`~120 MB` 桌面安装包；GPL） |
 | **DSP 分析引擎** | 多线程 Rust（`rustfft` + `rayon`），`11.6 ms` 步长（`hop=512`），180 秒立体声约 `273 ms`，自动 / 节奏 / 人声 / 氛围多流派引擎 | 完整多轨 DAW 音频引擎（实时效果器、ReaScript、JSFX；手动循环剪辑） | Python 音乐循环与起音分析（`librosa` / SciPy） | 通用音频编辑（需手动寻找循环点） |
 | **自动音乐循环查找** | 最多 8 个紧凑排序候选（单一综合质量分 + 人声防切断 + 多拍号 `2/4`–`12/8` 与自由/无节拍支持） | 依托 DAW 时间轴、标记、区域与网格吸附进行手动循环剪辑 | 强大的自动音乐循环查找能力 | 手动选区（无节拍/色度自相似矩阵排名） |
+| **整曲循环、DJ 过渡与混音** | 内置 **整曲循环**（`Edge wrap` / `Reverb tail`）、双轨 **DJ 过渡（`A → B`）**（Camelot 调性匹配、节拍同步变速、4 种风格）与 **双轨混音（`A + B`）**（相位锁定变速变调、纯 DSP 人声/伴奏雕刻、BS.1770 LUFS） | 通过多轨时间轴、拉伸标记与自动化手动编排 | 专注单曲循环点 | 通过多轨时间轴手动编辑 |
 | **可视化接缝示波器** | 扁平分屏 DAW 界面，蓝/琥珀配色同步波形与接缝示波器边界、实时交叉淡化曲线 + 可折叠精细调节（±1/±10 ms，最长 `1200 ms`） | 多轨波形时间轴与可编辑交叉淡化曲线（无首尾接缝实时相位叠加） | 终端命令行工作流（无示波器接缝编辑器） | 波形时间轴（无实时接缝相位叠加） |
 | **视频直出音频** | 原生 `symphonia`（含 `symphonia-opus`）+ WMF（Windows）/ CoreAudio `afconvert`（macOS）+ 可选 `ffmpeg` | 通过 FFmpeg / VLC / 系统媒体后端解码音视频 | 偏重音频的 CLI（依赖外部解码后端） | 多数视频容器需额外安装 FFmpeg 库 |
 | **播放与导出** | 无缝 WASAPI / CoreAudio / ALSA（`cpal`），`16/24/32-bit float` WAV + `smpl`+`ICMT`（`LOOPSTART`）标签 + 拆分 `前奏 + 循环` | 完整多轨 DAW 播放与多格式渲染导出（WAV/FLAC/MP3/OGG + cue/区域标记） | 通过 Python 音频库进行预览与导出 | 完整多轨编辑与多格式导出 |
@@ -79,6 +80,12 @@ flowchart LR
   - 支持 10 种拍号检测（`2/4`、`3/4`、`4/4`、`5/4`、`6/8`、`7/8`、`8/4`、`9/8`、`11/8`、`12/8`）、小数 BPM 估计与 Ellis DP 节拍跟踪。
   - 首尾边界联合精修，兼顾立体声相位对齐与超低频连续性校验。
   - 最多提供 8 个排序循环候选点，采用直观的单一循环质量评分，并在切点可能截断唱词时显示 **可能切断人声** 提示。
+- **整曲无缝循环模式（Full-Track Loop）**
+  - 提供两种纯 Rust 模式：**Edge wrap**（自动裁剪首尾静音、优选衔接时长、相位对齐双频段交叉淡化，并支持可选 `±2.5%` 微速吸附）与 **Reverb tail**（将尾音叠回曲首并 100% 保留原始曲长）。
+- **双轨 DJ 过渡模式（`A → B`）**
+  - 自动发现段落出/入点、Camelot 调性兼容评分、节拍锁定平滑变速，并提供 4 种 DJ 过渡风格（**Bass Swap**、**Smooth**、**Filter Sweep**、**Echo Out**）。
+- **双轨完整混音模式（`A + B` Mashup）**
+  - 节拍同步的和声/节奏/频谱混搭评分、纯 Rust 相位锁定变速与变调、纯 DSP 人声/伴奏雕刻与动态闪避，以及 ITU-R BS.1770-4 LUFS 响度匹配与真峰值限制。
 - **交互式波形编辑器与实时接缝检查器**
   - High-DPI Canvas 波形视图，支持滚轮缩放、水平平移、时间标尺与自适应节拍网格叠加。
   - 带区域标注（**循环结尾**、**循环开头**、**拼接波形**）的实时接缝检查器示波器，同步绘制交叉淡化曲线并显示单一综合品质徽标（**无缝** / **良好** / **较粗糙**）。
@@ -113,7 +120,7 @@ flowchart LR
 
 适用于 **Windows**、**macOS** 与 **Linux** 的预编译版本发布在 **[GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases)**：
 
-- **Windows 10/11（x64 便携版）：** 下载 `SeamForge-portable.zip`（`3.50 MB`）或独立单文件 `SeamForge.exe`（`8.37 MB`）——免安装，直接使用 Windows 内置的 WebView2 运行时。
+- **Windows 10/11（x64 便携版）：** 下载 `SeamForge-portable.zip`（`3.71 MB`）或独立单文件 `SeamForge.exe`（`8.80 MB`）——免安装，直接使用 Windows 内置的 WebView2 运行时。
 - **macOS 与 Linux：** 下载 `.dmg` / `.app.tar.gz`（macOS）或 `.AppImage` / `.deb` / `.tar.gz`（Linux）——平台运行说明与本地构建指南见 [CROSS_PLATFORM.md](CROSS_PLATFORM.md)。
 
 ---
@@ -130,7 +137,7 @@ flowchart LR
 | `Ctrl+S`（`Cmd+S`） | 导出无缝 WAV 文件 |
 | `?` | 打开 / 关闭快捷键说明对话框 |
 | 在波形上拖动 | 框选新的循环区间（单击定位播放头） |
-| `鼠标滚轮` | 放大 / 缩小波形视图 |
+| `鼠标滚轮` / `+` `-` `0` `Z` | 放大 / 缩小波形视图、重置缩放（`0`）或适配循环区（`Z`） |
 | `Shift + 滚轮` | 放大状态下水平滚动波形 |
 
 ---
@@ -145,7 +152,7 @@ src-tauri/src/
 ├── decode/             # Symphonia + Opus、Windows Media Foundation、macOS afconvert、ffmpeg 与子进程防护
 ├── playback/           # 独立 WASAPI / CoreAudio / ALSA 音频线程（cpal）、无锁状态同步、无缝循环
 ├── runtime.rs          # AppState、取消槽、解码任务追踪与优雅退出
-├── commands.rs         # 轻量 Tauri v2 IPC 命令处理器
+├── commands/           # 轻量 Tauri v2 IPC 命令处理器（循环、整曲、过渡与混音）
 ├── lib.rs              # Tauri 构建器、窗口生命周期与跨文件 Rust/TS 契约校验
 └── main.rs             # 桌面端程序入口
 

@@ -34,6 +34,15 @@ pub fn run() {
             commands::get_playback_state,
             commands::set_playback_volume,
             commands::export_loop,
+            commands::mix_commands::load_secondary_audio,
+            commands::mix_commands::clear_secondary_audio,
+            commands::mix_commands::analyze_full_track_loop,
+            commands::mix_commands::update_full_loop_params,
+            commands::mix_commands::preview_full_loop_params,
+            commands::mix_commands::analyze_transition,
+            commands::mix_commands::render_transition_mix,
+            commands::mix_commands::analyze_mashup,
+            commands::mix_commands::render_mashup_mix,
         ])
         .build(tauri::generate_context!())
         .expect("error while building SeamForge application");

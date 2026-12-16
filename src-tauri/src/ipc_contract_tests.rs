@@ -2,10 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use seamforge_core::audio_io::{ExportMode, ExportResult, WavFormat};
+use seamforge_core::dsp::key::{KeyMode, MusicalKey};
 use seamforge_core::dsp::{
-    AnalysisConfig, AnalysisMode, AnalysisRegime, AnalysisResult, AnalysisStage,
-    CandidateDiagnostics, CrossfadeCurve, LoopCandidate, RenderedLoop, SeamMetrics,
-    SeamPreviewData,
+    AnalysisConfig, AnalysisMode, AnalysisRegime, AnalysisResult, AnalysisStage, BassSource,
+    CandidateDiagnostics, CrossfadeCurve, FullLoopConfig, FullLoopRenderParams, FullLoopStrategy,
+    FullTrackLoopResult, LoopCandidate, LoopScope, MashupAnalysisResult, MashupCandidate,
+    MashupConfig, MashupPreviewData, MashupRenderParams, MashupRole, RenderedLoop, SeamMetrics,
+    SeamPreviewData, TransitionAnalysisResult, TransitionCandidate, TransitionConfig,
+    TransitionPreviewData, TransitionRenderParams, TransitionStyle,
 };
 use seamforge_core::error::AppError;
 use seamforge_core::model::AudioData;
@@ -516,6 +520,87 @@ fn all_playback_modes() -> Vec<PlaybackMode> {
     variants
 }
 
+fn all_key_modes() -> Vec<KeyMode> {
+    let variants = vec![KeyMode::Major, KeyMode::Minor];
+    for &v in &variants {
+        match v {
+            KeyMode::Major | KeyMode::Minor => {}
+        }
+    }
+    variants
+}
+
+fn all_loop_scopes() -> Vec<LoopScope> {
+    let variants = vec![LoopScope::Section, LoopScope::FullTrack];
+    for &v in &variants {
+        match v {
+            LoopScope::Section | LoopScope::FullTrack => {}
+        }
+    }
+    variants
+}
+
+fn all_full_loop_strategies() -> Vec<FullLoopStrategy> {
+    let variants = vec![FullLoopStrategy::EdgeWrap, FullLoopStrategy::TailFoldback];
+    for &v in &variants {
+        match v {
+            FullLoopStrategy::EdgeWrap | FullLoopStrategy::TailFoldback => {}
+        }
+    }
+    variants
+}
+
+fn all_transition_styles() -> Vec<TransitionStyle> {
+    let variants = vec![
+        TransitionStyle::EqBassSwap,
+        TransitionStyle::SmoothCrossfade,
+        TransitionStyle::FilterSweep,
+        TransitionStyle::EchoOut,
+    ];
+    for &v in &variants {
+        match v {
+            TransitionStyle::EqBassSwap
+            | TransitionStyle::SmoothCrossfade
+            | TransitionStyle::FilterSweep
+            | TransitionStyle::EchoOut => {}
+        }
+    }
+    variants
+}
+
+fn all_mashup_roles() -> Vec<MashupRole> {
+    let variants = vec![
+        MashupRole::ABeatBVocal,
+        MashupRole::BBeatAVocal,
+        MashupRole::HarmonicBlend,
+        MashupRole::Custom,
+    ];
+    for &v in &variants {
+        match v {
+            MashupRole::ABeatBVocal
+            | MashupRole::BBeatAVocal
+            | MashupRole::HarmonicBlend
+            | MashupRole::Custom => {}
+        }
+    }
+    variants
+}
+
+fn all_bass_sources() -> Vec<BassSource> {
+    let variants = vec![
+        BassSource::Auto,
+        BassSource::TrackA,
+        BassSource::TrackB,
+        BassSource::Both,
+    ];
+    for &v in &variants {
+        match v {
+            BassSource::Auto | BassSource::TrackA | BassSource::TrackB | BassSource::Both => {}
+        }
+    }
+    variants
+}
+
 fn all_app_errors() -> Vec<AppError> {
     let variants = vec![
         AppError::Io(std::io::Error::other("x")),
@@ -674,6 +759,176 @@ fn rust_and_typescript_ipc_contracts_stay_in_exact_lockstep() {
         ts_interface_fields(&types_ts, "AnalysisProgressEvent")
     );
 
+    let key = MusicalKey::new(0, KeyMode::Minor, 0.9);
+    assert_eq!(
+        sorted_json_keys(&serde_json::to_value(&key).unwrap()),
+        ts_interface_fields(&types_ts, "MusicalKey")
+    );
+
+    assert_eq!(
+        sorted_json_keys(&serde_json::to_value(FullLoopConfig::default()).unwrap()),
+        ts_interface_fields(&types_ts, "FullLoopConfig")
+    );
+    let full_render = FullLoopRenderParams {
+        strategy: FullLoopStrategy::EdgeWrap,
+        start_sec: 0.0,
+        end_sec: 1.0,
+        crossfade_ms: 40.0,
+        curve: CrossfadeCurve::EqualPower,
+        tail_ms: 2000.0,
+        micro_stretch_ratio: 1.0,
+    };
+    assert_eq!(
+        sorted_json_keys(&serde_json::to_value(full_render).unwrap()),
+        ts_interface_fields(&types_ts, "FullLoopRenderParams")
+    );
+    let full_result = FullTrackLoopResult {
+        bpm: Some(120.0),
+        beats_per_bar: Some(4),
+        beat_times: vec![0.5],
+        downbeat_offset: 0,
+        regime: AnalysisRegime::Metered,
+        key: key.clone(),
+        duration_sec: 1.0,
+        sample_rate: 48_000,
+        active_start_sec: 0.0,
+        active_end_sec: 1.0,
+        candidates: vec![],
+        recommended_micro_stretch: 1.0,
+        recommended_tail_ms: 2000.0,
+    };
+    assert_eq!(
+        sorted_json_keys(&serde_json::to_value(&full_result).unwrap()),
+        ts_interface_fields(&types_ts, "FullTrackLoopResult")
+    );
+
+    assert_eq!(
+        sorted_json_keys(&serde_json::to_value(TransitionConfig::default()).unwrap()),
+        ts_interface_fields(&types_ts, "TransitionConfig")
+    );
+    let trans_cand = TransitionCandidate {
+        id: 1,
+        exit_a_sec: 10.0,
+        entry_b_sec: 0.0,
+        overlap_sec: 4.0,
+        overlap_bars: 8,
+        style: TransitionStyle::EqBassSwap,
+        target_bpm: Some(124.0),
+        speed_ratio_b: 1.0,
+        pitch_shift_b: 0,
+        confidence: 90.0,
+        harmonic_compatibility: 0.9,
+        camelot_distance: 0,
+        vocal_clash_risk: 0.1,
+        tempo_match_score: 0.95,
+    };
+    assert_eq!(
+        sorted_json_keys(&serde_json::to_value(&trans_cand).unwrap()),
+        ts_interface_fields(&types_ts, "TransitionCandidate")
+    );
+    let trans_analysis = TransitionAnalysisResult {
+        bpm_a: Some(124.0),
+        bpm_b: Some(128.0),
+        key_a: key.clone(),
+        key_b: key.clone(),
+        camelot_distance: 0,
+        recommended_pitch_shift_b: 0,
+        duration_a_sec: 18.0,
+        duration_b_sec: 18.0,
+        beat_times_a: vec![0.5],
+        beat_times_b: vec![0.5],
+        candidates: vec![trans_cand],
+    };
+    assert_eq!(
+        sorted_json_keys(&serde_json::to_value(&trans_analysis).unwrap()),
+        ts_interface_fields(&types_ts, "TransitionAnalysisResult")
+    );
+    let trans_render = TransitionRenderParams {
+        exit_a_sec: 10.0,
+        entry_b_sec: 0.0,
+        overlap_sec: 4.0,
+        style: TransitionStyle::EqBassSwap,
+        enable_tempo_ramp: true,
+        pitch_shift_b: 0,
+        target_bpm: Some(124.0),
+        bpm_a: Some(124.0),
+        bpm_b: Some(128.0),
+    };
+    assert_eq!(
+        sorted_json_keys(&serde_json::to_value(trans_render).unwrap()),
+        ts_interface_fields(&types_ts, "TransitionRenderParams")
+    );
+    let trans_preview = TransitionPreviewData {
+        curve_a_low: vec![1.0],
+        curve_b_low: vec![0.0],
+        curve_a_mid_high: vec![1.0],
+        curve_b_mid_high: vec![0.0],
+        transition_start_sec: 10.0,
+        transition_end_sec: 14.0,
+        total_duration_sec: 28.0,
+        loudness_gain_b_db: 0.0,
+    };
+    assert_eq!(
+        sorted_json_keys(&serde_json::to_value(&trans_preview).unwrap()),
+        ts_interface_fields(&types_ts, "TransitionPreviewData")
+    );
+
+    assert_eq!(
+        sorted_json_keys(&serde_json::to_value(MashupConfig::default()).unwrap()),
+        ts_interface_fields(&types_ts, "MashupConfig")
+    );
+    let mash_cand = MashupCandidate {
+        id: 1,
+        role: MashupRole::ABeatBVocal,
+        target_bpm: 120.0,
+        speed_ratio_a: 1.0,
+        speed_ratio_b: 1.0,
+        pitch_shift_a: 0,
+        pitch_shift_b: 0,
+        offset_b_sec: 0.0,
+        offset_bars_b: 0,
+        mashability: 88.0,
+        harmonic_score: 0.9,
+        rhythm_score: 0.9,
+        spectral_balance: 0.8,
+        vocal_clash_risk: 0.1,
+    };
+    assert_eq!(
+        sorted_json_keys(&serde_json::to_value(&mash_cand).unwrap()),
+        ts_interface_fields(&types_ts, "MashupCandidate")
+    );
+    let mash_analysis = MashupAnalysisResult {
+        bpm_a: Some(120.0),
+        bpm_b: Some(128.0),
+        key_a: key.clone(),
+        key_b: key,
+        camelot_distance: 0,
+        duration_a_sec: 18.0,
+        duration_b_sec: 18.0,
+        candidates: vec![mash_cand],
+    };
+    assert_eq!(
+        sorted_json_keys(&serde_json::to_value(&mash_analysis).unwrap()),
+        ts_interface_fields(&types_ts, "MashupAnalysisResult")
+    );
+    assert_eq!(
+        sorted_json_keys(&serde_json::to_value(MashupRenderParams::default()).unwrap()),
+        ts_interface_fields(&types_ts, "MashupRenderParams")
+    );
+    let mash_preview = MashupPreviewData {
+        energy_a: vec![0.5],
+        energy_b: vec![0.5],
+        ducking_curve: vec![0.0],
+        total_duration_sec: 18.0,
+        effective_bpm: 120.0,
+        loudness_gain_a_db: 0.0,
+        loudness_gain_b_db: 0.0,
+    };
+    assert_eq!(
+        sorted_json_keys(&serde_json::to_value(&mash_preview).unwrap()),
+        ts_interface_fields(&types_ts, "MashupPreviewData")
+    );
+
     // Verify wire enum unions against src/api/types.ts using exhaustive variant lists.
     let serialize_enum = |v: serde_json::Value| v.as_str().unwrap().to_string();
     let check_union = |ts_name: &str, mut rust_vals: Vec<String>| {
@@ -735,6 +990,48 @@ fn rust_and_typescript_ipc_contracts_stay_in_exact_lockstep() {
             .map(|v| serialize_enum(serde_json::to_value(v).unwrap()))
             .collect(),
     );
+    check_union(
+        "KeyMode",
+        all_key_modes()
+            .into_iter()
+            .map(|v| serialize_enum(serde_json::to_value(v).unwrap()))
+            .collect(),
+    );
+    check_union(
+        "LoopScope",
+        all_loop_scopes()
+            .into_iter()
+            .map(|v| serialize_enum(serde_json::to_value(v).unwrap()))
+            .collect(),
+    );
+    check_union(
+        "FullLoopStrategy",
+        all_full_loop_strategies()
+            .into_iter()
+            .map(|v| serialize_enum(serde_json::to_value(v).unwrap()))
+            .collect(),
+    );
+    check_union(
+        "TransitionStyle",
+        all_transition_styles()
+            .into_iter()
+            .map(|v| serialize_enum(serde_json::to_value(v).unwrap()))
+            .collect(),
+    );
+    check_union(
+        "MashupRole",
+        all_mashup_roles()
+            .into_iter()
+            .map(|v| serialize_enum(serde_json::to_value(v).unwrap()))
+            .collect(),
+    );
+    check_union(
+        "BassSource",
+        all_bass_sources()
+            .into_iter()
+            .map(|v| serialize_enum(serde_json::to_value(v).unwrap()))
+            .collect(),
+    );
 
     let rust_error_kinds: BTreeSet<String> = all_app_errors()
         .into_iter()
@@ -762,15 +1059,20 @@ fn rust_and_typescript_ipc_contracts_stay_in_exact_lockstep() {
 
     // Verify every Tauri IPC command registered in Rust matches src/api/backend.ts
     // AND every command's camelCase parameter keys stay in exact lockstep.
+    let commands_src = format!(
+        "{}\n{}",
+        include_str!("commands/mod.rs"),
+        include_str!("commands/mix_commands.rs")
+    );
     let registered = rust_registered_commands(include_str!("lib.rs"));
-    let rust_params = rust_command_params(include_str!("commands.rs"));
+    let rust_params = rust_command_params(&commands_src);
     let ts_params = ts_invoked_command_params(&backend_ts);
 
     let rust_cmd_names: BTreeSet<String> = rust_params.keys().cloned().collect();
     let ts_cmd_names: BTreeSet<String> = ts_params.keys().cloned().collect();
     assert_eq!(
         registered, rust_cmd_names,
-        "registered Tauri commands in src-tauri/src/lib.rs drifted from #[tauri::command] fns in commands.rs"
+        "registered Tauri commands in src-tauri/src/lib.rs drifted from #[tauri::command] fns in commands/"
     );
     assert_eq!(
         registered, ts_cmd_names,
@@ -778,19 +1080,19 @@ fn rust_and_typescript_ipc_contracts_stay_in_exact_lockstep() {
     );
     assert_eq!(
         rust_params, ts_params,
-        "IPC command parameter keys in src-tauri/src/commands.rs drifted from invoke() payloads in src/api/backend.ts"
+        "IPC command parameter keys in src-tauri/src/commands/ drifted from invoke() payloads in src/api/backend.ts"
     );
 
     // Verify emitted event channel names match frontend listen() subscriptions.
-    let emitted = rust_emitted_events(include_str!("commands.rs"));
+    let emitted = rust_emitted_events(&commands_src);
     let listened = ts_listened_events(&backend_ts);
     assert!(
         emitted.contains("analysis-progress"),
-        "expected commands.rs to emit `analysis-progress`"
+        "expected commands/ to emit `analysis-progress`"
     );
     assert_eq!(
         emitted, listened,
-        "Tauri event channels in src-tauri/src/commands.rs drifted from listen() calls in src/api/backend.ts"
+        "Tauri event channels in src-tauri/src/commands/ drifted from listen() calls in src/api/backend.ts"
     );
 }
 

@@ -252,7 +252,7 @@ pub struct SeamPreviewData {
     pub loop_duration: f64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CandidateDiagnostics {
     pub harmony: f64,
@@ -273,7 +273,7 @@ pub struct SeamMetrics {
     pub bar_phase_err: u32,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoopCandidate {
     pub id: u32,

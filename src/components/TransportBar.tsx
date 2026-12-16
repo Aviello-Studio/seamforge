@@ -23,6 +23,9 @@ export interface TransportBarProps {
   exporting: boolean
   disabled: boolean
   statusText: string
+  auditionLabel?: string
+  auditionTitle?: string
+  showAuditionButton?: boolean
   defaultExportMenuOpen?: boolean
   onTogglePlay: () => void
   onAuditionSeam: () => void
@@ -50,6 +53,9 @@ export const TransportBar = memo(function TransportBar({
   exporting,
   disabled,
   statusText,
+  auditionLabel,
+  auditionTitle,
+  showAuditionButton = true,
   defaultExportMenuOpen = false,
   onTogglePlay,
   onAuditionSeam,
@@ -116,17 +122,19 @@ export const TransportBar = memo(function TransportBar({
           <kbd className="kbd">Space</kbd>
         </button>
 
-        <button
-          type="button"
-          className="btn btn--ghost transport-seam-btn"
-          onClick={onAuditionSeam}
-          disabled={disabled || !audioAvailable}
-          title={!audioAvailable ? audioUnavailableDetail : t.transportSeamTitle}
-        >
-          <Repeat size={14} strokeWidth={1.85} aria-hidden="true" />
-          <span>{t.transportSeam}</span>
-          <kbd className="kbd">S</kbd>
-        </button>
+        {showAuditionButton && (
+          <button
+            type="button"
+            className="btn btn--ghost transport-seam-btn"
+            onClick={onAuditionSeam}
+            disabled={disabled || !audioAvailable}
+            title={!audioAvailable ? audioUnavailableDetail : (auditionTitle ?? t.transportSeamTitle)}
+          >
+            <Repeat size={14} strokeWidth={1.85} aria-hidden="true" />
+            <span>{auditionLabel ?? t.transportSeam}</span>
+            <kbd className="kbd">S</kbd>
+          </button>
+        )}
 
         <div className="transport-time" aria-label={t.transportLoopPositionAria}>
           <span ref={currentTimeElRef} className="transport-time-current">
