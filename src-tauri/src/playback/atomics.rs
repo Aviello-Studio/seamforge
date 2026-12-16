@@ -218,6 +218,23 @@ impl PlaybackAtomics {
         self.lifecycle.load(Ordering::Acquire) >= STREAM_ERROR_BASE
     }
 
+    // Real-time safe lock-free CAS transition compatible across Rust 1.90..1.100+.
+    fn transition_lifecycle(&self, mut next: impl FnMut(u8) -> Option<u8>) -> bool {
+        let mut cur = self.lifecycle.load(Ordering::Acquire);
+        while let Some(target) = next(cur) {
+            match self.lifecycle.compare_exchange_weak(
+                cur,
+                target,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return true,
+                Err(observed) => cur = observed,
+            }
+        }
+        false
+    }
+
     // Real-time safe: performs a lock-free atomic CAS with no allocation or blocking.
     pub(super) fn record_stream_error(&self, err: &cpal::Error) {
         let code = StreamErrorCode::from_cpal(err);
@@ -225,11 +242,7 @@ impl PlaybackAtomics {
             return;
         }
         let next_state = STREAM_ERROR_BASE + code as u8;
-        let _ = self
-            .lifecycle
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
-                (cur != STATE_STOPPED).then_some(next_state)
-            });
+        let _ = self.transition_lifecycle(|cur| (cur != STATE_STOPPED).then_some(next_state));
     }
 
     pub(super) fn mark_initializing(&self) {
@@ -238,36 +251,27 @@ impl PlaybackAtomics {
 
     pub(super) fn mark_available(&self) {
         // Never clobber a concurrent fatal stream error or shutdown transition.
-        let transitioned = self
-            .lifecycle
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
-                matches!(cur, STATE_INITIALIZING | STATE_UNAVAILABLE).then_some(STATE_AVAILABLE)
-            })
-            .is_ok();
+        let transitioned = self.transition_lifecycle(|cur| {
+            matches!(cur, STATE_INITIALIZING | STATE_UNAVAILABLE).then_some(STATE_AVAILABLE)
+        });
         if transitioned {
             *lock_or_recover(&self.setup_error) = None;
         }
     }
 
     pub(super) fn mark_unavailable(&self, message: impl Into<String>) {
-        let transitioned = self
-            .lifecycle
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
-                (cur < STREAM_ERROR_BASE && cur != STATE_STOPPED).then_some(STATE_UNAVAILABLE)
-            })
-            .is_ok();
+        let transitioned = self.transition_lifecycle(|cur| {
+            (cur < STREAM_ERROR_BASE && cur != STATE_STOPPED).then_some(STATE_UNAVAILABLE)
+        });
         if transitioned {
             *lock_or_recover(&self.setup_error) = Some(message.into());
         }
     }
 
     pub(super) fn mark_unavailable_if_no_error(&self, message: impl Into<String>) {
-        let transitioned = self
-            .lifecycle
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
-                matches!(cur, STATE_INITIALIZING | STATE_AVAILABLE).then_some(STATE_UNAVAILABLE)
-            })
-            .is_ok();
+        let transitioned = self.transition_lifecycle(|cur| {
+            matches!(cur, STATE_INITIALIZING | STATE_AVAILABLE).then_some(STATE_UNAVAILABLE)
+        });
         if transitioned {
             let mut guard = lock_or_recover(&self.setup_error);
             if guard.is_none() {
