@@ -4,7 +4,7 @@
 
 # SeamForge
 
-**Find and export seamless musical loops — offline desktop studio** · *by **Aviello Studio***
+**Offline desktop studio for seamless musical loops and 2-track DJ transitions** · *by **Aviello Studio***
 
 [![CI](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml/badge.svg)](https://github.com/Aviello-Studio/seamforge/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/badge/Release-v0.9.2-e59a3c.svg)](https://github.com/Aviello-Studio/seamforge/releases)
@@ -22,46 +22,26 @@
 
 ## What it does
 
-SeamForge analyzes an audio or video file, finds musically coherent loop boundaries (bar phase, harmonic recurrence, vocal safety), aligns stereo phase at the splice point, and renders a click-free WAV loop with game-engine loop markers (`smpl` + `LOOPSTART`/`LOOPLENGTH`). Everything runs offline on your machine — no uploads, no telemetry, no cloud.
+SeamForge analyzes an audio or video file, finds musically coherent loop points, aligns the splice cleanly without clicks or bass bumps, and exports ready-to-use WAV files with game-engine loop markers (`smpl` + `LOOPSTART`/`LOOPLENGTH`). Everything runs 100% offline on your machine — no uploads, no telemetry, no cloud.
 
-Built on **Tauri v2 + Rust** (uses the OS WebView2/WebKit runtime instead of bundling Chromium) with a from-scratch, pure-Rust DSP engine: no neural runtimes, no copyleft dependencies, no copied code. The algorithm design, its failure-mode analysis against established MIR projects, and the licensing provenance policy are documented in **[docs/MIR_ARCHITECTURE.md](docs/MIR_ARCHITECTURE.md)**.
+Built on **Tauri v2 + Rust** using the OS built-in WebView2/WebKit runtime instead of bundling Chromium, with a compact portable Windows build (`8.83 MB` EXE / `3.74 MB` ZIP) alongside macOS and Linux releases. Technical DSP details and licensing rationale live separately in [docs/MIR_ARCHITECTURE.md](docs/MIR_ARCHITECTURE.md).
 
-## How it works
+## Features
 
-```mermaid
-flowchart LR
-  A["Audio / Video File"] --> B["Decode at native sample rate"]
-  B --> C["STFT features (hop 512)"]
-  C --> D["Chroma · MFCC · vocal activity"]
-  D --> E["Regime & meter (2/4–12/8, rubato, beatless)"]
-  E --> F["Recurrence search + phrase candidates"]
-  F --> G["Stereo phase align + seam continuity"]
-  G --> H["Ranked candidates + seam inspector"]
-  H --> I["WAV export with loop tags"]
-```
-
-Key design points:
-
-- **Multi-genre analysis.** Four modes (Auto / Rhythm / Vocal / Ambient) with automatic regime classification: metered, elastic rubato, and beatless/ambient material each take different search paths. Odd meters (`2/4`–`12/8`) and fractional BPM are first-class. On 180 s stereo 44.1 kHz audio, full analysis completes in ~273 ms multithreaded (~1685 ms single-threaded/WASM).
-- **Vocal cut protection.** A cascaded SVAD detector (sub-bass-immune side estimate + HNR pitch + ΔMFCC trajectory + consonant mask) keeps splices out of the middle of words, with a **Cuts vocal** warning in the UI when a candidate is risky.
-- **Phase-coherent splices.** Joint boundary refinement with stereo phase alignment, plus a dual-band equal-power crossfade that keeps sub-bass (<150 Hz) on a constant-gain path to avoid low-end bumps.
-- **Full-track seamless loop mode.** Loop an entire track end-to-start with two pure-Rust DSP modes: **Edge wrap** (silence trimming, wrap-duration matching, phase-aligned dual-band crossfade, optional `±2.5%` micro-tempo snap) and **Reverb tail** (tail foldback preserving 100% track length).
-- **2-track DJ transitions (`A → B`).** Spotify-Mix inspired transition workspace with automatic outro/drop cue discovery, draggable Cue Out/In markers, 2/4/8/16-bar overlaps, Camelot key compatibility scoring, beat-locked tempo ramp, BS.1770-4 LUFS loudness matching with true-peak limiting, and 5 transition styles (**Fade**, **Rise**, **Blend**, **Filter**, **Echo Out**).
-- **Flat split-pane studio UI.** Top-level mode switcher (**Loop**, **Transition**) with a **Section / Full track** scope toggle inside the Loops sidebar, color-matched blue/amber boundaries linking the waveform editor and live Seam Scope oscilloscope, compact ranked loop rows, WCAG 2.2 AA accessibility, and 8 built-in UI languages (`EN`, `RU`, `ZH`, `JA`, `KO`, `HI`, `ES`, `DE`).
-- **Real-time audio engine.** Dedicated `cpal` output thread with lock-free state publication, gapless looping, 4 ms anti-click smoothing, and buffer reclamation kept off the real-time callback.
-- **Tiered decoding.** `symphonia` (+ Opus) → platform decoder (Windows Media Foundation / macOS `afconvert`) → optional system `ffmpeg`, all at the file's native sample rate with no resampling.
+- **Automatic loop detection.** Four genre modes (**Auto**, **Rhythm**, **Vocal**, **Ambient**) supporting odd meters (`2/4`–`12/8`), free-tempo rubato, and beatless ambient tracks, returning up to 8 ranked candidates with vocal-cut warnings.
+- **Full-track seamless loop.** Loop an entire track end-to-start with **Edge wrap** (silence trimming, wrap-point matching, optional `±2.5%` micro-tempo snap) or **Reverb tail** (tail foldback preserving 100% original length).
+- **2-track DJ transitions (`A → B`).** Spotify-Mix inspired workspace with automatic outro/drop cue discovery, draggable Cue Out/In markers, 2/4/8/16-bar overlaps, Camelot key compatibility, beat-locked tempo ramp, loudness matching, and 5 styles (**Fade**, **Rise**, **Blend**, **Filter**, **Echo Out**).
+- **Interactive waveform & Seam Scope.** High-DPI waveform editor linked to a live seam oscilloscope with `±1 / ±10 ms` boundary nudging, zero-crossing snap, linear/smooth crossfades up to `1200 ms`, and pre-analysis source trimming.
+- **Gapless playback & game-ready WAV export.** Instant seam audition (`S` jumps 2.5 s before the splice) and native-sample-rate `16/24/32-bit` WAV export in **Loop only**, **Intro + Loop (1 tagged file)**, or **Intro + Loop (2 files)** modes.
+- **8 built-in UI languages.** Instant switching across English, Русский, 简体中文, 日本語, 한국어, हिन्दी, Español, and Deutsch.
 
 ## Limitations
 
-Honest boundaries of the current version — worth knowing before you rely on it:
-
-- **WAV export only** (16/24/32-bit). No MP3/FLAC/OGG rendering.
-- **Not a general-purpose DAW.** Editing is focused on seamless loops, full-track wraps, and 2-track DJ transitions — no arbitrary multi-track timelines, VST plugin chains, or MIDI sequencing.
-- **Heuristic detection.** Up to 8 ranked candidates; always audition the seam before exporting. Extreme rubato or sparse ambient material relies on regime gating rather than a beat grid.
-- **Classic DSP beat tracking & harmonic/percussive analysis** (Ellis DP, HPSS), not neural — deliberate, for license simplicity, small binary size, and offline determinism.
-- **Video decoding** depends on platform codecs; exotic containers may need system `ffmpeg`.
-- **Single-track & 2-track studio workflows.** No batch processing or saved project files yet.
-- A WebAssembly engine (`src-wasm`) exists and is CI-checked; the web build ships separately from this repository.
+- **WAV export only** (`16/24/32-bit`). No MP3, FLAC, or OGG export.
+- **Focused studio workflow, not a full DAW.** Designed for seamless loops, full-track wraps, and 2-track transitions — no arbitrary multi-track timelines, VST chains, or MIDI sequencing.
+- **Always audition before exporting.** Automatic search returns up to 8 ranked candidates, but listening to the splice with `S` remains the final check.
+- **Video containers** rely on system codecs; uncommon formats may require system `ffmpeg`.
+- **No batch processing or saved project files yet.**
 
 ## Supported formats
 
@@ -75,7 +55,10 @@ Loop-tag compatibility: Godot (`AudioStreamWAV` detect-from-WAV), FMOD, Wwise, R
 
 ## Download
 
-Pre-built **Windows / macOS / Linux** binaries are published on [GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases). The portable Windows build is a single ~8.8 MB EXE (`3.74 MB` ZIP) that uses the built-in WebView2 runtime. Platform notes: [docs/CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md).
+Pre-built **Windows / macOS / Linux** binaries are published on [GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases):
+
+- **Windows 10/11 (x64 Portable):** `SeamForge.exe` (`8.83 MB`) or `SeamForge-portable.zip` (`3.74 MB`) — no installer required, uses built-in WebView2.
+- **macOS & Linux:** `.dmg` / `.app.tar.gz` (macOS) and `.AppImage` / `.deb` / `.tar.gz` (Linux). Platform notes: [docs/CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md).
 
 ## Keyboard shortcuts
 
@@ -94,43 +77,6 @@ Pre-built **Windows / macOS / Linux** binaries are published on [GitHub Releases
 
 All shortcuts are also listed in-app via the keyboard button in the title bar or by pressing `?`.
 
-## Project structure
-
-```text
-crates/seamforge-core/
-└── src/                # Pure-Rust model, MIR DSP engine, WAV/RIFF loop-tag encoder, shared Session, typed errors
-
-src-tauri/src/
-├── decode/             # Symphonia + Opus, Windows Media Foundation, macOS afconvert, ffmpeg & subprocess guards
-├── playback/           # Dedicated real-time audio thread (cpal), lock-free state, gapless loop
-├── runtime.rs          # AppState, cancellation slots, decode worker tracking & graceful shutdown
-├── commands/           # Thin Tauri v2 IPC command handlers (loop, full-loop & transition)
-├── lib.rs              # Tauri builder, window lifecycle & cross-file Rust/TS contract guard
-└── main.rs             # Desktop entry point
-
-src-wasm/
-├── Cargo.toml          # WebAssembly target (wasm-bindgen + seamforge-core with rustfft wasm_simd)
-└── src/                # Web Worker WASM bindings over shared seamforge-core::session
-
-src/
-├── api/                # Typed Tauri IPC bridge, structured error parser & native file dialogs
-├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, StudioWorkspaces, TransitionWorkspace, MixDeckPanel, MixSidebarShell, TransportBar, ExportControls, TrimModal, ShortcutsDialog, TitleBar (+ DOM tests)
-├── lib/
-│   ├── i18n/           # Modular 8-language catalogs (en, ru, zh, ja, ko, hi, es, de) + parity tests
-│   └── ...             # Session, transport, shortcuts & status hooks, analysis helpers, Canvas/DOM utilities & tests
-└── styles/             # Modular CSS layers (tokens, primitives, per-panel, modals)
-
-e2e/
-├── src/
-│   ├── fixtures/       # Synthetic multi-genre audio generators (electronic, vocal, odd-meter, ambient)
-│   └── ...             # Objective seam evaluators & end-to-end workflow harness
-└── tests/              # Harness self-tests and live engine & all-mode WAV export verification
-
-scripts/
-├── package-portable.ps1 # Windows portable EXE & ZIP packager
-└── package-unix.sh      # macOS (.dmg / .app.tar.gz) & Linux (.AppImage / .deb / .tar.gz) packager
-```
-
 ## Build from source
 
 Prerequisites: **Node.js 22+** and **Rust 1.90+** (on Windows 10/11: MSVC toolchain and built-in **WebView2**; for macOS and Linux setup see [docs/CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md)).
@@ -142,17 +88,17 @@ npm install
 # Run in development mode
 npm run tauri:dev
 
-# Run full verification: TypeScript, interactive Vitest DOM + unit suite, Cargo workspace tests, and frontend build
+# Run full verification (TypeScript, Vitest, Cargo workspace tests, frontend build)
 npm run check
 
-# Run live multi-genre DSP and WAV export end-to-end verification
+# Run live multi-genre DSP and WAV export E2E verification
 cargo test -p seamforge_e2e --release --features live-seamforge
 
 # Build standalone portable EXE and ZIP archive (release/SeamForge-portable.zip)
 npm run dist:portable
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the contribution workflow and [docs/COMPARISON.md](docs/COMPARISON.md) for how SeamForge relates to REAPER, Audacity, and PyMusicLooper.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the contribution workflow, [docs/COMPARISON.md](docs/COMPARISON.md) for comparisons with REAPER, Audacity, and PyMusicLooper, and [docs/MIR_ARCHITECTURE.md](docs/MIR_ARCHITECTURE.md) for technical DSP documentation.
 
 ## License
 
