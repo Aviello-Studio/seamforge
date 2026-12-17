@@ -23,6 +23,7 @@ export interface SeamInspectorProps {
   duration: number
   crossfadeMs: number
   curve: CrossfadeCurve
+  isFullTrack?: boolean
   disabled?: boolean
   defaultFineTuneOpen?: boolean
   onChangeStart: (nextStart: number) => void
@@ -70,6 +71,7 @@ export const SeamInspector = memo(function SeamInspector({
   duration,
   crossfadeMs,
   curve,
+  isFullTrack = false,
   disabled = false,
   defaultFineTuneOpen = false,
   onChangeStart,
@@ -92,7 +94,7 @@ export const SeamInspector = memo(function SeamInspector({
     onCommitCrossfade?.(ms)
   }
 
-  const maxMs = computeMaxCrossfadeMs(start, end)
+  const maxMs = computeMaxCrossfadeMs(start, end, isFullTrack)
   const clampedCrossfade = clamp(Math.round(crossfadeMs), MIN_CROSSFADE_MS, maxMs)
   const crossfadePct =
     maxMs > MIN_CROSSFADE_MS

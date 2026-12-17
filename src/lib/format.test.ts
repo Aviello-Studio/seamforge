@@ -64,10 +64,8 @@ describe('defaultExportFileName', () => {
     expect(defaultExportFileName('   ')).toBe('loop-seamless.wav')
   })
 
-  it('appends -transition.wav and -mashup.wav when exporting mix modes', () => {
+  it('appends -transition.wav when exporting transition mixes', () => {
     expect(defaultExportFileName('track-a.wav', 'transition')).toBe('track-a-transition.wav')
-    expect(defaultExportFileName('track-a.mp3', 'mashup')).toBe('track-a-mashup.wav')
     expect(defaultExportFileName('   ', 'transition')).toBe('mix-transition.wav')
-    expect(defaultExportFileName('   ', 'mashup')).toBe('mix-mashup.wav')
   })
 })

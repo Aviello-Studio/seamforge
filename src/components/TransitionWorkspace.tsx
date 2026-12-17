@@ -1,4 +1,4 @@
-import { memo, useCallback } from 'react'
+import { memo, useCallback, useMemo, useState } from 'react'
 import type {
   AnalysisStageKey,
   AudioSummary,
@@ -9,31 +9,57 @@ import type {
   TransitionStyle,
 } from '../api/types'
 import type { Canvas2dContext } from '../lib/canvas'
-import { formatTime } from '../lib/format'
+import { clamp, formatTime } from '../lib/format'
 import { formatBarsLocalized, interpolate, useI18n } from '../lib/i18n'
 import { drawTransitionCurves } from '../lib/mixCanvasDraw'
-import { CompactDeckRow, MixCurveScope, TrackBEmptyCard } from './MixDeckPanel'
-import { MixCandidateItem, MixSidebarShell, MixStepper } from './MixSidebarShell'
+import {
+  buildTransitionTimeline,
+  transitionCurveProgress,
+  transitionDeckAPlayhead,
+  transitionDeckBPlayhead,
+  transitionSeekFromDeckA,
+  transitionSeekFromDeckB,
+} from '../lib/mixTimeline'
+import type { PlayheadStore } from '../lib/playheadStore'
+import { nudgeCueByBars } from '../lib/transitionCues'
+import { MixCurveScope } from './MixCurveScope'
+import { MixCandidateItem, MixSidebarShell } from './MixSidebarShell'
+import { TransitionControlsPanel } from './TransitionControlsPanel'
+import { TransitionDecksPanel } from './TransitionDecksPanel'
+
+const EMPTY_BEATS: readonly number[] = []
+const EMPTY_CANDIDATES: readonly TransitionCandidate[] = []
 
 export interface TransitionWorkspaceProps {
   audioA: AudioSummary
   audioB: AudioSummary | null
+  isLoadingTrackA: boolean
   isLoadingTrackB: boolean
   trackBError: string | null
   config: TransitionConfig
   analysis: TransitionAnalysisResult | null
   selectedId: number | null
+  exitASec?: number | null
+  entryBSec?: number | null
   pitchShiftB: number
   preview: TransitionPreviewData | null
   analyzing: boolean
   rendering: boolean
   progress: number
   progressStage: AnalysisStageKey | ''
+  playheadStore: PlayheadStore
+  onSeek: (timeSec: number) => void
+  onLoadTrackA: () => void
   onLoadTrackB: () => void
   onClearTrackB: () => void
+  onSwapTracks: () => void
   onAnalyze: () => void
   onCancelAnalysis: () => void
   onSelectCandidate: (candidate: TransitionCandidate) => void
+  onPreviewExitA?: (sec: number) => void
+  onPreviewEntryB?: (sec: number) => void
+  onCommitExitA?: (sec: number) => void
+  onCommitEntryB?: (sec: number) => void
   onChangeStyle: (style: TransitionStyle) => void
   onChangeOverlapBars: (bars: number) => void
   onToggleKeyMatch: () => void
@@ -41,27 +67,36 @@ export interface TransitionWorkspaceProps {
   onChangePitchB: (pitch: number) => void
 }
 
-const OVERLAP_BAR_OPTIONS = [4, 8, 16] as const
-
 export const TransitionWorkspace = memo(function TransitionWorkspace({
   audioA,
   audioB,
+  isLoadingTrackA,
   isLoadingTrackB,
   trackBError,
   config,
   analysis,
   selectedId,
+  exitASec = null,
+  entryBSec = null,
   pitchShiftB,
   preview,
   analyzing,
   rendering,
   progress,
   progressStage,
+  playheadStore,
+  onSeek,
+  onLoadTrackA,
   onLoadTrackB,
   onClearTrackB,
+  onSwapTracks,
   onAnalyze,
   onCancelAnalysis,
   onSelectCandidate,
+  onPreviewExitA,
+  onPreviewEntryB,
+  onCommitExitA,
+  onCommitEntryB,
   onChangeStyle,
   onChangeOverlapBars,
   onToggleKeyMatch,
@@ -69,99 +104,148 @@ export const TransitionWorkspace = memo(function TransitionWorkspace({
   onChangePitchB,
 }: TransitionWorkspaceProps) {
   const { locale, t } = useI18n()
-  const candidates = analysis?.candidates ?? []
+  const [draggingDeckA, setDraggingDeckA] = useState(false)
+  const candidates = analysis?.candidates ?? EMPTY_CANDIDATES
   const selected = candidates.find((c) => c.id === selectedId) ?? null
   const controlsDisabled = analyzing || !audioB
-  const activeOverlapSec = preview
-    ? Math.max(0, preview.transitionEndSec - preview.transitionStartSec)
-    : (selected?.overlapSec ?? 0)
-  const emptyCurveLabel = audioB ? t.transitionEmptyIdle : t.transitionEmptyNoTrackB
+  const deckActionsDisabled = analyzing || rendering || isLoadingTrackA || isLoadingTrackB
+  const canSeek = Boolean(preview) && !analyzing && !rendering
+  const canDragCues = Boolean(selected) && !analyzing && !rendering
 
+  const activeExitA = exitASec ?? selected?.exitASec ?? null
+  const activeEntryB = entryBSec ?? selected?.entryBSec ?? null
+  const beatTimesA = analysis?.beatTimesA ?? EMPTY_BEATS
+  const beatTimesB = analysis?.beatTimesB ?? EMPTY_BEATS
+
+  const timeline = useMemo(
+    () =>
+      buildTransitionTimeline(
+        audioA.duration,
+        audioB?.duration ?? 0,
+        selected,
+        preview,
+        config.enableTempoRamp,
+        {
+          exitASec: activeExitA,
+          entryBSec: activeEntryB,
+          useLiveExitA: draggingDeckA || rendering,
+        },
+      ),
+    [
+      activeEntryB,
+      activeExitA,
+      audioA.duration,
+      audioB?.duration,
+      config.enableTempoRamp,
+      draggingDeckA,
+      preview,
+      rendering,
+      selected,
+    ],
+  )
+
+  const getDeckAPlayheadSec = useCallback(
+    (mixPosSec: number) => transitionDeckAPlayhead(timeline, mixPosSec),
+    [timeline],
+  )
+  const getDeckBPlayheadSec = useCallback(
+    (mixPosSec: number) => transitionDeckBPlayhead(timeline, mixPosSec),
+    [timeline],
+  )
+  const handleSeekDeckA = useCallback(
+    (deckSec: number) => {
+      if (preview) onSeek(transitionSeekFromDeckA(timeline, deckSec))
+    },
+    [onSeek, preview, timeline],
+  )
+  const handleSeekDeckB = useCallback(
+    (deckSec: number) => {
+      if (preview) onSeek(transitionSeekFromDeckB(timeline, deckSec))
+    },
+    [onSeek, preview, timeline],
+  )
+  const handleNudgeExitABar = useCallback(
+    (deltaBars: -1 | 1) => {
+      if (activeExitA === null || !onCommitExitA) return
+      const next = nudgeCueByBars(
+        activeExitA,
+        deltaBars,
+        beatTimesA,
+        analysis?.bpmA ?? null,
+        audioA.duration,
+      )
+      onCommitExitA(next)
+    },
+    [activeExitA, analysis?.bpmA, audioA.duration, beatTimesA, onCommitExitA],
+  )
+  const handleNudgeEntryBBar = useCallback(
+    (deltaBars: -1 | 1) => {
+      if (activeEntryB === null || !audioB || !onCommitEntryB) return
+      const next = nudgeCueByBars(
+        activeEntryB,
+        deltaBars,
+        beatTimesB,
+        analysis?.bpmB ?? null,
+        audioB.duration,
+      )
+      onCommitEntryB(next)
+    },
+    [activeEntryB, analysis?.bpmB, audioB, beatTimesB, onCommitEntryB],
+  )
+  const getCurveProgress = useCallback(
+    (mixPosSec: number) => transitionCurveProgress(timeline, mixPosSec),
+    [timeline],
+  )
+  const handleSeekCurve = useCallback(
+    (frac: number) => {
+      if (!preview || timeline.ovOut <= 1e-6) return
+      onSeek(clamp(timeline.transStart + frac * timeline.ovOut, 0, timeline.totalDur))
+    },
+    [onSeek, preview, timeline],
+  )
+
+  const emptyCurveLabel = audioB ? t.transitionEmptyIdle : t.transitionEmptyNoTrackB
   const drawCurve = useCallback(
     (ctx: Canvas2dContext, width: number, height: number) => {
       drawTransitionCurves(ctx, { width, height, preview, emptyLabel: emptyCurveLabel })
     },
     [emptyCurveLabel, preview],
   )
-
-  const styleOptions: { style: TransitionStyle; label: string }[] = [
-    { style: 'eqBassSwap', label: t.transitionStyleBassSwap },
-    { style: 'smoothCrossfade', label: t.transitionStyleSmooth },
-    { style: 'filterSweep', label: t.transitionStyleFilter },
-    { style: 'echoOut', label: t.transitionStyleEcho },
-  ]
-  const pitchText = `${pitchShiftB > 0 ? `+${pitchShiftB}` : pitchShiftB} ${t.unitSemitones}`
   const emptyMsg = analyzing ? t.transitionEmptyAnalyzing : emptyCurveLabel
 
   return (
     <main className="workspace" aria-label={t.transitionWorkspaceAria}>
       <h1 className="sr-only">{t.transitionWorkspaceAria}</h1>
       <div className="workspace-main">
-        <section className="panel mix-decks-panel" aria-label={t.transitionDecksTitle}>
-          <div className="panel-header">
-            <h2 className="panel-title">{t.transitionDecksTitle}</h2>
-            {preview && (
-              <div className="mix-header-meta">
-                <span className="chip">{formatTime(preview.totalDurationSec)}</span>
-              </div>
-            )}
-          </div>
-          <div className="mix-decks-body">
-            <CompactDeckRow
-              deckTag="A"
-              trackLabel={t.trackALabel}
-              audio={audioA}
-              waveColor="#56a0e6"
-              activeStart={0}
-              activeEnd={selected ? selected.exitASec : audioA.duration}
-              markerSec={selected ? selected.exitASec : null}
-              markerColor="#e89d3e"
-              markerLabel={t.transitionExitLabel}
-              fadeZone={
-                selected
-                  ? {
-                      startSec: Math.max(0, selected.exitASec - activeOverlapSec),
-                      endSec: selected.exitASec,
-                      color: 'rgba(232, 157, 62, 0.14)',
-                    }
-                  : null
-              }
-              canvasAriaLabel={t.transitionDeckACanvasAria}
-            />
-            {audioB ? (
-              <CompactDeckRow
-                deckTag="B"
-                trackLabel={t.trackBLabel}
-                audio={audioB}
-                waveColor="#e89d3e"
-                activeStart={selected ? selected.entryBSec : 0}
-                activeEnd={audioB.duration}
-                markerSec={selected ? selected.entryBSec : null}
-                markerColor="#4bc48b"
-                markerLabel={t.transitionEntryLabel}
-                fadeZone={
-                  selected
-                    ? {
-                        startSec: selected.entryBSec,
-                        endSec: Math.min(audioB.duration, selected.entryBSec + activeOverlapSec),
-                        color: 'rgba(75, 196, 139, 0.14)',
-                      }
-                    : null
-                }
-                canvasAriaLabel={t.transitionDeckBCanvasAria}
-                onChangeTrack={onLoadTrackB}
-                onClearTrack={onClearTrackB}
-                disabled={analyzing || rendering || isLoadingTrackB}
-              />
-            ) : (
-              <TrackBEmptyCard
-                isLoading={isLoadingTrackB}
-                errorMessage={trackBError}
-                onLoadTrackB={onLoadTrackB}
-              />
-            )}
-          </div>
-        </section>
+        <TransitionDecksPanel
+          audioA={audioA}
+          audioB={audioB}
+          isLoadingTrackB={isLoadingTrackB}
+          trackBError={trackBError}
+          analysis={analysis}
+          hasSelection={Boolean(selected)}
+          preview={preview}
+          timeline={timeline}
+          beatTimesA={beatTimesA}
+          beatTimesB={beatTimesB}
+          playheadStore={playheadStore}
+          canSeek={canSeek}
+          canDragCues={canDragCues}
+          deckActionsDisabled={deckActionsDisabled}
+          getDeckAPlayheadSec={getDeckAPlayheadSec}
+          getDeckBPlayheadSec={getDeckBPlayheadSec}
+          onSeekDeckA={handleSeekDeckA}
+          onSeekDeckB={handleSeekDeckB}
+          onPreviewExitA={onPreviewExitA}
+          onPreviewEntryB={onPreviewEntryB}
+          onCommitExitA={onCommitExitA}
+          onCommitEntryB={onCommitEntryB}
+          onDraggingDeckAChange={setDraggingDeckA}
+          onLoadTrackA={onLoadTrackA}
+          onLoadTrackB={onLoadTrackB}
+          onClearTrackB={onClearTrackB}
+          onSwapTracks={onSwapTracks}
+        />
 
         <section className="panel" aria-label={t.transitionInspectorTitle}>
           <div className="panel-header">
@@ -191,89 +275,30 @@ export const TransitionWorkspace = memo(function TransitionWorkspace({
           </div>
 
           <div className="seam-grid">
-            <MixCurveScope ariaLabel={t.transitionCurveCanvasAria} draw={drawCurve} />
+            <MixCurveScope
+              ariaLabel={t.transitionCurveCanvasAria}
+              draw={drawCurve}
+              playheadStore={playheadStore}
+              getProgress={getCurveProgress}
+              onSeekProgress={canSeek ? handleSeekCurve : undefined}
+              seekDisabled={!canSeek}
+            />
 
-            <div className="mix-controls">
-              <div className="mix-control-block">
-                <span className="boundary-label">{t.transitionStyleLabel}</span>
-                <div
-                  className="mix-seg-group mix-seg-group--4"
-                  role="group"
-                  aria-label={t.transitionStyleAria}
-                >
-                  {styleOptions.map((opt) => (
-                    <button
-                      key={opt.style}
-                      type="button"
-                      className={`mix-seg-btn ${config.style === opt.style ? 'is-active' : ''}`}
-                      aria-pressed={config.style === opt.style}
-                      disabled={controlsDisabled}
-                      onClick={() => onChangeStyle(opt.style)}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="mix-control-row">
-                <span className="boundary-label">{t.transitionBarsLabel}</span>
-                <div
-                  className="mix-seg-group mix-seg-group--3"
-                  role="group"
-                  aria-label={t.transitionBarsAria}
-                >
-                  {OVERLAP_BAR_OPTIONS.map((bars) => (
-                    <button
-                      key={bars}
-                      type="button"
-                      className={`mix-seg-btn ${config.overlapBars === bars ? 'is-active' : ''}`}
-                      aria-pressed={config.overlapBars === bars}
-                      disabled={controlsDisabled}
-                      onClick={() => onChangeOverlapBars(bars)}
-                    >
-                      {bars}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="mix-control-row">
-                <div className="mix-toggle-pair">
-                  <button
-                    type="button"
-                    className={`mix-pill-toggle ${config.enableKeyMatch ? 'is-active' : ''}`}
-                    aria-pressed={config.enableKeyMatch}
-                    disabled={controlsDisabled}
-                    title={t.transitionKeyMatchTitle}
-                    onClick={onToggleKeyMatch}
-                  >
-                    {t.transitionKeyMatch}
-                  </button>
-                  <button
-                    type="button"
-                    className={`mix-pill-toggle ${config.enableTempoRamp ? 'is-active' : ''}`}
-                    aria-pressed={config.enableTempoRamp}
-                    disabled={controlsDisabled}
-                    title={t.transitionTempoRampTitle}
-                    onClick={onToggleTempoRamp}
-                  >
-                    {t.transitionTempoRamp}
-                  </button>
-                </div>
-
-                <MixStepper
-                  label={t.transitionPitchBLabel}
-                  ariaLabel={t.transitionPitchBAria}
-                  value={pitchShiftB}
-                  min={-2}
-                  max={2}
-                  valueText={pitchText}
-                  disabled={controlsDisabled}
-                  onChange={onChangePitchB}
-                />
-              </div>
-            </div>
+            <TransitionControlsPanel
+              config={config}
+              exitASec={activeExitA}
+              entryBSec={activeEntryB}
+              pitchShiftB={pitchShiftB}
+              disabled={controlsDisabled}
+              cueDisabled={rendering}
+              onChangeStyle={onChangeStyle}
+              onChangeOverlapBars={onChangeOverlapBars}
+              onNudgeExitABar={handleNudgeExitABar}
+              onNudgeEntryBBar={handleNudgeEntryBBar}
+              onToggleKeyMatch={onToggleKeyMatch}
+              onToggleTempoRamp={onToggleTempoRamp}
+              onChangePitchB={onChangePitchB}
+            />
           </div>
         </section>
       </div>

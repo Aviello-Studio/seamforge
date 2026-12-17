@@ -2,8 +2,8 @@ use std::f64::consts::PI;
 use std::sync::atomic::AtomicBool;
 
 use super::*;
-use crate::dsp::AnalysisMode;
 use crate::dsp::key::KeyMode;
+use crate::dsp::{AnalysisMode, CrossfadeCurve};
 
 fn make_audio(channels: Vec<Vec<f32>>, sr: u32) -> AudioData {
     let duration = channels.first().map_or(0, Vec::len) as f64 / sr as f64;
@@ -121,13 +121,7 @@ fn tail_foldback_preserves_body_folds_reverb_tail_and_limits_peaks() -> Result<(
     // Peak <= -0.95 dBTP across entire rendered buffer.
     let max_allowed = 10.0f32.powf(-0.95 / 20.0);
     for ch in &rendered.channels {
-        for &s in ch {
-            assert!(s.is_finite());
-            assert!(
-                s.abs() <= max_allowed,
-                "sample {s} exceeded -0.95 dBTP ({max_allowed})"
-            );
-        }
+        assert!(ch.iter().all(|&s| s.is_finite() && s.abs() <= max_allowed));
     }
 
     assert!(!preview.tail.is_empty());

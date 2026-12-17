@@ -1,35 +1,16 @@
-import { memo, useEffect, useRef } from 'react'
+import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { AlertCircle, FolderOpen, Loader2, Trash2 } from 'lucide-react'
 import type { AudioSummary, MusicalKey } from '../api/types'
-import { type Canvas2dContext, prepareCanvas2d } from '../lib/canvas'
-import { useElementSize } from '../lib/dom'
+import { prepareCanvas2d } from '../lib/canvas'
+import { useElementSize, useRafCoalesced } from '../lib/dom'
 import { formatTime } from '../lib/format'
 import { interpolate, useI18n } from '../lib/i18n'
 import { drawCompactDeckWaveform } from '../lib/mixCanvasDraw'
+import { drawCompactDeckOverlay, MIX_DECK_PAD_X } from '../lib/mixOverlayDraw'
+import { type PlayheadStore, usePlayheadSubscription } from '../lib/playheadStore'
+import { useDeckPointer } from '../lib/useDeckPointer'
 
-export interface MixCurveScopeProps {
-  ariaLabel: string
-  draw: (ctx: Canvas2dContext, width: number, height: number) => void
-}
-
-export const MixCurveScope = memo(function MixCurveScope({ ariaLabel, draw }: MixCurveScopeProps) {
-  const wrapRef = useRef<HTMLDivElement | null>(null)
-  const canvasRef = useRef<HTMLCanvasElement | null>(null)
-  const size = useElementSize(wrapRef)
-
-  useEffect(() => {
-    const ctx = prepareCanvas2d(canvasRef.current, size.width, size.height)
-    if (ctx) draw(ctx, size.width, size.height)
-  }, [draw, size])
-
-  return (
-    <div className="seam-scope">
-      <div className="seam-scope-canvas-wrap" ref={wrapRef}>
-        <canvas ref={canvasRef} className="seam-scope-canvas" role="img" aria-label={ariaLabel} />
-      </div>
-    </div>
-  )
-})
+const EMPTY_BEATS: readonly number[] = []
 
 export interface CompactDeckRowProps {
   deckTag: 'A' | 'B'
@@ -42,7 +23,16 @@ export interface CompactDeckRowProps {
   markerColor: string
   markerLabel?: string
   fadeZone?: { startSec: number; endSec: number; color: string } | null
+  beatTimes?: readonly number[]
   canvasAriaLabel: string
+  playheadStore?: PlayheadStore
+  getPlayheadSec?: (mixPosSec: number) => number | null
+  onSeekDeck?: (deckSec: number) => void
+  seekDisabled?: boolean
+  onDragMarker?: (deckSec: number) => void
+  onCommitMarker?: (deckSec: number) => void
+  onDraggingMarkerChange?: (dragging: boolean) => void
+  markerDragDisabled?: boolean
   onChangeTrack?: () => void
   onClearTrack?: () => void
   disabled?: boolean
@@ -59,7 +49,16 @@ export const CompactDeckRow = memo(function CompactDeckRow({
   markerColor,
   markerLabel,
   fadeZone = null,
+  beatTimes = EMPTY_BEATS,
   canvasAriaLabel,
+  playheadStore,
+  getPlayheadSec,
+  onSeekDeck,
+  seekDisabled = false,
+  onDragMarker,
+  onCommitMarker,
+  onDraggingMarkerChange,
+  markerDragDisabled = false,
   onChangeTrack,
   onClearTrack,
   disabled = false,
@@ -67,7 +66,19 @@ export const CompactDeckRow = memo(function CompactDeckRow({
   const { t } = useI18n()
   const wrapRef = useRef<HTMLDivElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const overlayRef = useRef<HTMLCanvasElement | null>(null)
+  const hoverSecRef = useRef<number | null>(null)
+  const [hoverMarker, setHoverMarker] = useState(false)
+  const [draggingMarker, setDraggingMarker] = useState(false)
   const size = useElementSize(wrapRef)
+
+  const canSeek = Boolean(onSeekDeck) && !seekDisabled && audio.duration > 0
+  const canDragMarker =
+    markerSec !== null &&
+    Boolean(onDragMarker || onCommitMarker) &&
+    !markerDragDisabled &&
+    audio.duration > 0
+  const replaceAria = deckTag === 'A' ? t.mixChangeTrackAAria : t.mixChangeTrackBAria
 
   useEffect(() => {
     const ctx = prepareCanvas2d(canvasRef.current, size.width, size.height)
@@ -82,14 +93,20 @@ export const CompactDeckRow = memo(function CompactDeckRow({
       markerSec,
       markerColor,
       markerLabel,
+      markerDraggable: canDragMarker,
       waveColor,
       fadeZone,
+      beatTimes,
+      showAllBeats: draggingMarker,
     })
   }, [
     activeEnd,
     activeStart,
     audio.duration,
     audio.peaks,
+    beatTimes,
+    canDragMarker,
+    draggingMarker,
     fadeZone,
     markerColor,
     markerLabel,
@@ -97,6 +114,85 @@ export const CompactDeckRow = memo(function CompactDeckRow({
     size,
     waveColor,
   ])
+
+  const drawOverlay = useCallback(() => {
+    const ctx = prepareCanvas2d(overlayRef.current, size.width, size.height)
+    if (!ctx) return
+    const pos = playheadStore ? playheadStore.get().positionSec : 0
+    const deckPlayhead = playheadStore && getPlayheadSec ? getPlayheadSec(pos) : null
+    const markerHighlight =
+      (hoverMarker || draggingMarker) && markerSec !== null
+        ? {
+            sec: markerSec,
+            color: markerColor,
+            label: markerLabel,
+            draggable: canDragMarker,
+          }
+        : null
+    drawCompactDeckOverlay(ctx, {
+      width: size.width,
+      height: size.height,
+      duration: audio.duration,
+      playheadSec: deckPlayhead,
+      hoverSec: canSeek && !hoverMarker && !draggingMarker ? hoverSecRef.current : null,
+      markerHighlight,
+    })
+  }, [
+    audio.duration,
+    canDragMarker,
+    canSeek,
+    draggingMarker,
+    getPlayheadSec,
+    hoverMarker,
+    markerColor,
+    markerLabel,
+    markerSec,
+    playheadStore,
+    size.dpr,
+    size.height,
+    size.width,
+  ])
+
+  const scheduleOverlay = useRafCoalesced(drawOverlay)
+  useEffect(() => {
+    scheduleOverlay()
+  }, [drawOverlay, scheduleOverlay])
+  usePlayheadSubscription(playheadStore ?? null, scheduleOverlay)
+
+  const handleDraggingChange = useCallback(
+    (next: boolean) => {
+      setDraggingMarker(next)
+      onDraggingMarkerChange?.(next)
+    },
+    [onDraggingMarkerChange],
+  )
+
+  const pointerHandlers = useDeckPointer({
+    duration: audio.duration,
+    padX: MIX_DECK_PAD_X,
+    canSeek,
+    canDragMarker,
+    markerSec,
+    beatTimes,
+    onHoverSeekChange: (val) => {
+      hoverSecRef.current = val
+      scheduleOverlay()
+    },
+    onHoverMarkerChange: setHoverMarker,
+    onDraggingMarkerChange: handleDraggingChange,
+    onSeek: onSeekDeck,
+    onDragMarker,
+    onCommitMarker,
+  })
+
+  const wrapClass = [
+    'mix-deck-canvas-wrap',
+    canSeek ? 'is-seekable' : '',
+    hoverMarker ? 'is-cue-hover' : '',
+    draggingMarker ? 'is-cue-dragging' : '',
+  ]
+    .filter(Boolean)
+    .join(' ')
 
   return (
     <div className={`mix-deck-row mix-deck-row--${deckTag.toLowerCase()}`}>
@@ -115,6 +211,8 @@ export const CompactDeckRow = memo(function CompactDeckRow({
               type="button"
               className="btn btn--ghost mix-deck-action-btn"
               disabled={disabled}
+              aria-label={replaceAria}
+              title={replaceAria}
               onClick={onChangeTrack}
             >
               <FolderOpen size={12} strokeWidth={1.85} aria-hidden="true" />
@@ -135,13 +233,14 @@ export const CompactDeckRow = memo(function CompactDeckRow({
           )}
         </div>
       </div>
-      <div className="mix-deck-canvas-wrap" ref={wrapRef}>
+      <div className={wrapClass} ref={wrapRef} {...pointerHandlers}>
         <canvas
           ref={canvasRef}
           className="mix-deck-canvas"
           role="img"
           aria-label={canvasAriaLabel}
         />
+        <canvas ref={overlayRef} className="mix-deck-overlay" aria-hidden="true" />
       </div>
     </div>
   )

@@ -27,7 +27,7 @@
 
 ## 项目简介
 
-**SeamForge v0.9.2** 可在音频与视频文件的节奏、人声、管弦乐及氛围素材中自动定位音乐结构契合的循环边界，并支持整曲无缝循环、双轨 DJ 过渡（`A → B`）与双轨混音 Mashup（`A + B`）；在切点处对齐立体声相位，提供实时接缝示波器视图，并以原始采样率导出带有游戏引擎循环标记（`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`）的 WAV 文件或拆分的 `前奏 + 循环` 音轨——在 **Windows、macOS 与 Linux** 上完全离线运行，内置 8 种界面语言。
+**SeamForge v0.9.2** 可在音频与视频文件的节奏、人声、管弦乐及氛围素材中自动定位音乐结构契合的循环边界，并支持整曲无缝循环与双轨 DJ 过渡（`A → B`）；在切点处对齐立体声相位，提供实时接缝示波器视图，并以原始采样率导出带有游戏引擎循环标记（`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`）的 WAV 文件或拆分的 `前奏 + 循环` 音轨——在 **Windows、macOS 与 Linux** 上完全离线运行，内置 8 种界面语言。
 
 基于 **Tauri v2 + Rust** 构建（直接调用系统内置 WebView2/WebKit，无需打包 Chromium），Windows 便携版仅 **8.80 MB**（ZIP 压缩包 `3.71 MB`），并以 `hop = 512`（44.1 kHz 下为 `11.6 ms`）运行加速的多线程 Rust STFT 分析管线（180 秒 44.1 kHz 立体声音频多线程约 `273 ms`，单线程/WASM 约 `1685 ms`）。
 
@@ -46,7 +46,7 @@
 | **技术栈与体积** | Tauri v2 + Rust（`8.80 MB` 单文件 EXE，`3.71 MB` ZIP；系统 WebView2；macOS / Linux；MIT） | 原生 C++ DAW（约 `70 MB` 安装体积；商业授权：优惠版 `$60` / 商业版 `$225`） | Python CLI / 可选 TUI（需 Python + NumPy/SciPy/librosa；MIT） | C++ / wxWidgets（`~120 MB` 桌面安装包；GPL） |
 | **DSP 分析引擎** | 多线程 Rust（`rustfft` + `rayon`），`11.6 ms` 步长（`hop=512`），180 秒立体声约 `273 ms`，自动 / 节奏 / 人声 / 氛围多流派引擎 | 完整多轨 DAW 音频引擎（实时效果器、ReaScript、JSFX；手动循环剪辑） | Python 音乐循环与起音分析（`librosa` / SciPy） | 通用音频编辑（需手动寻找循环点） |
 | **自动音乐循环查找** | 最多 8 个紧凑排序候选（单一综合质量分 + 人声防切断 + 多拍号 `2/4`–`12/8` 与自由/无节拍支持） | 依托 DAW 时间轴、标记、区域与网格吸附进行手动循环剪辑 | 强大的自动音乐循环查找能力 | 手动选区（无节拍/色度自相似矩阵排名） |
-| **整曲循环、DJ 过渡与混音** | 内置 **整曲循环**（`Edge wrap` / `Reverb tail`）、双轨 **DJ 过渡（`A → B`）**（Camelot 调性匹配、节拍同步变速、4 种风格）与 **双轨混音（`A + B`）**（相位锁定变速变调、纯 DSP 人声/伴奏雕刻、BS.1770 LUFS） | 通过多轨时间轴、拉伸标记与自动化手动编排 | 专注单曲循环点 | 通过多轨时间轴手动编辑 |
+| **整曲循环与 DJ 过渡** | 内置 **整曲循环**（`Edge wrap` / `Reverb tail`）与双轨 **DJ 过渡（`A → B`）**（可拖拽 Cue Out/In、2/4/8/16 小节重叠、Camelot 调性匹配、节拍同步变速、BS.1770 LUFS、4 种风格） | 通过多轨时间轴、拉伸标记与自动化手动编排 | 专注单曲循环点 | 通过多轨时间轴手动编辑 |
 | **可视化接缝示波器** | 扁平分屏 DAW 界面，蓝/琥珀配色同步波形与接缝示波器边界、实时交叉淡化曲线 + 可折叠精细调节（±1/±10 ms，最长 `1200 ms`） | 多轨波形时间轴与可编辑交叉淡化曲线（无首尾接缝实时相位叠加） | 终端命令行工作流（无示波器接缝编辑器） | 波形时间轴（无实时接缝相位叠加） |
 | **视频直出音频** | 原生 `symphonia`（含 `symphonia-opus`）+ WMF（Windows）/ CoreAudio `afconvert`（macOS）+ 可选 `ffmpeg` | 通过 FFmpeg / VLC / 系统媒体后端解码音视频 | 偏重音频的 CLI（依赖外部解码后端） | 多数视频容器需额外安装 FFmpeg 库 |
 | **播放与导出** | 无缝 WASAPI / CoreAudio / ALSA（`cpal`），`16/24/32-bit float` WAV + `smpl`+`ICMT`（`LOOPSTART`）标签 + 拆分 `前奏 + 循环` | 完整多轨 DAW 播放与多格式渲染导出（WAV/FLAC/MP3/OGG + cue/区域标记） | 通过 Python 音频库进行预览与导出 | 完整多轨编辑与多格式导出 |
@@ -83,9 +83,7 @@ flowchart LR
 - **整曲无缝循环模式（Full-Track Loop）**
   - 提供两种纯 Rust 模式：**Edge wrap**（自动裁剪首尾静音、优选衔接时长、相位对齐双频段交叉淡化，并支持可选 `±2.5%` 微速吸附）与 **Reverb tail**（将尾音叠回曲首并 100% 保留原始曲长）。
 - **双轨 DJ 过渡模式（`A → B`）**
-  - 自动发现段落出/入点、Camelot 调性兼容评分、节拍锁定平滑变速，并提供 4 种 DJ 过渡风格（**Bass Swap**、**Smooth**、**Filter Sweep**、**Echo Out**）。
-- **双轨完整混音模式（`A + B` Mashup）**
-  - 节拍同步的和声/节奏/频谱混搭评分、纯 Rust 相位锁定变速与变调、纯 DSP 人声/伴奏雕刻与动态闪避，以及 ITU-R BS.1770-4 LUFS 响度匹配与真峰值限制。
+  - 灵感源自 Spotify Mix 的双轨过渡工作区：自动发现段落出/入点、可拖拽 Cue Out/In 标记、2/4/8/16 小节重叠、Camelot 调性兼容评分、节拍锁定平滑变速、ITU-R BS.1770-4 LUFS 响度匹配与真峰值限制，以及 4 种 DJ 过渡风格（**Bass Swap**、**Smooth**、**Filter Sweep**、**Echo Out**）。
 - **交互式波形编辑器与实时接缝检查器**
   - High-DPI Canvas 波形视图，支持滚轮缩放、水平平移、时间标尺与自适应节拍网格叠加。
   - 带区域标注（**循环结尾**、**循环开头**、**拼接波形**）的实时接缝检查器示波器，同步绘制交叉淡化曲线并显示单一综合品质徽标（**无缝** / **良好** / **较粗糙**）。
@@ -152,7 +150,7 @@ src-tauri/src/
 ├── decode/             # Symphonia + Opus、Windows Media Foundation、macOS afconvert、ffmpeg 与子进程防护
 ├── playback/           # 独立 WASAPI / CoreAudio / ALSA 音频线程（cpal）、无锁状态同步、无缝循环
 ├── runtime.rs          # AppState、取消槽、解码任务追踪与优雅退出
-├── commands/           # 轻量 Tauri v2 IPC 命令处理器（循环、整曲、过渡与混音）
+├── commands/           # 轻量 Tauri v2 IPC 命令处理器（循环、整曲与过渡）
 ├── lib.rs              # Tauri 构建器、窗口生命周期与跨文件 Rust/TS 契约校验
 └── main.rs             # 桌面端程序入口
 
@@ -162,7 +160,7 @@ src-wasm/
 
 src/
 ├── api/                # 类型化 Tauri IPC 桥接、结构化错误解析与系统原生文件对话框
-├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, ExportControls, TrimModal, ShortcutsDialog, TitleBar（含 DOM 测试）
+├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, StudioWorkspaces, TransitionWorkspace, MixDeckPanel, MixSidebarShell, TransportBar, ExportControls, TrimModal, ShortcutsDialog, TitleBar（含 DOM 测试）
 ├── lib/
 │   ├── i18n/           # 模块化 8 语言词典（en, ru, zh, ja, ko, hi, es, de）+ 键值一致性测试
 │   └── ...             # 会话/主题 Hook、分析辅助函数、Canvas/DOM 工具与单元测试

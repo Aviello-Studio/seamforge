@@ -46,9 +46,8 @@ flowchart LR
 - **보컬 절단 방지.** 다단계 SVAD 감지기(서브베이스 면역 사이드 추정 + HNR 피치 + ΔMFCC 궤적 + 자음 마스크)가 가사 단어 중간에서 끊기지 않도록 보호하며, 위험한 후보는 UI에서 **보컬 절단 위험** 경고로 알려줍니다.
 - **위상 정합 이음새.** 스테레오 위상 정렬을 동반한 양쪽 경계 공동 미세 조정과, 저역대(<150 Hz)를 일정 이득(constant-gain) 경로로 유지해 저음 튐을 방지하는 듀얼 밴드 등전력(equal-power) 크로스페이드를 제공합니다.
 - **전체 트랙 심리스 루프 모드.** 순수 Rust DSP 기반 **Edge wrap**(앞뒤 무음 트리밍, 최적 랩 구간 매칭, 위상 정합 듀얼 밴드 크로스페이드, 선택적 `±2.5%` 미세 템포 스냅)과 **Reverb tail**(원본 길이를 100% 유지하며 잔향을 트랙 시작부에 폴드백) 두 가지 모드를 제공합니다.
-- **2트랙 DJ 트랜지션(`A → B`).** 아웃트로/드롭 큐 자동 탐색, Camelot 키 호환성 평가, 비트 동기화 템포 램프, 4가지 DJ 스타일(**Bass Swap**, **Smooth**, **Filter Sweep**, **Echo Out**)을 지원합니다.
-- **2트랙 풀 매시업(`A + B`).** 비트 동기화 화성·리듬·스펙트럼 매시업 적합도 분석, 순수 Rust 위상 잠금 타임스트레치/피치시프트, 순수 DSP 보컬/반주 분리 및 다이내믹 보컬 더킹, ITU-R BS.1770-4 LUFS 라우드니스 매칭 및 트루피크 리미터를 탑재했습니다.
-- **플랫 분할 화면 스튜디오 UI.** 상단 모드 전환기(**Loop**, **Transition**, **Mashup**) 및 루프 사이드바의 **Section / Full track** 범위 전환, 파형 편집기와 실시간 이음새 오실로스코프의 파랑/호박색 경계 매칭, 컴팩트한 후보 목록, WCAG 2.2 AA 접근성, 8개 내장 UI 언어(`EN`, `RU`, `ZH`, `JA`, `KO`, `HI`, `ES`, `DE`)를 제공합니다.
+- **2트랙 DJ 트랜지션(`A → B`).** Spotify Mix에서 영감을 받은 트랜지션 작업 공간: 아웃트로/드롭 큐 자동 탐색, 드래그 가능한 Cue Out/In 마커, 2/4/8/16마디 오버랩, Camelot 키 호환성 평가, 비트 동기화 템포 램프, ITU-R BS.1770-4 LUFS 라우드니스 매칭 및 트루피크 리미터, 4가지 DJ 스타일(**Bass Swap**, **Smooth**, **Filter Sweep**, **Echo Out**)을 지원합니다.
+- **플랫 분할 화면 스튜디오 UI.** 상단 모드 전환기(**Loop**, **Transition**) 및 루프 사이드바의 **Section / Full track** 범위 전환, 파형 편집기와 실시간 이음새 오실로스코프의 파랑/호박색 경계 매칭, 컴팩트한 후보 목록, WCAG 2.2 AA 접근성, 8개 내장 UI 언어(`EN`, `RU`, `ZH`, `JA`, `KO`, `HI`, `ES`, `DE`)를 제공합니다.
 - **실시간 오디오 엔진.** 락프리 상태 게시, 갭리스 루프 재생, 4 ms 클릭 방지 스무딩, 실시간 콜백 외부 버퍼 회수를 갖춘 전용 `cpal` 출력 스레드로 동작합니다.
 - **단계별 디코딩.** `symphonia`(+ Opus) → 플랫폼 디코더(Windows Media Foundation / macOS `afconvert`) → 선택적 시스템 `ffmpeg` 순으로 리샘플링 없이 파일의 원본 샘플레이트 그대로 디코딩합니다.
 
@@ -57,9 +56,9 @@ flowchart LR
 현재 버전에서 미리 알아두면 좋은 범위와 한계입니다:
 
 - **WAV 내보내기 전용** (16/24/32-bit). MP3/FLAC/OGG 인코딩은 지원하지 않습니다.
-- **범용 DAW가 아닙니다.** 심리스 루프, 전체 트랙 루프, 2트랙 DJ 트랜지션, 2트랙 매시업에 특화되어 있으며 임의의 멀티트랙 타임라인, VST 플러그인 체인, MIDI 시퀀싱은 제공하지 않습니다.
+- **범용 DAW가 아닙니다.** 심리스 루프, 전체 트랙 루프, 2트랙 DJ 트랜지션에 특화되어 있으며 임의의 멀티트랙 타임라인, VST 플러그인 체인, MIDI 시퀀싱은 제공하지 않습니다.
 - **휴리스틱 기반 탐지.** 최대 8개의 정렬된 후보를 제안하므로 내보내기 전 항상 이음새를 직접 들어보는 것을 권장합니다. 극단적인 루바토나 성긴 앰비언트는 비트 그리드 대신 유형 게이팅에 의존합니다.
-- **고전 DSP 비트 트래킹 및 분리** (Ellis DP, HPSS, REPET-SIM). 라이선스 단순성, 경량 바이너리, 오프라인 결정론을 위해 신경망 대신 고전 DSP 방식을 의도적으로 채택했습니다.
+- **고전 DSP 비트 트래킹 및 하모닉/퍼커시브 분석** (Ellis DP, HPSS). 라이선스 단순성, 경량 바이너리, 오프라인 결정론을 위해 신경망 대신 고전 DSP 방식을 의도적으로 채택했습니다.
 - **비디오 디코딩**은 플랫폼 코덱에 의존하며, 희귀 컨테이너는 시스템 `ffmpeg`가 필요할 수 있습니다.
 - **단일 트랙 및 2트랙 스튜디오 워크플로.** 일괄 처리나 프로젝트 파일 저장 기능은 아직 제공하지 않습니다.
 - WebAssembly 엔진(`src-wasm`)은 CI에서 함께 검증되며, 웹 빌드는 이 저장소와 별도로 배포됩니다.
@@ -105,7 +104,7 @@ src-tauri/src/
 ├── decode/             # Symphonia + Opus, Windows Media Foundation, macOS afconvert, ffmpeg 및 서브프로세스 보호
 ├── playback/           # 전용 실시간 오디오 스레드 (cpal), 락프리 상태 동기화, 갭리스 루프
 ├── runtime.rs          # AppState, 분석 취소 슬롯, 디코드 워커 추적 및 안전한 종료
-├── commands/           # 경량 Tauri v2 IPC 커맨드 핸들러 (루프, 전체 트랙, 트랜지션, 매시업)
+├── commands/           # 경량 Tauri v2 IPC 커맨드 핸들러 (루프, 전체 트랙, 트랜지션)
 ├── lib.rs              # Tauri 빌더, 창 수명 주기 및 Rust/TS IPC 계약 교차 검증
 └── main.rs             # 데스크톱 진입점
 
@@ -115,7 +114,7 @@ src-wasm/
 
 src/
 ├── api/                # 타입 안전 Tauri IPC 브리지, 구조화 오류 파서 및 네이티브 파일 대화상자
-├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, ExportControls, TrimModal, ShortcutsDialog, TitleBar (+ DOM 테스트)
+├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, StudioWorkspaces, TransitionWorkspace, MixDeckPanel, MixSidebarShell, TransportBar, ExportControls, TrimModal, ShortcutsDialog, TitleBar (+ DOM 테스트)
 ├── lib/
 │   ├── i18n/           # 모듈형 8개 언어 사전 (en, ru, zh, ja, ko, hi, es, de) + 키 일치성 테스트
 │   └── ...             # 세션, 트랜스포트, 단축키 및 상태 훅, 분석 헬퍼, Canvas/DOM 유틸리티 및 테스트

@@ -67,11 +67,6 @@ export function ensureModalityListeners(): void {
   )
 }
 
-export function getInteractionModality(): InteractionModality {
-  ensureModalityListeners()
-  return interactionModality
-}
-
 export function resetInteractionModalityForTests(modality: InteractionModality = 'keyboard'): void {
   ensureModalityListeners()
   interactionModality = modality
@@ -180,8 +175,11 @@ export function useElementSize(ref: RefObject<HTMLElement | null>): ElementSize 
 
 export function useRafCoalesced(callback: () => void): () => void {
   const callbackRef = useRef(callback)
-  callbackRef.current = callback
   const rafIdRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    callbackRef.current = callback
+  }, [callback])
 
   const cancel = useCallback(() => {
     if (rafIdRef.current !== null) {
@@ -228,7 +226,10 @@ export function useModalFocusTrap(
   const { initialFocusRef, active = true, restoreFocus = true } = options
   const initializedRef = useRef(false)
   const restoreFocusRef = useRef(restoreFocus)
-  restoreFocusRef.current = restoreFocus
+
+  useEffect(() => {
+    restoreFocusRef.current = restoreFocus
+  }, [restoreFocus])
 
   // Save prior focus on mount and restore on unmount only when navigated by keyboard,
   // so mouse clicks on toolbar buttons (like Open) never trap subsequent Space playback.

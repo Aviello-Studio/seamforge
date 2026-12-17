@@ -77,6 +77,10 @@ impl AudioData {
     }
 
     pub fn summary(&self, max_buckets: usize) -> AudioSummary {
+        self.summary_with_peaks(compute_waveform_peaks(&self.channels, max_buckets))
+    }
+
+    pub fn summary_with_peaks(&self, peaks: Vec<[f32; 2]>) -> AudioSummary {
         AudioSummary {
             file_name: self.file_name.clone(),
             file_path: self.file_path.clone(),
@@ -85,7 +89,7 @@ impl AudioData {
             duration: self.duration,
             bit_depth: self.bit_depth,
             format_label: self.format_label.clone(),
-            peaks: compute_waveform_peaks(&self.channels, max_buckets),
+            peaks,
         }
     }
 
@@ -230,6 +234,7 @@ pub fn trim_audio(data: &AudioData, start_sec: f64, end_sec: f64) -> Result<Audi
     Ok(trim_audio_slice(data, start_idx, end_idx))
 }
 
+#[cfg(test)]
 pub fn trim_and_summarize(
     source: &AudioData,
     start_sec: f64,

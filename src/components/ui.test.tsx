@@ -6,20 +6,16 @@ import type {
   AudioSummary,
   ExportMode,
   LoopCandidate,
-  MashupAnalysisResult,
-  MashupPreviewData,
-  MashupRenderParams,
   TransitionAnalysisResult,
   TransitionPreviewData,
   WavFormat,
 } from '../api/types'
 import { computeCrossfadeGuideGain } from '../lib/analysis'
 import { isMacPlatform } from '../lib/dom'
-import { I18nProvider } from '../lib/i18n'
+import { I18nProvider, preloadLocale, useI18n } from '../lib/i18n'
 import { createPlayheadStore } from '../lib/playheadStore'
 import { CandidateSidebar } from './CandidateSidebar'
 import { ConfirmDialog } from './ConfirmDialog'
-import { MashupWorkspace } from './MashupWorkspace'
 import { SeamInspector } from './SeamInspector'
 import { ShortcutsDialog } from './ShortcutsDialog'
 import { TitleBar } from './TitleBar'
@@ -114,7 +110,8 @@ describe('ShortcutsDialog SSR smoke', () => {
     expect(html).toContain('aria-modal="true"')
   })
 
-  it('renders Russian shortcut descriptions', () => {
+  it('renders Russian shortcut descriptions', async () => {
+    await preloadLocale('ru')
     const html = renderToStaticMarkup(
       <I18nProvider initialLocale="ru">
         <ShortcutsDialog onClose={vi.fn()} />
@@ -724,7 +721,7 @@ describe('WaveformCanvas panbar keyboard navigation and ConfirmDialog non-danger
   })
 })
 
-describe('Studio Mode, Full-Track Loop, TransitionWorkspace & MashupWorkspace SSR smoke', () => {
+describe('Studio Mode, Full-Track Loop & TransitionWorkspace SSR and interaction tests', () => {
   const SAMPLE_AUDIO_B: AudioSummary = {
     ...SAMPLE_AUDIO,
     fileName: 'neon-horizon.wav',
@@ -741,8 +738,8 @@ describe('Studio Mode, Full-Track Loop, TransitionWorkspace & MashupWorkspace SS
     recommendedPitchShiftB: 0,
     durationASec: 24.0,
     durationBSec: 32.0,
-    beatTimesA: [0.5, 1.0],
-    beatTimesB: [0.5, 1.0],
+    beatTimesA: Array.from({ length: 48 }, (_, i) => i * 0.5),
+    beatTimesB: Array.from({ length: 64 }, (_, i) => i * 0.5),
     candidates: [
       {
         id: 1,
@@ -768,65 +765,13 @@ describe('Studio Mode, Full-Track Loop, TransitionWorkspace & MashupWorkspace SS
     curveBLow: [0, 0.5, 1],
     curveAMidHigh: [1, 0.6, 0],
     curveBMidHigh: [0, 0.4, 1],
-    transitionStartSec: 10.26,
-    transitionEndSec: 18.0,
+    transitionStartSec: 18.0,
+    transitionEndSec: 24.0,
     totalDurationSec: 46.0,
     loudnessGainBDb: -0.8,
   }
 
-  const SAMPLE_MASHUP_ANALYSIS: MashupAnalysisResult = {
-    bpmA: 124.0,
-    bpmB: 122.0,
-    keyA: { tonic: 9, mode: 'minor', label: 'Am', camelot: '8A', confidence: 0.9 },
-    keyB: { tonic: 4, mode: 'minor', label: 'Em', camelot: '9A', confidence: 0.88 },
-    camelotDistance: 1,
-    durationASec: 24.0,
-    durationBSec: 32.0,
-    candidates: [
-      {
-        id: 1,
-        role: 'aBeatBVocal',
-        targetBpm: 123.0,
-        speedRatioA: 0.99,
-        speedRatioB: 1.01,
-        pitchShiftA: 0,
-        pitchShiftB: 0,
-        offsetBSec: 1.95,
-        offsetBarsB: 1,
-        mashability: 89,
-        harmonicScore: 0.94,
-        rhythmScore: 0.92,
-        spectralBalance: 0.88,
-        vocalClashRisk: 0.15,
-      },
-    ],
-  }
-
-  const SAMPLE_MASHUP_PARAMS: MashupRenderParams = {
-    role: 'aBeatBVocal',
-    targetBpm: 123.0,
-    bpmA: 124.0,
-    bpmB: 122.0,
-    pitchShiftA: 0,
-    pitchShiftB: 0,
-    offsetBSec: 1.95,
-    balance: 0.5,
-    separationStrength: 0.75,
-    duckingDb: 4.5,
-    bassSource: 'auto',
-  }
-
-  const SAMPLE_MASHUP_PREVIEW: MashupPreviewData = {
-    energyA: [0.6, 0.7, 0.65],
-    energyB: [0.5, 0.6, 0.55],
-    duckingCurve: [0.9, 0.6, 0.85],
-    totalDurationSec: 24.0,
-    effectiveBpm: 123.0,
-    loudnessGainADb: 0.0,
-    loudnessGainBDb: -1.2,
-  }
-
-  it('renders TitleBar mode switcher and CandidateSidebar Full-Track controls', () => {
+  it('renders TitleBar mode switcher (Loop & Transition only) and CandidateSidebar Full-Track controls', () => {
     const titleHtml = renderToStaticMarkup(
       <I18nProvider initialLocale="en">
         <TitleBar
@@ -841,7 +786,7 @@ describe('Studio Mode, Full-Track Loop, TransitionWorkspace & MashupWorkspace SS
     )
     expect(titleHtml).toContain('Loop')
     expect(titleHtml).toContain('Transition')
-    expect(titleHtml).toContain('Mashup')
+    expect(titleHtml).not.toContain('Mashup')
     expect(titleHtml).toContain('aria-label="Studio mode"')
 
     const fullTrackHtml = renderToStaticMarkup(
@@ -877,12 +822,14 @@ describe('Studio Mode, Full-Track Loop, TransitionWorkspace & MashupWorkspace SS
     expect(fullTrackHtml).toContain('Analyze full track')
   })
 
-  it('renders TransitionWorkspace with Track B empty card and with loaded dual decks + candidates', () => {
+  it('renders TransitionWorkspace with Spotify-Mix presets, 2/4/8/16 bars, BPM/Camelot header badge, and Cue nudge controls', () => {
+    const playheadStore = createPlayheadStore(0, 0)
     const emptyHtml = renderToStaticMarkup(
       <I18nProvider initialLocale="en">
         <TransitionWorkspace
           audioA={SAMPLE_AUDIO}
           audioB={null}
+          isLoadingTrackA={false}
           isLoadingTrackB={false}
           trackBError={null}
           config={{
@@ -900,8 +847,12 @@ describe('Studio Mode, Full-Track Loop, TransitionWorkspace & MashupWorkspace SS
           rendering={false}
           progress={0}
           progressStage=""
+          playheadStore={playheadStore}
+          onSeek={vi.fn()}
+          onLoadTrackA={vi.fn()}
           onLoadTrackB={vi.fn()}
           onClearTrackB={vi.fn()}
+          onSwapTracks={vi.fn()}
           onAnalyze={vi.fn()}
           onCancelAnalysis={vi.fn()}
           onSelectCandidate={vi.fn()}
@@ -915,12 +866,14 @@ describe('Studio Mode, Full-Track Loop, TransitionWorkspace & MashupWorkspace SS
     )
     expect(emptyHtml).toContain('Open Track B')
     expect(emptyHtml).toContain('Find transitions')
+    expect(emptyHtml).toContain('Replace Track A')
 
     const loadedHtml = renderToStaticMarkup(
       <I18nProvider initialLocale="en">
         <TransitionWorkspace
           audioA={SAMPLE_AUDIO}
           audioB={SAMPLE_AUDIO_B}
+          isLoadingTrackA={false}
           isLoadingTrackB={false}
           trackBError={null}
           config={{
@@ -932,14 +885,20 @@ describe('Studio Mode, Full-Track Loop, TransitionWorkspace & MashupWorkspace SS
           }}
           analysis={SAMPLE_TRANSITION_ANALYSIS}
           selectedId={1}
+          exitASec={18.0}
+          entryBSec={4.0}
           pitchShiftB={0}
           preview={SAMPLE_TRANSITION_PREVIEW}
           analyzing={false}
           rendering={false}
           progress={0}
           progressStage=""
+          playheadStore={playheadStore}
+          onSeek={vi.fn()}
+          onLoadTrackA={vi.fn()}
           onLoadTrackB={vi.fn()}
           onClearTrackB={vi.fn()}
+          onSwapTracks={vi.fn()}
           onAnalyze={vi.fn()}
           onCancelAnalysis={vi.fn()}
           onSelectCandidate={vi.fn()}
@@ -952,49 +911,214 @@ describe('Studio Mode, Full-Track Loop, TransitionWorkspace & MashupWorkspace SS
       </I18nProvider>,
     )
     expect(loadedHtml).toContain('neon-horizon.wav')
-    expect(loadedHtml).toContain('Bass swap')
-    expect(loadedHtml).toContain('Filter sweep')
-    expect(loadedHtml).toContain('Echo out')
+    expect(loadedHtml).toContain('Blend')
+    expect(loadedHtml).toContain('Fade')
+    expect(loadedHtml).toContain('Rise')
+    expect(loadedHtml).toContain('Echo')
+    expect(loadedHtml).toContain('124 BPM · 8A → 126 BPM · 8A')
     expect(loadedHtml).toContain('124.0 BPM · Am (8A)')
     expect(loadedHtml).toContain('91%')
     expect(loadedHtml).toContain('8 bars')
     expect(loadedHtml).toContain('Vocal space')
+    expect(loadedHtml).toContain('Replace Track A')
+    expect(loadedHtml).toContain('Replace Track B')
+    expect(loadedHtml).toContain('Swap A ↔ B')
+    expect(loadedHtml).toContain('aria-label="Track A cue-out point"')
+    expect(loadedHtml).toContain('aria-label="Track B cue-in point"')
+    expect(loadedHtml).toContain('mix-deck-overlay')
+    expect(loadedHtml).toContain('is-seekable')
   })
 
-  it('renders MashupWorkspace with role presets, BPM, key steppers, bass source, sliders, and ranked candidates', () => {
-    const html = renderToStaticMarkup(
+  it('supports dragging Deck A cue-out handle with beat snapping while keeping click-to-seek elsewhere', () => {
+    const playheadStore = createPlayheadStore(0, 0)
+    const onSeek = vi.fn()
+    const onPreviewExitA = vi.fn()
+    const onCommitExitA = vi.fn()
+
+    render(
       <I18nProvider initialLocale="en">
-        <MashupWorkspace
+        <TransitionWorkspace
           audioA={SAMPLE_AUDIO}
           audioB={SAMPLE_AUDIO_B}
+          isLoadingTrackA={false}
           isLoadingTrackB={false}
           trackBError={null}
-          analysis={SAMPLE_MASHUP_ANALYSIS}
+          config={{
+            style: 'eqBassSwap',
+            overlapBars: 8,
+            enableKeyMatch: true,
+            enableTempoRamp: true,
+            maxTempoStretchPct: 8,
+          }}
+          analysis={SAMPLE_TRANSITION_ANALYSIS}
           selectedId={1}
-          params={SAMPLE_MASHUP_PARAMS}
-          preview={SAMPLE_MASHUP_PREVIEW}
+          exitASec={18.0}
+          entryBSec={4.0}
+          pitchShiftB={0}
+          preview={SAMPLE_TRANSITION_PREVIEW}
           analyzing={false}
           rendering={false}
           progress={0}
           progressStage=""
+          playheadStore={playheadStore}
+          onSeek={onSeek}
+          onLoadTrackA={vi.fn()}
           onLoadTrackB={vi.fn()}
           onClearTrackB={vi.fn()}
+          onSwapTracks={vi.fn()}
           onAnalyze={vi.fn()}
           onCancelAnalysis={vi.fn()}
           onSelectCandidate={vi.fn()}
-          onUpdateParams={vi.fn()}
-          onCommitParams={vi.fn()}
-          onChangeBassSource={vi.fn()}
+          onPreviewExitA={onPreviewExitA}
+          onCommitExitA={onCommitExitA}
+          onChangeStyle={vi.fn()}
+          onChangeOverlapBars={vi.fn()}
+          onToggleKeyMatch={vi.fn()}
+          onToggleTempoRamp={vi.fn()}
+          onChangePitchB={vi.fn()}
         />
       </I18nProvider>,
     )
-    expect(html).toContain('A Beat + B Vocal')
-    expect(html).toContain('B Beat + A Vocal')
-    expect(html).toContain('Blend')
-    expect(html).toContain('Target BPM')
-    expect(html).toContain('Mix balance')
-    expect(html).toContain('Vocal ducking')
-    expect(html).toContain('89%')
-    expect(html).toContain('123.0 BPM')
+
+    const deckACanvas = screen.getByRole('img', { name: 'Track A waveform with exit point' })
+    const deckAWrap = deckACanvas.parentElement as HTMLDivElement
+    Object.defineProperty(deckAWrap, 'getBoundingClientRect', {
+      value: () => ({
+        left: 0,
+        top: 0,
+        right: 260,
+        bottom: 80,
+        width: 260,
+        height: 80,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }),
+    })
+    deckAWrap.setPointerCapture = vi.fn()
+    deckAWrap.releasePointerCapture = vi.fn()
+    deckAWrap.hasPointerCapture = vi.fn(() => true)
+
+    // padX = 10, plotW = 240, duration = 24 s => 10 px per second.
+    // Marker is at 18 s => x = 10 + 180 = 190 px.
+    // Click far away at x = 60 px (5 s) => seeks without dragging cue!
+    fireEvent.pointerDown(deckAWrap, { button: 0, pointerId: 1, clientX: 60, clientY: 40 })
+    fireEvent.pointerUp(deckAWrap, { button: 0, pointerId: 1, clientX: 60, clientY: 40 })
+    expect(onSeek).toHaveBeenCalledWith(5)
+    expect(onCommitExitA).not.toHaveBeenCalled()
+
+    // Grab near marker at x = 192 px, drag to x = 153 px (~14.1 s -> snaps to 14.0 s beat), release => commits once!
+    onSeek.mockClear()
+    fireEvent.pointerDown(deckAWrap, { button: 0, pointerId: 2, clientX: 192, clientY: 40 })
+    fireEvent.pointerMove(deckAWrap, {
+      button: 0,
+      buttons: 1,
+      pointerId: 2,
+      pointerType: 'mouse',
+      clientX: 153,
+      clientY: 40,
+    })
+    fireEvent.pointerUp(deckAWrap, { button: 0, pointerId: 2, clientX: 153, clientY: 40 })
+    expect(onSeek).not.toHaveBeenCalled()
+    expect(onPreviewExitA).toHaveBeenCalledWith(14)
+    expect(onCommitExitA).toHaveBeenCalledTimes(1)
+    expect(onCommitExitA).toHaveBeenCalledWith(14)
+  })
+
+  it('switches locales dynamically in I18nProvider and coalesces waveform handle drags via rAF with synchronous pointerup flush', async () => {
+    function LocaleProbe() {
+      const { locale, setLocale, t } = useI18n()
+      return (
+        <div>
+          <span data-testid="locale-code">{locale}</span>
+          <span data-testid="locale-title">{t.helpDialogTitle}</span>
+          <button type="button" onClick={() => setLocale('de')}>
+            Switch DE
+          </button>
+        </div>
+      )
+    }
+
+    render(
+      <I18nProvider initialLocale="en">
+        <LocaleProbe />
+      </I18nProvider>,
+    )
+    expect(screen.getByTestId('locale-title').textContent).toBe('Keyboard shortcuts')
+    fireEvent.click(screen.getByRole('button', { name: 'Switch DE' }))
+    expect(await screen.findByText('Tastaturkürzel')).toBeTruthy()
+    expect(screen.getByTestId('locale-code').textContent).toBe('de')
+
+    cleanup()
+
+    const onChangeBounds = vi.fn()
+    const onCommitBounds = vi.fn()
+    const playheadStore = createPlayheadStore(0, 0)
+    const rafQueue: FrameRequestCallback[] = []
+    const rafSpy = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((cb: FrameRequestCallback) => {
+        rafQueue.push(cb)
+        return rafQueue.length
+      })
+    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => undefined)
+
+    try {
+      const { container } = render(
+        <I18nProvider initialLocale="en">
+          <WaveformCanvas
+            peaks={[
+              [-0.5, 0.5],
+              [-0.4, 0.4],
+            ]}
+            duration={20}
+            start={2}
+            end={10}
+            crossfadeMs={40}
+            playheadStore={playheadStore}
+            beatTimes={[]}
+            regime="metered"
+            showBeats={false}
+            onChangeBounds={onChangeBounds}
+            onCommitBounds={onCommitBounds}
+            onSeek={vi.fn()}
+            onToggleBeats={vi.fn()}
+          />
+        </I18nProvider>,
+      )
+
+      const stage = container.querySelector('.waveform-stage') as HTMLDivElement
+      vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+        x: 0,
+        y: 0,
+        left: 0,
+        top: 0,
+        right: 424,
+        bottom: 240,
+        width: 424,
+        height: 240,
+        toJSON: () => ({}),
+      } as DOMRect)
+      stage.setPointerCapture = vi.fn()
+      stage.hasPointerCapture = vi.fn(() => true)
+      stage.releasePointerCapture = vi.fn()
+
+      // 424 px wide minus 24 px padding => 400 px for 20 s (20 px/s). Start handle at 2 s => x = 52 px.
+      fireEvent.pointerDown(stage, { button: 0, pointerId: 1, clientX: 52, clientY: 80 })
+      fireEvent.pointerMove(stage, { pointerId: 1, clientX: 72, clientY: 80 })
+      fireEvent.pointerMove(stage, { pointerId: 1, clientX: 92, clientY: 80 })
+      fireEvent.pointerMove(stage, { pointerId: 1, clientX: 112, clientY: 80 })
+
+      // All 3 rapid pointermove events are coalesced before the animation frame fires.
+      expect(onChangeBounds).not.toHaveBeenCalled()
+
+      // pointerup cancels pending rAF and commits the final position (x = 112 -> 5 s) synchronously.
+      fireEvent.pointerUp(stage, { pointerId: 1, clientX: 112, clientY: 80 })
+      expect(onCommitBounds).toHaveBeenCalledTimes(1)
+      expect(onCommitBounds).toHaveBeenCalledWith(5, 10)
+    } finally {
+      rafSpy.mockRestore()
+      cancelSpy.mockRestore()
+    }
   })
 })

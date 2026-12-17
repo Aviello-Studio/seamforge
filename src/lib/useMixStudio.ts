@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   cancelAnalysis,
   clearSecondaryAudio,
@@ -8,15 +8,15 @@ import {
   parseBackendError,
   pausePlayback,
   pickAudioFile,
+  swapTracks,
 } from '../api/backend'
-import type { AnalysisStageKey, AudioSummary, FullLoopStrategy, LoopScope } from '../api/types'
+import type { AnalysisStageKey, AudioSummary } from '../api/types'
 import { useI18n } from './i18n'
 import type { PlayheadStore } from './playheadStore'
 import { createRequestSeq } from './requestSeq'
-import { useMashupStudio } from './useMashupStudio'
 import { useTransitionStudio } from './useTransitionStudio'
 
-export type StudioMode = 'loop' | 'transition' | 'mashup'
+export type StudioMode = 'loop' | 'transition'
 
 export interface UseMixStudioOptions {
   audio: AudioSummary | null
@@ -26,6 +26,7 @@ export interface UseMixStudioOptions {
   playLoopFrom: (fromSec: number) => Promise<boolean>
   resyncLoopOnReturn: () => Promise<boolean>
   cancelLoopWork: () => Promise<boolean>
+  onPrimaryTrackSwapped?: (nextAudio: AudioSummary) => void
   setStatus: (next: string | ((prev: string) => string)) => void
   flashStatus: (text: string, durationMs: number) => void
 }
@@ -38,16 +39,12 @@ export function useMixStudio({
   playLoopFrom,
   resyncLoopOnReturn,
   cancelLoopWork,
+  onPrimaryTrackSwapped,
   setStatus,
   flashStatus,
 }: UseMixStudioOptions) {
   const { t } = useI18n()
   const [studioMode, setStudioModeState] = useState<StudioMode>('loop')
-  const [loopScope, setLoopScope] = useState<LoopScope>('section')
-  const [fullLoopStrategy, setFullLoopStrategy] = useState<FullLoopStrategy>('edgeWrap')
-  const [fullLoopMicroStretch, setFullLoopMicroStretch] = useState(true)
-  const [fullLoopTailMs, setFullLoopTailMs] = useState(250)
-  const [fullLoopMicroStretchRatio, setFullLoopMicroStretchRatio] = useState(1.0)
 
   const [secondaryAudio, setSecondaryAudio] = useState<AudioSummary | null>(null)
   const [isLoadingSecondary, setIsLoadingSecondary] = useState(false)
@@ -57,9 +54,12 @@ export function useMixStudio({
 
   const [secondarySeq] = useState(createRequestSeq)
   const [modeSeq] = useState(createRequestSeq)
+  const swappingRef = useRef(false)
   const lastCommittedModeRef = useRef<StudioMode | null>('loop')
   const labelsRef = useRef(t)
-  labelsRef.current = t
+  useLayoutEffect(() => {
+    labelsRef.current = t
+  }, [t])
 
   const onStartProgress = useCallback((stage: AnalysisStageKey) => {
     setMixProgress(0.03)
@@ -79,10 +79,6 @@ export function useMixStudio({
     lastCommittedModeRef.current = 'transition'
   }, [])
 
-  const markMashupCommitted = useCallback(() => {
-    lastCommittedModeRef.current = 'mashup'
-  }, [])
-
   const transition = useTransitionStudio({
     audio,
     secondaryAudio,
@@ -97,20 +93,7 @@ export function useMixStudio({
     flashStatus,
   })
 
-  const mashup = useMashupStudio({
-    audio,
-    secondaryAudio,
-    playheadStore,
-    resetTransport,
-    bumpSeekSeq,
-    onCommitted: markMashupCommitted,
-    onStartProgress,
-    onEndProgress,
-    setStatus,
-    flashStatus,
-  })
-
-  const mixBusy = transition.analyzing || mashup.analyzing
+  const mixBusy = transition.analyzing
   useEffect(() => {
     if (!mixBusy) return
     let active = true
@@ -133,9 +116,8 @@ export function useMixStudio({
 
   const resetMixResults = useCallback(() => {
     transition.reset()
-    mashup.reset()
     onEndProgress()
-  }, [mashup.reset, onEndProgress, transition.reset])
+  }, [onEndProgress, transition.reset])
 
   const handleResetOnProjectClear = useCallback(() => {
     modeSeq.invalidate()
@@ -145,16 +127,11 @@ export function useMixStudio({
     setIsLoadingSecondary(false)
     setSecondaryLoadError(null)
     setStudioModeState('loop')
-    setLoopScope('section')
-    setFullLoopTailMs(250)
-    setFullLoopMicroStretchRatio(1.0)
     lastCommittedModeRef.current = null
   }, [modeSeq, resetMixResults, secondarySeq])
 
   const handleResetOnPrimaryTrackReplaced = useCallback(() => {
     resetMixResults()
-    setFullLoopTailMs(250)
-    setFullLoopMicroStretchRatio(1.0)
     lastCommittedModeRef.current = null
   }, [resetMixResults])
 
@@ -162,12 +139,10 @@ export function useMixStudio({
     async (nextMode: StudioMode) => {
       if (nextMode === studioMode) return
       const seq = modeSeq.next()
-      const hadMixAnalysis = transition.analyzing || mashup.analyzing
-      const hadPendingMix = transition.rendering || mashup.rendering || mashup.isPending()
+      const hadMixAnalysis = transition.analyzing
+      const hadPendingMix = transition.rendering
       transition.cancelLocal()
-      mashup.cancelLocal()
       transition.cancelPendingRender()
-      mashup.cancelPendingRender()
       onEndProgress()
       const hadPendingLoop = await cancelLoopWork()
       if (hadPendingLoop || hadPendingMix) {
@@ -187,19 +162,11 @@ export function useMixStudio({
         }
       } else if (nextMode === 'transition' && lastCommittedModeRef.current !== 'transition') {
         transition.reRenderLast()
-      } else if (nextMode === 'mashup' && lastCommittedModeRef.current !== 'mashup') {
-        mashup.reRenderLast()
       }
     },
     [
       audio,
       cancelLoopWork,
-      mashup.analyzing,
-      mashup.cancelLocal,
-      mashup.cancelPendingRender,
-      mashup.isPending,
-      mashup.reRenderLast,
-      mashup.rendering,
       modeSeq,
       onEndProgress,
       resetTransport,
@@ -278,9 +245,44 @@ export function useMixStudio({
     setSecondaryLoadError(null)
   }, [resetMixResults, resetTransport, secondarySeq, setStatus])
 
+  const handleSwapTracks = useCallback(async () => {
+    if (!audio || !secondaryAudio || isLoadingSecondary || swappingRef.current) return
+    swappingRef.current = true
+    const reqId = secondarySeq.next()
+    setSecondaryLoadError(null)
+    try {
+      await pausePlayback().catch(() => undefined)
+      const [nextA, nextB] = await swapTracks()
+      if (!secondarySeq.isCurrent(reqId)) return
+      lastCommittedModeRef.current = null
+      resetMixResults()
+      resetTransport()
+      playheadStore.set(0, 0)
+      onPrimaryTrackSwapped?.(nextA)
+      setSecondaryAudio(nextB)
+      flashStatus(labelsRef.current.mixStatusSwapped, 2400)
+    } catch (error) {
+      if (secondarySeq.isCurrent(reqId)) {
+        setStatus(`${labelsRef.current.mixErrorPrefix}: ${parseBackendError(error).message}`)
+      }
+    } finally {
+      swappingRef.current = false
+    }
+  }, [
+    audio,
+    flashStatus,
+    isLoadingSecondary,
+    onPrimaryTrackSwapped,
+    playheadStore,
+    resetMixResults,
+    resetTransport,
+    secondaryAudio,
+    secondarySeq,
+    setStatus,
+  ])
+
   const handleCancelMixAnalysis = useCallback(async () => {
     transition.cancelLocal()
-    mashup.cancelLocal()
     onEndProgress()
     try {
       await cancelAnalysis()
@@ -288,32 +290,22 @@ export function useMixStudio({
     } catch (error) {
       setStatus(`${labelsRef.current.errorAnalysisPrefix}: ${parseBackendError(error).message}`)
     }
-  }, [mashup.cancelLocal, onEndProgress, setStatus, transition.cancelLocal])
+  }, [onEndProgress, setStatus, transition.cancelLocal])
 
   return {
     studioMode,
     setStudioMode,
-    loopScope,
-    setLoopScope,
-    fullLoopStrategy,
-    setFullLoopStrategy,
-    fullLoopMicroStretch,
-    setFullLoopMicroStretch,
-    fullLoopTailMs,
-    setFullLoopTailMs,
-    fullLoopMicroStretchRatio,
-    setFullLoopMicroStretchRatio,
     secondaryAudio,
     isLoadingSecondary,
     secondaryLoadError,
     mixProgress,
     mixProgressStage,
     transition,
-    mashup,
     markLoopCommitted,
     loadTrackBFromPath,
     handleLoadTrackB,
     handleClearTrackB,
+    handleSwapTracks,
     handleResetOnProjectClear,
     handleResetOnPrimaryTrackReplaced,
     handleCancelMixAnalysis,

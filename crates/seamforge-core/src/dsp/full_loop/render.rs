@@ -1,15 +1,14 @@
 use std::f64::consts::PI;
 use std::sync::atomic::AtomicBool;
 
+use super::dj_wrap::{DJ_WRAP_MIN_MS, DjWrapSpec, preview_dj_edge_wrap, render_dj_edge_wrap};
+use super::foldback::{preview_tail_foldback, render_tail_foldback};
 use super::micro_stretch_phrase_sec;
-use super::preview::build_foldback_preview;
-use super::{
-    FullLoopRenderParams, FullLoopStrategy, MAX_MICRO_STRETCH, MAX_TAIL_MS, MIN_MICRO_STRETCH,
-    MIN_TAIL_MS,
-};
+use super::preview::build_micro_stretch_seam_window;
+use super::{FullLoopRenderParams, FullLoopStrategy, MAX_MICRO_STRETCH, MIN_MICRO_STRETCH};
 use crate::dsp::loudness::apply_soft_limiter;
 use crate::dsp::math::check_cancelled;
-use crate::dsp::seam::render_loop_and_preview;
+use crate::dsp::seam::{compute_seam_preview, render_loop_and_preview};
 use crate::dsp::stretch::time_stretch_pitch_shift;
 use crate::dsp::types::{RenderedLoop, SeamPreviewData};
 use crate::error::AppError;
@@ -18,12 +17,10 @@ use crate::model::{finite_or_zero, validate_uniform_channels};
 const LIMITER_CEILING_DBTP: f32 = -1.0;
 const MICRO_STRETCH_EPS: f64 = 1e-4;
 const SPLICE_XFADE_SEC: f64 = 0.015;
-const HEAD_DECLICK_SEC: f64 = 0.002;
-const EOF_ROOM_BLEED_MS: f64 = 250.0;
 
-/// Renders a full-track seamless loop using either `EdgeWrap` (optional final-phrase micro-stretch
-/// with dual-band crossfade) or `TailFoldback` (100% body preservation with cosine-folded reverb
-/// tail and `-1.0 dBTP` soft peak limiting).
+/// Renders a full-track seamless loop using either `EdgeWrap` (DJ multi-bar wrap or optional
+/// final-phrase micro-stretch with dual-band crossfade) or `TailFoldback` (100% body preservation
+/// with cosine-folded reverb tail and `-1.0 dBTP` soft peak limiting).
 pub fn render_full_track_loop(
     channels: &[Vec<f32>],
     sample_rate: u32,
@@ -43,15 +40,25 @@ pub fn render_full_track_loop(
     }
 }
 
-/// Computes `SeamPreviewData` for a full-track seamless loop configuration.
+/// Computes `SeamPreviewData` for a full-track seamless loop configuration directly from the
+/// seam/overlap/tail boundary slices without allocating or limiting the full-track body.
 pub fn compute_full_loop_preview(
     channels: &[Vec<f32>],
     sample_rate: u32,
     params: &FullLoopRenderParams,
     cancel: &AtomicBool,
 ) -> Result<SeamPreviewData, AppError> {
-    let (_, preview) = render_full_track_loop(channels, sample_rate, params, cancel)?;
-    Ok(preview)
+    let total_frames = validate_render_inputs(channels, sample_rate, params)?;
+    check_cancelled(cancel)?;
+
+    match params.strategy {
+        FullLoopStrategy::EdgeWrap => {
+            preview_edge_wrap(channels, total_frames, sample_rate, params, cancel)
+        }
+        FullLoopStrategy::TailFoldback => {
+            preview_tail_foldback(channels, total_frames, sample_rate, params, cancel)
+        }
+    }
 }
 
 fn validate_render_inputs(
@@ -76,7 +83,7 @@ fn validate_render_inputs(
     Ok(total_frames)
 }
 
-fn resolve_sample_span(
+pub(super) fn resolve_sample_span(
     total_frames: usize,
     sample_rate: u32,
     start_sec: f64,
@@ -94,45 +101,38 @@ fn resolve_sample_span(
     Ok((start_idx, end_idx))
 }
 
-fn render_edge_wrap(
+struct StretchedPhrase {
+    start_idx: usize,
+    end_idx: usize,
+    prefix_len: usize,
+    splice_len: usize,
+    stretched: Vec<Vec<f32>>,
+}
+
+fn prepare_micro_stretched_phrase(
     channels: &[Vec<f32>],
     total_frames: usize,
     sample_rate: u32,
     params: &FullLoopRenderParams,
     cancel: &AtomicBool,
-) -> Result<(RenderedLoop, SeamPreviewData), AppError> {
+) -> Result<Option<StretchedPhrase>, AppError> {
     let ratio = params
         .micro_stretch_ratio
         .clamp(MIN_MICRO_STRETCH, MAX_MICRO_STRETCH);
     if (ratio - 1.0).abs() < MICRO_STRETCH_EPS {
-        return render_loop_and_preview(
-            channels,
-            sample_rate,
-            params.start_sec,
-            params.end_sec,
-            params.crossfade_ms,
-            params.curve,
-        );
+        return Ok(None);
     }
-
+    let sr = sample_rate as f64;
     let (start_idx, end_idx) =
         resolve_sample_span(total_frames, sample_rate, params.start_sec, params.end_sec)?;
-    let sr = sample_rate as f64;
     let region_len = end_idx - start_idx;
     let phrase_len = (micro_stretch_phrase_sec(region_len as f64 / sr) * sr).round() as usize;
+    if phrase_len < 256 {
+        return Ok(None);
+    }
     let splice_len = ((SPLICE_XFADE_SEC * sr).round() as usize)
         .min(phrase_len / 4)
         .min((region_len - phrase_len) / 2);
-    if phrase_len < 256 {
-        return render_loop_and_preview(
-            channels,
-            sample_rate,
-            params.start_sec,
-            params.end_sec,
-            params.crossfade_ms,
-            params.curve,
-        );
-    }
 
     // Include `splice_len` pre-roll before `split_idx` so both sides of the splice align in time.
     let split_idx = end_idx - phrase_len;
@@ -149,13 +149,59 @@ fn render_edge_wrap(
         .collect();
     let stretched = time_stretch_pitch_shift(&phrase_in, sample_rate, ratio, 0.0, cancel)?;
     check_cancelled(cancel)?;
+    Ok(Some(StretchedPhrase {
+        start_idx,
+        end_idx,
+        prefix_len: split_idx - start_idx,
+        splice_len,
+        stretched,
+    }))
+}
+
+fn render_edge_wrap(
+    channels: &[Vec<f32>],
+    total_frames: usize,
+    sample_rate: u32,
+    params: &FullLoopRenderParams,
+    cancel: &AtomicBool,
+) -> Result<(RenderedLoop, SeamPreviewData), AppError> {
+    let sr = sample_rate as f64;
+    if params.crossfade_ms >= DJ_WRAP_MIN_MS {
+        let (start_idx, end_idx) =
+            resolve_sample_span(total_frames, sample_rate, params.start_sec, params.end_sec)?;
+        let fade_samples = ((params.crossfade_ms / 1000.0) * sr).round() as usize;
+        return render_dj_edge_wrap(
+            channels,
+            total_frames,
+            DjWrapSpec {
+                sample_rate,
+                start_idx,
+                end_idx,
+                requested_fade: fade_samples,
+                curve: params.curve,
+            },
+            cancel,
+        );
+    }
+    let Some(phrase) =
+        prepare_micro_stretched_phrase(channels, total_frames, sample_rate, params, cancel)?
+    else {
+        return render_loop_and_preview(
+            channels,
+            sample_rate,
+            params.start_sec,
+            params.end_sec,
+            params.crossfade_ms,
+            params.curve,
+        );
+    };
 
     let assembled = splice_prefix_and_tail(
         channels,
-        start_idx,
-        split_idx - start_idx,
-        &stretched,
-        splice_len,
+        phrase.start_idx,
+        phrase.prefix_len,
+        &phrase.stretched,
+        phrase.splice_len,
     );
     let assembled_dur = assembled[0].len() as f64 / sr;
     let (mut rendered, preview) = render_loop_and_preview(
@@ -166,9 +212,94 @@ fn render_edge_wrap(
         params.crossfade_ms,
         params.curve,
     )?;
-    rendered.source_start_sec = start_idx as f64 / sr;
-    rendered.source_end_sec = end_idx as f64 / sr;
+    rendered.source_start_sec = phrase.start_idx as f64 / sr;
+    rendered.source_end_sec = phrase.end_idx as f64 / sr;
     Ok((rendered, preview))
+}
+
+fn preview_edge_wrap(
+    channels: &[Vec<f32>],
+    total_frames: usize,
+    sample_rate: u32,
+    params: &FullLoopRenderParams,
+    cancel: &AtomicBool,
+) -> Result<SeamPreviewData, AppError> {
+    let sr = sample_rate as f64;
+    if params.crossfade_ms >= DJ_WRAP_MIN_MS {
+        let (start_idx, end_idx) =
+            resolve_sample_span(total_frames, sample_rate, params.start_sec, params.end_sec)?;
+        let fade_samples = ((params.crossfade_ms / 1000.0) * sr).round() as usize;
+        return preview_dj_edge_wrap(
+            channels,
+            total_frames,
+            DjWrapSpec {
+                sample_rate,
+                start_idx,
+                end_idx,
+                requested_fade: fade_samples,
+                curve: params.curve,
+            },
+            cancel,
+        );
+    }
+    let Some(phrase) =
+        prepare_micro_stretched_phrase(channels, total_frames, sample_rate, params, cancel)?
+    else {
+        return compute_seam_preview(
+            channels,
+            sample_rate,
+            params.start_sec,
+            params.end_sec,
+            params.crossfade_ms,
+            params.curve,
+        );
+    };
+
+    let tail_len = phrase.stretched.first().map_or(0, Vec::len);
+    let overlap = phrase.splice_len.min(phrase.prefix_len).min(tail_len);
+    let assembled_frames = phrase.prefix_len + tail_len.saturating_sub(overlap);
+    let requested_fade = ((params.crossfade_ms.max(0.0) / 1000.0) * sr).round() as usize;
+    let fade_samples = requested_fade.min(assembled_frames.saturating_sub(1) / 2);
+    let margin = ((0.025 * sr).round() as usize).max(1);
+    let preroll_pad = ((0.050 * sr).round() as usize).max(64);
+    let side_len = fade_samples + margin + preroll_pad;
+
+    if assembled_frames <= 2 * side_len + 64 {
+        let assembled = splice_prefix_and_tail(
+            channels,
+            phrase.start_idx,
+            phrase.prefix_len,
+            &phrase.stretched,
+            phrase.splice_len,
+        );
+        return compute_seam_preview(
+            &assembled,
+            sample_rate,
+            0.0,
+            assembled[0].len() as f64 / sr,
+            params.crossfade_ms,
+            params.curve,
+        );
+    }
+
+    let seam_buf = build_micro_stretch_seam_window(
+        channels,
+        phrase.start_idx,
+        phrase.prefix_len,
+        &phrase.stretched,
+        overlap,
+        side_len,
+    );
+    let mut preview = compute_seam_preview(
+        &seam_buf,
+        sample_rate,
+        0.0,
+        (2 * side_len) as f64 / sr,
+        params.crossfade_ms,
+        params.curve,
+    )?;
+    preview.loop_duration = (assembled_frames - fade_samples) as f64 / sr;
+    Ok(preview)
 }
 
 fn splice_prefix_and_tail(
@@ -207,153 +338,7 @@ fn splice_prefix_and_tail(
         .collect()
 }
 
-fn render_tail_foldback(
-    channels: &[Vec<f32>],
-    total_frames: usize,
-    sample_rate: u32,
-    params: &FullLoopRenderParams,
-    cancel: &AtomicBool,
-) -> Result<(RenderedLoop, SeamPreviewData), AppError> {
-    let (start_idx, end_idx) =
-        resolve_sample_span(total_frames, sample_rate, params.start_sec, params.end_sec)?;
-    let sr = sample_rate as f64;
-    let tail_ms = params.tail_ms.clamp(MIN_TAIL_MS, MAX_TAIL_MS);
-    let avail_post = total_frames.saturating_sub(end_idx);
-
-    if avail_post < 8 {
-        return render_eof_foldback(
-            channels,
-            start_idx,
-            end_idx,
-            sample_rate,
-            params,
-            tail_ms,
-            cancel,
-        );
-    }
-
-    let body_len = end_idx - start_idx;
-    let tail_samples = ((tail_ms / 1000.0) * sr).round() as usize;
-    let mut out: Vec<Vec<f32>> = channels
-        .iter()
-        .map(|ch| {
-            ch[start_idx..end_idx]
-                .iter()
-                .copied()
-                .map(finite_or_zero)
-                .collect()
-        })
-        .collect();
-
-    let fold_samples = fold_post_end_tail(
-        channels,
-        &mut out,
-        end_idx,
-        avail_post.min(tail_samples),
-        sample_rate,
-    );
-    check_cancelled(cancel)?;
-    limit_if_over_ceiling(&mut out, sample_rate);
-
-    let duration = body_len as f64 / sr;
-    let preview = build_foldback_preview(
-        channels,
-        &out,
-        start_idx,
-        end_idx,
-        sample_rate,
-        fold_samples,
-    );
-    // Out[0] aligns directly with start_idx (no crossfade head shift), so fade_samples = 0 keeps
-    // LoopTiming playhead mapping and WAV intro export exact.
-    let rendered = RenderedLoop {
-        channels: out,
-        sample_rate,
-        duration,
-        source_start_sec: start_idx as f64 / sr,
-        source_end_sec: end_idx as f64 / sr,
-        fade_samples: 0,
-    };
-    Ok((rendered, preview))
-}
-
-/// EOF fallback when no post-end audio exists: uses dual-band seam crossfade (<= 80 ms) plus a
-/// zero-attack exponential room-tail bleed into the head so wrap continuity is click-free.
-fn render_eof_foldback(
-    channels: &[Vec<f32>],
-    start_idx: usize,
-    end_idx: usize,
-    sample_rate: u32,
-    params: &FullLoopRenderParams,
-    tail_ms: f64,
-    cancel: &AtomicBool,
-) -> Result<(RenderedLoop, SeamPreviewData), AppError> {
-    let sr = sample_rate as f64;
-    let blend_ms = params.crossfade_ms.clamp(0.0, 80.0);
-    let (mut rendered, preview) = render_loop_and_preview(
-        channels,
-        sample_rate,
-        start_idx as f64 / sr,
-        end_idx as f64 / sr,
-        blend_ms,
-        params.curve,
-    )?;
-    check_cancelled(cancel)?;
-
-    let out_len = rendered.frame_count();
-    let bleed_ms = tail_ms.min(EOF_ROOM_BLEED_MS);
-    let bleed_len = (((bleed_ms / 1000.0) * sr).round() as usize).min(out_len / 3);
-    if bleed_len > 4 {
-        let attack_len = (bleed_len / 12).max(2);
-        let denom = bleed_len as f64;
-        for ch in rendered.channels.iter_mut() {
-            let tail_snap: Vec<f32> = ch[out_len - bleed_len..out_len].to_vec();
-            for (i, &snap) in tail_snap.iter().enumerate() {
-                let u = i as f64 / denom;
-                let ramp = if i < attack_len {
-                    0.5 - 0.5 * (PI * i as f64 / attack_len as f64).cos()
-                } else {
-                    1.0
-                };
-                let env = ramp * (-4.0 * u).exp() * (1.0 - u) * 0.20;
-                ch[i] = (ch[i] as f64 + snap as f64 * env) as f32;
-            }
-        }
-    }
-
-    limit_if_over_ceiling(&mut rendered.channels, sample_rate);
-    Ok((rendered, preview))
-}
-
-fn fold_post_end_tail(
-    channels: &[Vec<f32>],
-    out: &mut [Vec<f32>],
-    end_idx: usize,
-    tail_len: usize,
-    sample_rate: u32,
-) -> usize {
-    let body_len = out[0].len();
-    let fold_len = tail_len.min(body_len);
-    let declick_len = ((sample_rate as f64 * HEAD_DECLICK_SEC).round() as usize).min(body_len / 4);
-
-    for (src, dst) in channels.iter().zip(out.iter_mut()) {
-        if declick_len > 1 && dst[0].abs() > 0.015 {
-            for (i, sample) in dst[..declick_len].iter_mut().enumerate() {
-                let w = 0.5 - 0.5 * (PI * i as f64 / declick_len as f64).cos();
-                *sample = (*sample as f64 * w) as f32;
-            }
-        }
-        for i in 0..fold_len {
-            let t = i as f64 / fold_len as f64;
-            let fade_out = 0.5 * (1.0 + (PI * t).cos());
-            let tail_s = finite_or_zero(src[end_idx + i]) as f64 * fade_out;
-            dst[i] = (dst[i] as f64 + tail_s) as f32;
-        }
-    }
-    fold_len
-}
-
-fn limit_if_over_ceiling(channels: &mut [Vec<f32>], sample_rate: u32) {
+pub(super) fn limit_if_over_ceiling(channels: &mut [Vec<f32>], sample_rate: u32) {
     let ceiling = 10.0f32.powf(LIMITER_CEILING_DBTP / 20.0);
     let max_peak = channels
         .iter()

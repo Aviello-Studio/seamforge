@@ -7,15 +7,14 @@ use serde::de::{DeserializeOwned, IntoDeserializer};
 use seamforge_core::audio_io::{ExportMode, ExportResult, WavFormat, export_loop_bytes};
 use seamforge_core::dsp::{
     AnalysisConfig, AnalysisResult, CrossfadeCurve, FullLoopConfig, FullLoopRenderParams,
-    FullTrackLoopResult, MashupAnalysisResult, MashupConfig, MashupPreviewData, MashupRenderParams,
-    ProgressCallback, SeamPreviewData, TransitionAnalysisResult, TransitionConfig,
-    TransitionPreviewData, TransitionRenderParams, analyze_mashup as core_analyze_mashup,
-    analyze_transition as core_analyze_transition, compute_full_loop_preview,
-    find_full_track_loops, find_musical_loops_with_config, render_full_track_loop, render_mashup,
-    render_transition,
+    FullTrackLoopResult, ProgressCallback, SeamPreviewData, TransitionAnalysisResult,
+    TransitionConfig, TransitionPreviewData, TransitionRenderParams, analyze_transition_with_cache,
+    compute_full_loop_preview, find_full_track_loops_with_cache, find_musical_loops_with_cache,
+    render_full_track_loop, render_transition_with_cache,
 };
 use seamforge_core::error::AppError;
 use seamforge_core::model::{AudioSummary, DEFAULT_WAVEFORM_BUCKETS, trim_arc_and_summarize};
+use seamforge_core::session::SessionMemoryStats;
 
 use crate::SeamForgeEngine;
 use crate::upload::{
@@ -26,10 +25,8 @@ use crate::upload::{
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct EngineMemoryStats {
-    pub(crate) pending_pcm_bytes: usize,
-    pub(crate) active_pcm_bytes: usize,
-    pub(crate) secondary_pcm_bytes: usize,
-    pub(crate) rendered_pcm_bytes: usize,
+    #[serde(flatten)]
+    pub(crate) session: SessionMemoryStats,
     pub(crate) export_bytes: usize,
 }
 
@@ -80,7 +77,9 @@ impl SeamForgeEngine {
     ) -> Result<AudioSummary, AppError> {
         let data = build_audio_from_planar(planar_samples, num_channels, sample_rate, meta)?;
         let summary = data.summary(DEFAULT_WAVEFORM_BUCKETS);
-        self.session.stage_secondary_audio(data);
+        let new_gen = self.session.stage_secondary_audio(data);
+        self.session
+            .set_secondary_peaks(new_gen, summary.peaks.clone());
         self.secondary_upload = None;
         self.pending_export_files = Vec::new();
         Ok(summary)
@@ -145,9 +144,17 @@ impl SeamForgeEngine {
     pub(crate) fn finish_secondary_pcm_load_inner(&mut self) -> Result<AudioSummary, AppError> {
         let data = finish_upload_slot(&mut self.secondary_upload)?;
         let summary = data.summary(DEFAULT_WAVEFORM_BUCKETS);
-        self.session.stage_secondary_audio(data);
+        let new_gen = self.session.stage_secondary_audio(data);
+        self.session
+            .set_secondary_peaks(new_gen, summary.peaks.clone());
         self.pending_export_files = Vec::new();
         Ok(summary)
+    }
+
+    pub(crate) fn swap_tracks_inner(&mut self) -> Result<[AudioSummary; 2], AppError> {
+        self.session.swap_tracks()?;
+        self.pending_export_files = Vec::new();
+        self.session.dual_summaries()
     }
 
     pub(crate) fn apply_trim_inner(
@@ -157,32 +164,41 @@ impl SeamForgeEngine {
     ) -> Result<AudioSummary, AppError> {
         let (source, expected_gen) = self.session.trim_source()?;
         let (trimmed, summary) = trim_arc_and_summarize(&source, start_sec, end_sec)?;
-        self.session.commit_trimmed_audio(expected_gen, trimmed)?;
+        let new_gen = self.session.commit_trimmed_audio(expected_gen, trimmed)?;
+        self.session
+            .set_active_peaks(new_gen, summary.peaks.clone());
         self.pending_upload = None;
         self.pending_export_files = Vec::new();
         Ok(summary)
     }
 
     pub(crate) fn analyze_loops_inner(
-        &self,
+        &mut self,
         config_json: Option<&str>,
         on_progress: &dyn ProgressCallback,
     ) -> Result<AnalysisResult, AppError> {
-        let (audio, _) = self.session.active_snapshot()?;
+        let (audio, expected_gen) = self.session.active_snapshot()?;
+        let mut cache = self.session.active_cache();
         let config: AnalysisConfig = parse_optional_json(config_json, "analysis config")?;
         let cancel = AtomicBool::new(false);
-        find_musical_loops_with_config(&audio, &config, &cancel, on_progress)
+        let res = find_musical_loops_with_cache(&audio, &config, &mut cache, &cancel, on_progress)?;
+        self.session.update_active_cache(expected_gen, cache)?;
+        Ok(res)
     }
 
     pub(crate) fn analyze_full_track_loop_inner(
-        &self,
+        &mut self,
         config_json: Option<&str>,
         on_progress: &dyn ProgressCallback,
     ) -> Result<FullTrackLoopResult, AppError> {
-        let (audio, _) = self.session.active_snapshot()?;
+        let (audio, expected_gen) = self.session.active_snapshot()?;
+        let mut cache = self.session.active_cache();
         let config: FullLoopConfig = parse_optional_json(config_json, "full-loop config")?;
         let cancel = AtomicBool::new(false);
-        find_full_track_loops(&audio, &config, &cancel, on_progress)
+        let res =
+            find_full_track_loops_with_cache(&audio, &config, &mut cache, &cancel, on_progress)?;
+        self.session.update_active_cache(expected_gen, cache)?;
+        Ok(res)
     }
 
     pub(crate) fn update_full_loop_params_inner(
@@ -210,14 +226,27 @@ impl SeamForgeEngine {
     }
 
     pub(crate) fn analyze_transition_inner(
-        &self,
+        &mut self,
         config_json: Option<&str>,
         on_progress: &dyn ProgressCallback,
     ) -> Result<TransitionAnalysisResult, AppError> {
-        let (track_a, track_b, _) = self.session.dual_audio_snapshot()?;
+        let (track_a, track_b, expected_gen) = self.session.dual_audio_snapshot()?;
+        let mut cache_a = self.session.active_cache();
+        let mut cache_b = self.session.secondary_cache();
         let config: TransitionConfig = parse_optional_json(config_json, "transition config")?;
         let cancel = AtomicBool::new(false);
-        core_analyze_transition(&track_a, &track_b, &config, &cancel, on_progress)
+        let res = analyze_transition_with_cache(
+            &track_a,
+            &track_b,
+            &config,
+            &mut cache_a,
+            &mut cache_b,
+            &cancel,
+            on_progress,
+        )?;
+        self.session
+            .update_dual_caches(expected_gen, cache_a, cache_b)?;
+        Ok(res)
     }
 
     pub(crate) fn render_transition_mix_inner(
@@ -226,37 +255,23 @@ impl SeamForgeEngine {
     ) -> Result<TransitionPreviewData, AppError> {
         let (track_a, track_b, expected_gen, expected_seq) =
             self.session.next_dual_render_snapshot()?;
+        let mut cache_a = self.session.active_cache();
+        let mut cache_b = self.session.secondary_cache();
         let params: TransitionRenderParams =
             parse_required_json(params_json, "transition render params")?;
         let cancel = AtomicBool::new(false);
-        let (rendered, preview) = render_transition(&track_a, &track_b, &params, &cancel)?;
+        let (rendered, preview) = render_transition_with_cache(
+            &track_a,
+            &track_b,
+            &params,
+            &mut cache_a,
+            &mut cache_b,
+            &cancel,
+        )?;
         self.session
             .commit_rendered_loop(expected_gen, expected_seq, Arc::new(rendered))?;
-        Ok(preview)
-    }
-
-    pub(crate) fn analyze_mashup_inner(
-        &self,
-        config_json: Option<&str>,
-        on_progress: &dyn ProgressCallback,
-    ) -> Result<MashupAnalysisResult, AppError> {
-        let (track_a, track_b, _) = self.session.dual_audio_snapshot()?;
-        let config: MashupConfig = parse_optional_json(config_json, "mashup config")?;
-        let cancel = AtomicBool::new(false);
-        core_analyze_mashup(&track_a, &track_b, &config, &cancel, on_progress)
-    }
-
-    pub(crate) fn render_mashup_mix_inner(
-        &mut self,
-        params_json: &str,
-    ) -> Result<MashupPreviewData, AppError> {
-        let (track_a, track_b, expected_gen, expected_seq) =
-            self.session.next_dual_render_snapshot()?;
-        let params: MashupRenderParams = parse_required_json(params_json, "mashup render params")?;
-        let cancel = AtomicBool::new(false);
-        let (rendered, preview) = render_mashup(&track_a, &track_b, &params, &cancel)?;
         self.session
-            .commit_rendered_loop(expected_gen, expected_seq, Arc::new(rendered))?;
+            .update_dual_caches(expected_gen, cache_a, cache_b)?;
         Ok(preview)
     }
 
@@ -323,7 +338,7 @@ impl SeamForgeEngine {
     }
 
     pub(crate) fn memory_stats_inner(&self) -> EngineMemoryStats {
-        let session_stats = self.session.memory_stats();
+        let mut session = self.session.memory_stats();
         let upload_bytes = self
             .pending_upload
             .as_ref()
@@ -337,13 +352,12 @@ impl SeamForgeEngine {
             .iter()
             .map(|slot| slot.as_ref().map_or(0, Vec::len))
             .sum();
+        session.pending_pcm_bytes = session.pending_pcm_bytes.saturating_add(upload_bytes);
+        session.secondary_pcm_bytes = session
+            .secondary_pcm_bytes
+            .saturating_add(secondary_upload_bytes);
         EngineMemoryStats {
-            pending_pcm_bytes: session_stats.pending_pcm_bytes.saturating_add(upload_bytes),
-            active_pcm_bytes: session_stats.active_pcm_bytes,
-            secondary_pcm_bytes: session_stats
-                .secondary_pcm_bytes
-                .saturating_add(secondary_upload_bytes),
-            rendered_pcm_bytes: session_stats.rendered_pcm_bytes,
+            session,
             export_bytes,
         }
     }

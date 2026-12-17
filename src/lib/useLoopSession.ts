@@ -1,5 +1,4 @@
-import type React from 'react'
-import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
 import {
   isTauriRuntime,
   parseBackendError,
@@ -9,7 +8,7 @@ import {
   updateFullLoopParams,
   updateLoopParams,
 } from '../api/backend'
-import type { CrossfadeCurve, FullLoopStrategy, LoopCandidate } from '../api/types'
+import type { CrossfadeCurve, LoopCandidate } from '../api/types'
 import { computeMaxCrossfadeMs, MIN_CROSSFADE_MS, MIN_LOOP_GAP_SEC } from './analysis'
 import { clamp } from './format'
 import { useI18n } from './i18n'
@@ -21,10 +20,12 @@ import {
   type SeamMetricAnchor,
 } from './loopSessionReducer'
 import { createRequestSeq } from './requestSeq'
+import { type FullLoopRenderConfig, useFullLoopConfig } from './useFullLoopConfig'
 
 export {
   INITIAL_LOOP_SESSION_STATE,
   loopSessionReducer,
+  type FullLoopRenderConfig,
   type LoopSessionAction,
   type LoopSessionState,
   type SeamMetricAnchor,
@@ -36,28 +37,22 @@ const SEAM_DEBOUNCE_MS = 45
 
 export type BoundsSyncMode = 'preview' | 'commit' | 'immediate'
 
-export interface FullLoopRenderConfig {
-  active: boolean
-  strategy: FullLoopStrategy
-  tailMs: number
-  microStretchRatio: number
-}
-
 export interface UseLoopSessionOptions {
-  fullLoopRef?: React.RefObject<FullLoopRenderConfig>
   onLoopCommitted?: () => void
   setStatus: (next: string | ((prev: string) => string)) => void
   flashStatus: (text: string, durationMs: number) => void
 }
 
 export function useLoopSession({
-  fullLoopRef,
   onLoopCommitted,
   setStatus,
   flashStatus,
 }: UseLoopSessionOptions) {
   const { t } = useI18n()
   const [session, dispatch] = useReducer(loopSessionReducer, INITIAL_LOOP_SESSION_STATE)
+  const fullLoop = useFullLoopConfig()
+  const { fullLoopConfigRef, loopScope } = fullLoop
+
   const [analysisSeq] = useState(createRequestSeq)
   const seamUpdateTimerRef = useRef<number | null>(null)
   const [seamSeq] = useState(createRequestSeq)
@@ -66,9 +61,12 @@ export function useLoopSession({
   // is stale and a full render must happen before playback starts.
   const seamRenderPendingRef = useRef(false)
   const audioRef = useRef(session.audio)
-  audioRef.current = session.audio
   const labelsRef = useRef(t)
-  labelsRef.current = t
+
+  useLayoutEffect(() => {
+    audioRef.current = session.audio
+    labelsRef.current = t
+  }, [session.audio, t])
 
   const clearSeamTimer = useCallback(() => {
     if (seamUpdateTimerRef.current !== null) {
@@ -81,6 +79,12 @@ export function useLoopSession({
     seamSeq.invalidate()
     seamRenderPendingRef.current = false
     clearSeamTimer()
+  }, [clearSeamTimer, seamSeq])
+
+  const markSeamRenderPending = useCallback(() => {
+    clearSeamTimer()
+    seamSeq.invalidate()
+    seamRenderPendingRef.current = true
   }, [clearSeamTimer, seamSeq])
 
   const invalidateSnapSeq = useCallback(() => {
@@ -108,8 +112,8 @@ export function useLoopSession({
       seamRenderPendingRef.current = true
       const reqId = seamSeq.next()
       try {
-        const fullCfg = fullLoopRef?.current
-        const preview = fullCfg?.active
+        const fullCfg = fullLoopConfigRef.current
+        const preview = fullCfg.active
           ? await updateFullLoopParams({
               strategy: fullCfg.strategy,
               startSec: nextStart,
@@ -134,7 +138,7 @@ export function useLoopSession({
         return false
       }
     },
-    [clearSeamTimer, fullLoopRef, onLoopCommitted, seamSeq, setStatus],
+    [clearSeamTimer, fullLoopConfigRef, onLoopCommitted, seamSeq, setStatus],
   )
 
   // Metrics-only sync for debounced boundary drags: avoids the full loop-render cost per tick.
@@ -151,8 +155,8 @@ export function useLoopSession({
       seamRenderPendingRef.current = true
       const reqId = seamSeq.next()
       try {
-        const fullCfg = fullLoopRef?.current
-        const preview = fullCfg?.active
+        const fullCfg = fullLoopConfigRef.current
+        const preview = fullCfg.active
           ? await previewFullLoopParams({
               strategy: fullCfg.strategy,
               startSec: nextStart,
@@ -172,7 +176,7 @@ export function useLoopSession({
         }
       }
     },
-    [clearSeamTimer, fullLoopRef, seamSeq, setStatus],
+    [clearSeamTimer, fullLoopConfigRef, seamSeq, setStatus],
   )
 
   const scheduleSeamSync = useCallback(
@@ -207,10 +211,11 @@ export function useLoopSession({
     }
   }, [clearSeamTimer])
 
+  const isFullTrack = loopScope === 'fullTrack'
   const candidates = session.analysis?.candidates ?? EMPTY_CANDIDATES
   const beatTimes = session.analysis?.beatTimes ?? EMPTY_BEATS
   const duration = session.audio?.duration ?? 0
-  const maxCrossfadeMs = computeMaxCrossfadeMs(session.start, session.end)
+  const maxCrossfadeMs = computeMaxCrossfadeMs(session.start, session.end, isFullTrack)
   const effectiveCrossfadeMs = clamp(session.crossfadeMs, MIN_CROSSFADE_MS, maxCrossfadeMs)
   const loopDuration =
     session.seamPreview?.loopDuration ??
@@ -223,7 +228,11 @@ export function useLoopSession({
       snapSeq.invalidate()
       const s = clamp(nextStart, 0, Math.max(0, session.audio.duration - MIN_LOOP_GAP_SEC))
       const e = clamp(nextEnd, s + MIN_LOOP_GAP_SEC, session.audio.duration)
-      const nextFade = clamp(session.crossfadeMs, MIN_CROSSFADE_MS, computeMaxCrossfadeMs(s, e))
+      const nextFade = clamp(
+        session.crossfadeMs,
+        MIN_CROSSFADE_MS,
+        computeMaxCrossfadeMs(s, e, isFullTrack),
+      )
       dispatch({ type: 'BOUNDS_CHANGED', start: s, end: e, crossfadeMs: nextFade })
       if (mode === 'immediate') {
         void syncSeamNow(s, e, nextFade, session.curve)
@@ -231,7 +240,15 @@ export function useLoopSession({
         scheduleSeamSync(s, e, nextFade, session.curve, mode === 'commit')
       }
     },
-    [scheduleSeamSync, session.audio, session.crossfadeMs, session.curve, snapSeq, syncSeamNow],
+    [
+      isFullTrack,
+      scheduleSeamSync,
+      session.audio,
+      session.crossfadeMs,
+      session.curve,
+      snapSeq,
+      syncSeamNow,
+    ],
   )
 
   const commitBounds = useCallback(
@@ -296,6 +313,17 @@ export function useLoopSession({
   return {
     session,
     dispatch,
+    loopScope: fullLoop.loopScope,
+    setLoopScope: fullLoop.setLoopScope,
+    fullLoopStrategy: fullLoop.fullLoopStrategy,
+    setFullLoopStrategy: fullLoop.setFullLoopStrategy,
+    fullLoopMicroStretch: fullLoop.fullLoopMicroStretch,
+    setFullLoopMicroStretch: fullLoop.setFullLoopMicroStretch,
+    fullLoopTailMs: fullLoop.fullLoopTailMs,
+    fullLoopMicroStretchRatio: fullLoop.fullLoopMicroStretchRatio,
+    applyFullLoopAnalysis: fullLoop.applyFullLoopAnalysis,
+    resetFullLoopParams: fullLoop.resetFullLoopParams,
+    resetFullLoopOnClear: fullLoop.resetFullLoopOnClear,
     candidates,
     beatTimes,
     duration,
@@ -304,6 +332,7 @@ export function useLoopSession({
     loopDuration,
     activeSeamMetrics,
     invalidateSeamSync,
+    markSeamRenderPending,
     invalidateSnapSeq,
     nextAnalysisRunId,
     isCurrentAnalysisRun,

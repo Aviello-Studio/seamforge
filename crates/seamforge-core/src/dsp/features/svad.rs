@@ -2,7 +2,9 @@ use std::f64::consts::PI;
 
 use super::stft::FrameIntermediate;
 pub(super) use super::svad_post::compute_vocal_masks;
-use super::svad_post::{TransientMasks, bridge_sustained_vowels, detect_vocal_transients};
+use super::svad_post::{
+    TransientMasks, bridge_sustained_vowels, detect_vocal_transients, measure_f0_contour_modulation,
+};
 use crate::dsp::math::quantile_in_place;
 use crate::par::prelude::*;
 
@@ -108,6 +110,10 @@ fn smooth_voiced_formants(
     let hann_lut: Vec<f64> = (0..=vib_rad)
         .map(|dist| 0.5 + 0.5 * (PI * dist as f64 / (vib_rad + 1) as f64).cos())
         .collect();
+    let is_alias: Vec<bool> = inter
+        .iter()
+        .map(|item| is_subharmonic_comb_alias(item.f0_hz, &item.formants.h_idx))
+        .collect();
 
     (0..num_frames)
         .into_par_iter()
@@ -132,7 +138,7 @@ fn smooth_voiced_formants(
                     && item.b_voc_st_db > voc_floor_db
                     && !masks.is_onset[u]
                     && !masks.is_pluck_decay[u]
-                    && !is_subharmonic_comb_alias(item.f0_hz, &item.formants.h_idx)
+                    && !is_alias[u]
                 {
                     let w = hann_lut[u.abs_diff(t)];
                     for (acc, &val) in e_acc.iter_mut().zip(item.formants.e_freq.iter()) {
@@ -167,75 +173,6 @@ fn smooth_voiced_formants(
         .collect()
 }
 
-fn measure_f0_contour_modulation(
-    inter: &[FrameIntermediate],
-    is_voc_onset: &[bool],
-    t: usize,
-    expr_rad: usize,
-) -> f64 {
-    let num_frames = inter.len().min(is_voc_onset.len());
-    if t >= num_frames {
-        return 0.0;
-    }
-    let f = &inter[t];
-    if f.hnr_pitch < 0.44 || f.f0_hz <= 0.0 || is_voc_onset[t] {
-        return 0.0;
-    }
-    let win_lo = t.saturating_sub(expr_rad);
-    let win_hi = (t + expr_rad).min(num_frames.saturating_sub(1));
-    let c_t = 1200.0 * (f.f0_hz as f64 / 440.0).log2();
-    let (mut min_c, mut max_c, mut step_sum, mut step_cnt) = (c_t, c_t, 0.0f64, 0usize);
-
-    let mut walk_contour = |dir: isize, steps: usize| {
-        let (mut prev_c, mut gap, mut u) = (c_t, 0usize, t as isize);
-        for _ in 0..steps {
-            u += dir;
-            let idx = u as usize;
-            if is_voc_onset[idx] {
-                break;
-            }
-            let fu = &inter[idx];
-            if fu.hnr_pitch >= 0.44 && fu.f0_hz > 0.0 {
-                let mut cu = 1200.0 * (fu.f0_hz as f64 / 440.0).log2();
-                while cu - prev_c > 600.0 {
-                    cu -= 1200.0;
-                }
-                while prev_c - cu > 600.0 {
-                    cu += 1200.0;
-                }
-                let step = (cu - prev_c).abs();
-                if step <= 95.0 {
-                    min_c = min_c.min(cu);
-                    max_c = max_c.max(cu);
-                    step_sum += step / (gap + 1) as f64;
-                    step_cnt += 1;
-                    prev_c = cu;
-                    gap = 0;
-                } else {
-                    break;
-                }
-            } else {
-                gap += 1;
-                if gap > 2 {
-                    break;
-                }
-            }
-        }
-    };
-    walk_contour(-1, t - win_lo);
-    walk_contour(1, win_hi - t);
-
-    if step_cnt >= 4 {
-        let span = (max_c - min_c).max(0.0);
-        let mean_vel = step_sum / step_cnt as f64;
-        (0.60 * ((span - 8.0) / 22.0).clamp(0.0, 1.0)
-            + 0.40 * ((mean_vel - 0.8) / 2.8).clamp(0.0, 1.0))
-        .clamp(0.0, 1.0)
-    } else {
-        0.0
-    }
-}
-
 // 3-invariant formant SVAD with HF spectral-tilt rejection, non-linear formant curvature gating,
 // temporal persistence filtering, and sustained-vowel hysteresis bridging for legato singing.
 pub(super) fn compute_svad(inter: &[FrameIntermediate], frames_per_sec: f64) -> Vec<f32> {
@@ -246,17 +183,33 @@ pub(super) fn compute_svad(inter: &[FrameIntermediate], frames_per_sec: f64) -> 
     let voc_floor_db = estimate_vocal_floor_db(inter);
     let masks = detect_vocal_transients(inter, frames_per_sec);
     let smoothed = smooth_voiced_formants(inter, &masks, voc_floor_db, frames_per_sec);
+    let f0_cents: Vec<f64> = inter
+        .iter()
+        .map(|f| {
+            if f.hnr_pitch >= 0.44 && f.f0_hz > 0.0 {
+                1200.0 * (f.f0_hz as f64 / 440.0).log2()
+            } else {
+                f64::NAN
+            }
+        })
+        .collect();
 
     let art_rad = (1.40 * frames_per_sec).round().max(6.0) as usize;
     let min_cnt = ((0.18 * frames_per_sec).round() as usize).max(5);
     let expr_rad = (0.35 * frames_per_sec).round().max(5.0) as usize;
     let win_cap = art_rad * 2 + 1;
 
-    let cfg = SvadWinCfg {
-        voc_floor_db,
-        art_rad,
-        min_cnt,
-        expr_rad,
+    let eval_ctx = SvadEvalCtx {
+        inter,
+        masks: &masks,
+        smoothed: &smoothed,
+        f0_cents: &f0_cents,
+        cfg: SvadWinCfg {
+            voc_floor_db,
+            art_rad,
+            min_cnt,
+            expr_rad,
+        },
     };
     let svad_raw_all: Vec<f32> = (0..num_frames)
         .into_par_iter()
@@ -267,9 +220,7 @@ pub(super) fn compute_svad(inter: &[FrameIntermediate], frames_per_sec: f64) -> 
                     Vec::<usize>::with_capacity(win_cap),
                 )
             },
-            |(hnr_buf, idx_ok), t| {
-                eval_core_svad_frame(inter, &masks, &smoothed, t, cfg, hnr_buf, idx_ok)
-            },
+            |(hnr_buf, idx_ok), t| eval_core_svad_frame(&eval_ctx, t, hnr_buf, idx_ok),
         )
         .collect();
 
@@ -291,20 +242,30 @@ struct SvadWinCfg {
     expr_rad: usize,
 }
 
-fn eval_core_svad_frame(
-    inter: &[FrameIntermediate],
-    masks: &TransientMasks,
-    smoothed: &[SmoothedFormantRow],
-    t: usize,
+struct SvadEvalCtx<'a> {
+    inter: &'a [FrameIntermediate],
+    masks: &'a TransientMasks,
+    smoothed: &'a [SmoothedFormantRow],
+    f0_cents: &'a [f64],
     cfg: SvadWinCfg,
+}
+
+fn eval_core_svad_frame(
+    ctx: &SvadEvalCtx<'_>,
+    t: usize,
     hnr_buf: &mut Vec<f32>,
     idx_ok: &mut Vec<usize>,
 ) -> f32 {
+    let inter = ctx.inter;
+    let masks = ctx.masks;
+    let smoothed = ctx.smoothed;
+    let cfg = ctx.cfg;
     let f = &inter[t];
     if f.b_voc_st_db <= cfg.voc_floor_db {
         return 0.0;
     }
-    let c_f0_mod = measure_f0_contour_modulation(inter, &masks.is_voc_onset, t, cfg.expr_rad);
+    let c_f0_mod =
+        measure_f0_contour_modulation(ctx.f0_cents, &masks.is_voc_onset, t, cfg.expr_rad);
     let lo = t.saturating_sub(cfg.art_rad);
     let hi = (t + cfg.art_rad + 1).min(inter.len());
     hnr_buf.clear();

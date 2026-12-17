@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it } from 'vitest'
 import type { AnalysisStageKey } from '../api/types'
 import {
   BACKEND_STAGE_KEY_MAP,
@@ -6,38 +6,53 @@ import {
   formatChannelLabel,
   formatSampleRateLocalized,
   isSupportedLocale,
+  loadLocaleCatalog,
   LOCALES,
-  TRANSLATIONS,
+  preloadInitialLocale,
+  preloadLocale,
   translateAnalysisStage,
   type Locale,
+  type TranslationMap,
 } from './i18n'
 
 const EXPECTED_LOCALES: Locale[] = ['en', 'ru', 'zh', 'ja', 'ko', 'hi', 'es', 'de']
 
 describe('i18n translations', () => {
-  it('defines all 8 supported locales in LOCALES and TRANSLATIONS', () => {
+  const catalogs = {} as Record<Locale, TranslationMap>
+
+  beforeAll(async () => {
+    const entries = await Promise.all(
+      EXPECTED_LOCALES.map(async (locale) => [locale, await loadLocaleCatalog(locale)] as const),
+    )
+    for (const [locale, map] of entries) {
+      catalogs[locale] = map
+    }
+  })
+
+  it('defines all 8 supported locales in LOCALES and supports synchronous locale validation', async () => {
     expect(LOCALES.map((item) => item.code)).toEqual(EXPECTED_LOCALES)
     expect(LOCALES.find((item) => item.code === 'ko')?.label).toBe('한국어')
     expect(LOCALES.find((item) => item.code === 'hi')?.label).toBe('हिन्दी')
-    expect(Object.keys(TRANSLATIONS).sort()).toEqual([...EXPECTED_LOCALES].sort())
+    expect(Object.keys(catalogs).sort()).toEqual([...EXPECTED_LOCALES].sort())
     expect(isSupportedLocale('ko')).toBe(true)
     expect(isSupportedLocale('hi')).toBe(true)
     expect(isSupportedLocale('fr')).toBe(false)
+    expect(await preloadLocale('ru')).toBe(catalogs.ru)
   })
 
   it('has identical key sets, placeholders, and non-empty strings across all 8 locales', () => {
-    const baseKeys = Object.keys(TRANSLATIONS.en).sort()
+    const baseKeys = Object.keys(catalogs.en).sort()
     expect(baseKeys.length).toBeGreaterThan(0)
     const extractPlaceholders = (text: string) => [...text.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort()
 
     for (const locale of EXPECTED_LOCALES) {
-      const map = TRANSLATIONS[locale]
+      const map = catalogs[locale]
       expect(Object.keys(map).sort()).toEqual(baseKeys)
       for (const key of baseKeys) {
-        const value = map[key as keyof typeof map]
+        const value = map[key as keyof TranslationMap]
         expect(typeof value, `${locale}.${key} should be string`).toBe('string')
         expect(value.trim().length, `${locale}.${key} should be non-empty`).toBeGreaterThan(0)
-        const expectedVars = extractPlaceholders(TRANSLATIONS.en[key as keyof typeof map])
+        const expectedVars = extractPlaceholders(catalogs.en[key as keyof TranslationMap])
         expect(
           extractPlaceholders(value),
           `${locale}.${key} placeholders should match en`,
@@ -61,24 +76,24 @@ describe('i18n translations', () => {
     ]
     expect(Object.keys(BACKEND_STAGE_KEY_MAP).sort()).toEqual([...canonicalStages].sort())
 
-    expect(translateAnalysisStage('features', TRANSLATIONS.en)).toBe('Spectral analysis')
-    expect(translateAnalysisStage('hpss', TRANSLATIONS.en)).toBe(
+    expect(translateAnalysisStage('features', catalogs.en)).toBe('Spectral analysis')
+    expect(translateAnalysisStage('hpss', catalogs.en)).toBe(
       'Separating harmonics and percussion',
     )
-    expect(translateAnalysisStage('chromaVocal', TRANSLATIONS.ru)).toBe(
+    expect(translateAnalysisStage('chromaVocal', catalogs.ru)).toBe(
       'Анализ гармонии и вокала',
     )
-    expect(translateAnalysisStage('done', TRANSLATIONS.ja)).toBe('解析完了')
-    expect(translateAnalysisStage('done', TRANSLATIONS.ko)).toBe('분석 완료')
-    expect(translateAnalysisStage('done', TRANSLATIONS.hi)).toBe('विश्लेषण पूरा हुआ')
-    expect(translateAnalysisStage('Custom stage', TRANSLATIONS.de)).toBe('Custom stage')
-    expect(translateAnalysisStage('toString', TRANSLATIONS.en)).toBe('toString')
+    expect(translateAnalysisStage('done', catalogs.ja)).toBe('解析完了')
+    expect(translateAnalysisStage('done', catalogs.ko)).toBe('분석 완료')
+    expect(translateAnalysisStage('done', catalogs.hi)).toBe('विश्लेषण पूरा हुआ')
+    expect(translateAnalysisStage('Custom stage', catalogs.de)).toBe('Custom stage')
+    expect(translateAnalysisStage('toString', catalogs.en)).toBe('toString')
 
     const cyrillicRe = /[А-Яа-яЁё]/
     for (const locale of EXPECTED_LOCALES) {
       const seen = new Set<string>()
       for (const stage of canonicalStages) {
-        const translated = translateAnalysisStage(stage, TRANSLATIONS[locale])
+        const translated = translateAnalysisStage(stage, catalogs[locale])
         expect(translated.trim().length, `${locale}.${stage} should be non-empty`).toBeGreaterThan(
           0,
         )
@@ -102,7 +117,7 @@ describe('i18n translations', () => {
       /\(STFT\)|zero crossing|过零点|ゼロクロス|제로\s*크로싱|ज़ीरो\s*क्रॉसिंग|जीरो\s*क्रॉसिंग|cruce por cero|Nulldurchgang|oscilloscope|осциллограм|示波器|オシロスコープ|오실로스코프|ऑसिलोस्कोप|osciloscopio|Oszilloskop|phase-align|위상\s*정렬|फ़ेज़[\s-]*अलाइन|फेज[\s-]*अलाइन|sub-bass|\bRMS\b|\bFFT\b|\bHPSS\b|REPET-SIM|\bLR4\b|\bWSOLA\b|\bSVAD\b|\bLUFS\b|\bCENS\b|constant-gain/i
 
     for (const locale of EXPECTED_LOCALES) {
-      const map = TRANSLATIONS[locale]
+      const map = catalogs[locale]
       for (const [key, value] of Object.entries(map)) {
         expect(
           forbiddenRe.test(value),
@@ -112,8 +127,18 @@ describe('i18n translations', () => {
       expect(map.transportExportModeTaggedWavDesc).toContain('smpl / LOOPSTART')
     }
 
-    expect(TRANSLATIONS.es.helpRowSeam).toContain('2,5 s')
-    expect(TRANSLATIONS.de.helpRowSeam).toContain('2,5 s')
+    expect(catalogs.es.helpRowSeam).toContain('2,5 s')
+    expect(catalogs.de.helpRowSeam).toContain('2,5 s')
+  })
+
+  it('preloads saved non-English locale from localStorage via preloadInitialLocale', async () => {
+    window.localStorage.setItem('seamforge.locale', 'ja')
+    try {
+      const detected = await preloadInitialLocale()
+      expect(detected).toBe('ja')
+    } finally {
+      window.localStorage.removeItem('seamforge.locale')
+    }
   })
 })
 

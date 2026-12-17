@@ -225,7 +225,7 @@ mod tests {
             .par_chunks_mut(2)
             .enumerate()
             .for_each(|(chunk_idx, chunk)| {
-                for v in chunk {
+                for v in chunk.iter_mut() {
                     *v += chunk_idx as i32;
                 }
             });

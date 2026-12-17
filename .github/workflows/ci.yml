@@ -67,6 +67,9 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Lint frontend (oxlint)
+        run: npx --yes oxlint src
+
       - name: Typecheck, test (TS + Rust), and build frontend
         run: npm run check
 

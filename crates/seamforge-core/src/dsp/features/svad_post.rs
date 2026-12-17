@@ -167,3 +167,70 @@ pub(super) fn compute_vocal_masks(
     let vocal_cut_mask = svad.max(0.85 * consonant_mask);
     (consonant_mask, vocal_cut_mask)
 }
+
+pub(super) fn measure_f0_contour_modulation(
+    f0_cents: &[f64],
+    is_voc_onset: &[bool],
+    t: usize,
+    expr_rad: usize,
+) -> f64 {
+    let num_frames = f0_cents.len().min(is_voc_onset.len());
+    if t >= num_frames || is_voc_onset[t] {
+        return 0.0;
+    }
+    let c_t = f0_cents[t];
+    if !c_t.is_finite() {
+        return 0.0;
+    }
+    let win_lo = t.saturating_sub(expr_rad);
+    let win_hi = (t + expr_rad).min(num_frames.saturating_sub(1));
+    let (mut min_c, mut max_c, mut step_sum, mut step_cnt) = (c_t, c_t, 0.0f64, 0usize);
+
+    let mut walk_contour = |dir: isize, steps: usize| {
+        let (mut prev_c, mut gap, mut u) = (c_t, 0usize, t as isize);
+        for _ in 0..steps {
+            u += dir;
+            let idx = u as usize;
+            if is_voc_onset[idx] {
+                break;
+            }
+            let mut cu = f0_cents[idx];
+            if cu.is_finite() {
+                while cu - prev_c > 600.0 {
+                    cu -= 1200.0;
+                }
+                while prev_c - cu > 600.0 {
+                    cu += 1200.0;
+                }
+                let step = (cu - prev_c).abs();
+                if step <= 95.0 {
+                    min_c = min_c.min(cu);
+                    max_c = max_c.max(cu);
+                    step_sum += step / (gap + 1) as f64;
+                    step_cnt += 1;
+                    prev_c = cu;
+                    gap = 0;
+                } else {
+                    break;
+                }
+            } else {
+                gap += 1;
+                if gap > 2 {
+                    break;
+                }
+            }
+        }
+    };
+    walk_contour(-1, t - win_lo);
+    walk_contour(1, win_hi - t);
+
+    if step_cnt >= 4 {
+        let span = (max_c - min_c).max(0.0);
+        let mean_vel = step_sum / step_cnt as f64;
+        (0.60 * ((span - 8.0) / 22.0).clamp(0.0, 1.0)
+            + 0.40 * ((mean_vel - 0.8) / 2.8).clamp(0.0, 1.0))
+        .clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}

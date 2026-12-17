@@ -66,6 +66,7 @@ export type LoopSessionAction =
   | { type: 'LOAD_ERROR_SET'; error: string | null }
   | { type: 'TRIM_CANCELLED' }
   | { type: 'TRIM_APPLIED'; audio: AudioSummary }
+  | { type: 'PRIMARY_TRACK_SWAPPED'; audio: AudioSummary }
   | { type: 'PROJECT_CLEARED' }
   | { type: 'ANALYSIS_MODE_CHANGED'; mode: AnalysisMode }
   | { type: 'ANALYSIS_STARTED'; mode: AnalysisMode }
@@ -122,6 +123,7 @@ export function loopSessionReducer(
         pendingAudio: null,
       }
     case 'TRIM_APPLIED':
+    case 'PRIMARY_TRACK_SWAPPED':
       return {
         ...state,
         pendingAudio: null,

@@ -1,6 +1,12 @@
-import type { MashupPreviewData, TransitionPreviewData } from '../api/types'
+import type { TransitionPreviewData } from '../api/types'
 import { type Canvas2dContext, drawPeakBars, drawRoundedRect } from './canvas'
 import { clamp, formatTime } from './format'
+import {
+  MIX_CURVE_BOTTOM_PAD,
+  MIX_CURVE_PAD_X,
+  MIX_CURVE_TOP_BAR_H,
+  MIX_DECK_PAD_X,
+} from './mixOverlayDraw'
 import { CANVAS_THEME } from './theme'
 
 export interface CompactDeckDrawParams {
@@ -13,8 +19,70 @@ export interface CompactDeckDrawParams {
   markerSec: number | null
   markerColor: string
   markerLabel?: string
+  markerDraggable?: boolean
   waveColor: string
   fadeZone?: { startSec: number; endSec: number; color: string } | null
+  beatTimes?: readonly number[]
+  showAllBeats?: boolean
+}
+
+function drawDeckBeatMarkers(
+  ctx: Canvas2dContext,
+  beatTimes: readonly number[],
+  duration: number,
+  padX: number,
+  plotW: number,
+  height: number,
+  fadeZone: { startSec: number; endSec: number; color: string } | null,
+  showAllBeats: boolean,
+): void {
+  if (beatTimes.length === 0 || duration <= 0) return
+  const hasZone = Boolean(fadeZone && fadeZone.endSec > fadeZone.startSec)
+  if (!hasZone && !showAllBeats) return
+
+  let firstZoneBeatIdx = -1
+  if (hasZone && fadeZone) {
+    for (let i = 0; i < beatTimes.length; i += 1) {
+      if (beatTimes[i] >= fadeZone.startSec - 0.02) {
+        firstZoneBeatIdx = i
+        break
+      }
+    }
+  }
+
+  ctx.save()
+  for (let i = 0; i < beatTimes.length; i += 1) {
+    const t = beatTimes[i]
+    if (t < 0 || t > duration) continue
+    const inZone =
+      hasZone && fadeZone !== null && t >= fadeZone.startSec - 0.02 && t <= fadeZone.endSec + 0.02
+    if (!inZone && !showAllBeats) continue
+
+    const x = Math.round(padX + (t / duration) * plotW) + 0.5
+    if (inZone) {
+      const rel = firstZoneBeatIdx >= 0 ? i - firstZoneBeatIdx : i
+      const isBar = rel >= 0 && rel % 4 === 0
+      ctx.strokeStyle = isBar ? 'rgba(247, 249, 252, 0.24)' : 'rgba(247, 249, 252, 0.11)'
+      ctx.lineWidth = 1
+      ctx.beginPath()
+      ctx.moveTo(x, 0)
+      ctx.lineTo(x, height)
+      ctx.stroke()
+
+      ctx.fillStyle = isBar ? 'rgba(247, 249, 252, 0.5)' : 'rgba(247, 249, 252, 0.24)'
+      const tickH = isBar ? 4 : 2.5
+      ctx.fillRect(x - 0.5, 0, 1, tickH)
+      ctx.fillRect(x - 0.5, height - tickH, 1, tickH)
+    } else {
+      ctx.strokeStyle = 'rgba(247, 249, 252, 0.09)'
+      ctx.lineWidth = 1
+      ctx.beginPath()
+      ctx.moveTo(x, height - 10)
+      ctx.lineTo(x, height)
+      ctx.stroke()
+    }
+  }
+  ctx.restore()
 }
 
 export function drawCompactDeckWaveform(
@@ -29,11 +97,14 @@ export function drawCompactDeckWaveform(
     markerSec,
     markerColor,
     markerLabel,
+    markerDraggable = false,
     waveColor,
     fadeZone = null,
+    beatTimes = [],
+    showAllBeats = false,
   }: CompactDeckDrawParams,
 ): void {
-  const padX = 10
+  const padX = MIX_DECK_PAD_X
   const plotW = Math.max(1, width - padX * 2)
   const midY = height / 2
   const halfH = Math.max(8, height / 2 - 8)
@@ -57,6 +128,8 @@ export function drawCompactDeckWaveform(
     ctx.fillRect(x0, 0, Math.max(2, x1 - x0), height)
   }
 
+  drawDeckBeatMarkers(ctx, beatTimes, duration, padX, plotW, height, fadeZone, showAllBeats)
+
   drawPeakBars(ctx, {
     peaks,
     plotLeft: padX,
@@ -76,11 +149,23 @@ export function drawCompactDeckWaveform(
     const x = Math.round(padX + clamp(markerSec / duration, 0, 1) * plotW) + 0.5
     ctx.save()
     ctx.strokeStyle = markerColor
-    ctx.lineWidth = 1.5
+    ctx.lineWidth = 1.6
     ctx.beginPath()
     ctx.moveTo(x, 0)
     ctx.lineTo(x, height)
     ctx.stroke()
+
+    if (markerDraggable) {
+      const gripW = 7
+      const gripH = 18
+      const gripY = Math.max(24, Math.round(midY - gripH / 2))
+      drawRoundedRect(ctx, x - gripW / 2, gripY, gripW, gripH, 3)
+      ctx.fillStyle = markerColor
+      ctx.fill()
+      ctx.fillStyle = CANVAS_THEME.bgInset
+      ctx.fillRect(x - 1.5, gripY + 5, 1, gripH - 10)
+      ctx.fillRect(x + 0.5, gripY + 5, 1, gripH - 10)
+    }
 
     if (markerLabel) {
       ctx.font = `600 10px ${CANVAS_THEME.fontMono}`
@@ -88,7 +173,7 @@ export function drawCompactDeckWaveform(
       const tw = ctx.measureText(text).width
       const pillW = tw + 10
       const pillH = 16
-      const pillX = clamp(x + 4, 6, Math.max(6, width - pillW - 6))
+      const pillX = clamp(x + 6, 6, Math.max(6, width - pillW - 6))
       drawRoundedRect(ctx, pillX, 5, pillW, pillH, 3)
       ctx.fillStyle = CANVAS_THEME.badgeBg
       ctx.fill()
@@ -189,9 +274,9 @@ export function drawTransitionCurves(
   ctx: Canvas2dContext,
   { width, height, preview, emptyLabel }: TransitionCurveDrawParams,
 ): void {
-  const padX = 14
-  const topBarH = 22
-  const bottomPad = 14
+  const padX = MIX_CURVE_PAD_X
+  const topBarH = MIX_CURVE_TOP_BAR_H
+  const bottomPad = MIX_CURVE_BOTTOM_PAD
   const plotW = Math.max(1, width - padX * 2)
   const plotTop = topBarH + 4
   const plotBottom = Math.max(plotTop + 20, height - bottomPad)
@@ -273,92 +358,5 @@ export function drawTransitionCurves(
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
   ctx.fillText(spanText, pillX + pillW / 2, 13)
-  ctx.restore()
-}
-
-export interface MashupCurveDrawParams {
-  width: number
-  height: number
-  preview: MashupPreviewData | null
-  emptyLabel: string
-}
-
-export function drawMashupCurves(
-  ctx: Canvas2dContext,
-  { width, height, preview, emptyLabel }: MashupCurveDrawParams,
-): void {
-  const padX = 14
-  const topBarH = 22
-  const bottomPad = 14
-  const plotW = Math.max(1, width - padX * 2)
-  const plotTop = topBarH + 4
-  const plotBottom = Math.max(plotTop + 20, height - bottomPad)
-  const plotH = plotBottom - plotTop
-
-  drawCurveGrid(ctx, width, height, padX, plotTop, plotBottom)
-
-  if (!preview || preview.energyA.length < 2) {
-    ctx.save()
-    ctx.font = `500 11px ${CANVAS_THEME.fontUi}`
-    ctx.fillStyle = CANVAS_THEME.textMuted
-    ctx.textAlign = 'center'
-    ctx.textBaseline = 'middle'
-    ctx.fillText(emptyLabel, width / 2, (plotTop + plotBottom) / 2)
-    ctx.restore()
-    return
-  }
-
-  drawNormalizedSeries(
-    ctx,
-    preview.energyA,
-    padX,
-    plotW,
-    plotTop,
-    plotH,
-    '#56a0e6',
-    1.8,
-    false,
-    'rgba(86, 160, 230, 0.13)',
-  )
-  drawNormalizedSeries(
-    ctx,
-    preview.energyB,
-    padX,
-    plotW,
-    plotTop,
-    plotH,
-    '#e89d3e',
-    1.8,
-    false,
-    'rgba(232, 157, 62, 0.13)',
-  )
-  drawNormalizedSeries(
-    ctx,
-    preview.duckingCurve,
-    padX,
-    plotW,
-    plotTop,
-    plotH,
-    '#4bc48b',
-    1.6,
-    true,
-  )
-
-  const pillText = `${preview.effectiveBpm.toFixed(1)} BPM · ${formatTime(preview.totalDurationSec)}`
-  ctx.save()
-  ctx.font = `500 10.5px ${CANVAS_THEME.fontMono}`
-  const tw = ctx.measureText(pillText).width
-  const pillW = tw + 14
-  const pillX = clamp((width - pillW) / 2, 8, Math.max(8, width - pillW - 8))
-  drawRoundedRect(ctx, pillX, 4, pillW, 17, 4)
-  ctx.fillStyle = CANVAS_THEME.pillBg
-  ctx.fill()
-  ctx.strokeStyle = CANVAS_THEME.pillBorder
-  ctx.lineWidth = 1
-  ctx.stroke()
-  ctx.fillStyle = CANVAS_THEME.textPrimary
-  ctx.textAlign = 'center'
-  ctx.textBaseline = 'middle'
-  ctx.fillText(pillText, pillX + pillW / 2, 13)
   ctx.restore()
 }

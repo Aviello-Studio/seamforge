@@ -251,7 +251,6 @@ export interface TranslationMap {
   studioModeGroupAria: string
   studioModeLoop: string
   studioModeTransition: string
-  studioModeMashup: string
 
   loopScopeAria: string
   loopScopeSection: string
@@ -272,7 +271,12 @@ export interface TranslationMap {
   trackBLabel: string
   mixLoadTrackB: string
   mixChangeTrackB: string
+  mixChangeTrackAAria: string
+  mixChangeTrackBAria: string
   mixClearTrackB: string
+  mixSwapTracks: string
+  mixSwapTracksTitle: string
+  mixStatusSwapped: string
   mixTrackBEmptyTitle: string
   mixTrackBEmptyHint: string
   mixTrackBLoading: string
@@ -286,7 +290,6 @@ export interface TranslationMap {
   mixKeyUnknown: string
   mixMatchTitle: string
   mixStatusRendering: string
-  mixStatusReady: string
   mixErrorPrefix: string
   mixErrorLoadBPrefix: string
 
@@ -296,7 +299,6 @@ export interface TranslationMap {
   transitionDeckBCanvasAria: string
   transitionExitLabel: string
   transitionEntryLabel: string
-  transitionOverlapLabel: string
   transitionInspectorTitle: string
   transitionCurveCanvasAria: string
   transitionLegendLow: string
@@ -304,9 +306,16 @@ export interface TranslationMap {
   transitionStyleLabel: string
   transitionStyleAria: string
   transitionStyleBassSwap: string
+  transitionStyleBassSwapTitle: string
   transitionStyleSmooth: string
+  transitionStyleSmoothTitle: string
   transitionStyleFilter: string
+  transitionStyleFilterTitle: string
   transitionStyleEcho: string
+  transitionStyleEchoTitle: string
+  transitionCueOutAria: string
+  transitionCueInAria: string
+  transitionCueBarStepTitle: string
   transitionBarsLabel: string
   transitionBarsAria: string
   transitionKeyMatch: string
@@ -324,46 +333,6 @@ export interface TranslationMap {
   transitionNoResults: string
   transportTestTransition: string
   transportTestTransitionTitle: string
-
-  mashupWorkspaceAria: string
-  mashupDecksTitle: string
-  mashupDeckACanvasAria: string
-  mashupDeckBCanvasAria: string
-  mashupInspectorTitle: string
-  mashupCurveCanvasAria: string
-  mashupLegendA: string
-  mashupLegendB: string
-  mashupLegendDuck: string
-  mashupRoleLabel: string
-  mashupRoleAria: string
-  mashupRoleABeatBVocal: string
-  mashupRoleBBeatAVocal: string
-  mashupRoleBlend: string
-  mashupRoleCustom: string
-  mashupTargetBpmLabel: string
-  mashupTargetBpmAria: string
-  mashupPitchALabel: string
-  mashupPitchBLabel: string
-  mashupBalanceLabel: string
-  mashupBalanceAria: string
-  mashupBassSourceLabel: string
-  mashupBassSourceAria: string
-  mashupBassAuto: string
-  mashupBassA: string
-  mashupBassB: string
-  mashupBassBoth: string
-  mashupSeparationLabel: string
-  mashupSeparationAria: string
-  mashupDuckingLabel: string
-  mashupDuckingAria: string
-  mashupSidebarTitle: string
-  mashupFindBtn: string
-  mashupReanalyzeTitle: string
-  mashupEmptyIdle: string
-  mashupEmptyNoTrackB: string
-  mashupEmptyAnalyzing: string
-  mashupNoResults: string
-  mashupOffsetLabel: string
   unitSemitones: string
   unitDb: string
 }

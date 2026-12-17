@@ -22,6 +22,8 @@ import type { LoopSessionAction } from './loopSessionReducer'
 import type { PlayheadStore } from './playheadStore'
 import { defaultAuditionPoint } from './usePlaybackTransport'
 
+const DEFAULT_FULL_LOOP_MAX_TAIL_MS = 2000
+
 export interface UseAnalysisControllerParams {
   audio: AudioSummary | null
   analyzing: boolean
@@ -29,9 +31,8 @@ export interface UseAnalysisControllerParams {
   hasAnalysis: boolean
   loopScope?: LoopScope
   fullLoopStrategy?: FullLoopStrategy
-  fullLoopTailMs?: number
   fullLoopMicroStretch?: boolean
-  onFullLoopAnalyzed?: (result: FullTrackLoopResult) => void
+  onFullLoopAnalyzed?: (result: FullTrackLoopResult, strategy: FullLoopStrategy) => void
   dispatch: React.Dispatch<LoopSessionAction>
   playheadStore: PlayheadStore
   nextAnalysisRunId: () => number
@@ -73,7 +74,6 @@ export function useAnalysisController({
   hasAnalysis,
   loopScope = 'section',
   fullLoopStrategy = 'edgeWrap',
-  fullLoopTailMs = 250,
   fullLoopMicroStretch = true,
   onFullLoopAnalyzed,
   dispatch,
@@ -102,7 +102,11 @@ export function useAnalysisController({
         candidate.crossfadeMs,
         candidate.curve,
       )
-      const auditionPoint = defaultAuditionPoint(candidate.start, candidate.end)
+      const auditionPoint = defaultAuditionPoint(
+        candidate.start,
+        candidate.end,
+        candidate.crossfadeMs,
+      )
       if (ok) {
         bumpSeekSeq()
         playheadStore.set(auditionPoint, Math.max(0, auditionPoint - candidate.start))
@@ -149,10 +153,15 @@ export function useAnalysisController({
   )
 
   const handleAnalyze = useCallback(
-    async (modeOverride?: AnalysisMode, scopeOverride?: LoopScope) => {
+    async (
+      modeOverride?: AnalysisMode,
+      scopeOverride?: LoopScope,
+      strategyOverride?: FullLoopStrategy,
+    ) => {
       if (!audio || analyzing) return
       const effectiveMode = modeOverride ?? analysisMode
       const effectiveScope = scopeOverride ?? loopScope
+      const effectiveStrategy = strategyOverride ?? fullLoopStrategy
       const runId = nextAnalysisRunId()
       dispatch({ type: 'ANALYSIS_STARTED', mode: effectiveMode })
       setStatus(t.statusAnalyzingAudio)
@@ -160,13 +169,13 @@ export function useAnalysisController({
         let result: AnalysisResult
         if (effectiveScope === 'fullTrack') {
           const fullResult = await analyzeFullTrackLoop({
-            strategy: fullLoopStrategy,
+            strategy: effectiveStrategy,
             mode: effectiveMode,
-            tailMs: fullLoopTailMs,
+            tailMs: DEFAULT_FULL_LOOP_MAX_TAIL_MS,
             enableMicroStretch: fullLoopMicroStretch,
           })
           if (!isCurrentAnalysisRun(runId)) return
-          onFullLoopAnalyzed?.(fullResult)
+          onFullLoopAnalyzed?.(fullResult, effectiveStrategy)
           result = fullTrackToAnalysisResult(fullResult)
         } else {
           result = await analyzeLoops({ mode: effectiveMode })
@@ -203,7 +212,6 @@ export function useAnalysisController({
       flashStatus,
       fullLoopMicroStretch,
       fullLoopStrategy,
-      fullLoopTailMs,
       isCurrentAnalysisRun,
       loopScope,
       nextAnalysisRunId,

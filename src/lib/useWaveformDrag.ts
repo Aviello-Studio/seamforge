@@ -82,6 +82,75 @@ export function useWaveformDrag({
   const cursorRef = useRef<string>('crosshair')
   const dragRef = useRef<DragState | null>(null)
   const panDragRef = useRef<PanDragState | null>(null)
+  const boundsRafRef = useRef<number | null>(null)
+  const pendingBoundsRef = useRef<[number, number] | null>(null)
+  const panRafRef = useRef<number | null>(null)
+  const pendingPanViewStartRef = useRef<number | null>(null)
+  const onChangeBoundsRef = useRef(onChangeBounds)
+  const setViewStartRef = useRef(setViewStart)
+
+  useEffect(() => {
+    onChangeBoundsRef.current = onChangeBounds
+    setViewStartRef.current = setViewStart
+  }, [onChangeBounds, setViewStart])
+
+  const cancelPendingBoundsRaf = useCallback(() => {
+    if (boundsRafRef.current !== null) {
+      window.cancelAnimationFrame(boundsRafRef.current)
+      boundsRafRef.current = null
+    }
+    pendingBoundsRef.current = null
+  }, [])
+
+  const flushPendingBounds = useCallback(() => {
+    boundsRafRef.current = null
+    const next = pendingBoundsRef.current
+    if (!next) return
+    pendingBoundsRef.current = null
+    onChangeBoundsRef.current(next[0], next[1])
+  }, [])
+
+  const scheduleBoundsUpdate = useCallback(
+    (nextStart: number, nextEnd: number) => {
+      pendingBoundsRef.current = [nextStart, nextEnd]
+      if (boundsRafRef.current !== null) return
+      if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+        flushPendingBounds()
+        return
+      }
+      boundsRafRef.current = window.requestAnimationFrame(flushPendingBounds)
+    },
+    [flushPendingBounds],
+  )
+
+  const cancelPendingPanRaf = useCallback(() => {
+    if (panRafRef.current !== null) {
+      window.cancelAnimationFrame(panRafRef.current)
+      panRafRef.current = null
+    }
+    pendingPanViewStartRef.current = null
+  }, [])
+
+  const flushPendingPan = useCallback(() => {
+    panRafRef.current = null
+    const next = pendingPanViewStartRef.current
+    if (next === null) return
+    pendingPanViewStartRef.current = null
+    setViewStartRef.current(next)
+  }, [])
+
+  const schedulePanUpdate = useCallback(
+    (nextViewStart: number) => {
+      pendingPanViewStartRef.current = nextViewStart
+      if (panRafRef.current !== null) return
+      if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+        flushPendingPan()
+        return
+      }
+      panRafRef.current = window.requestAnimationFrame(flushPendingPan)
+    },
+    [flushPendingPan],
+  )
 
   const setCursor = useCallback(
     (next: string) => {
@@ -103,12 +172,14 @@ export function useWaveformDrag({
       if (stage) {
         stage.style.cursor = ''
       }
+      cancelPendingBoundsRaf()
+      cancelPendingPanRaf()
       cursorRef.current = 'crosshair'
       dragRef.current = null
       panDragRef.current = null
       selectBandRef.current = null
     }
-  }, [selectBandRef, stageRef])
+  }, [cancelPendingBoundsRaf, cancelPendingPanRaf, selectBandRef, stageRef])
 
   useEffect(() => {
     if (disabled && !dragRef.current) {
@@ -199,19 +270,19 @@ export function useWaveformDrag({
 
     if (drag.mode === 'start') {
       const nextStart = clamp(xToTimeAt(x, width), 0, Math.max(0, drag.originEnd - MIN_LOOP_GAP_SEC))
-      onChangeBounds(nextStart, drag.originEnd)
       drag.lastBounds = [nextStart, drag.originEnd]
+      scheduleBoundsUpdate(nextStart, drag.originEnd)
     } else if (drag.mode === 'end') {
       const nextEnd = clamp(xToTimeAt(x, width), drag.originStart + MIN_LOOP_GAP_SEC, duration)
-      onChangeBounds(drag.originStart, nextEnd)
       drag.lastBounds = [drag.originStart, nextEnd]
+      scheduleBoundsUpdate(drag.originStart, nextEnd)
     } else if (drag.mode === 'move') {
       const movePlotWidth = Math.max(1, width - PAD_X * 2)
       const deltaSec = ((x - drag.originX) / movePlotWidth) * viewDuration
       const span = drag.originEnd - drag.originStart
       const nextStart = clamp(drag.originStart + deltaSec, 0, Math.max(0, duration - span))
-      onChangeBounds(nextStart, nextStart + span)
       drag.lastBounds = [nextStart, nextStart + span]
+      scheduleBoundsUpdate(nextStart, nextStart + span)
     } else if (drag.mode === 'seek') {
       const clampedTime = clamp(xToTimeAt(x, width), 0, duration)
       // Promote the plain seek click into a region-selection drag past the threshold.
@@ -239,6 +310,7 @@ export function useWaveformDrag({
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId)
     }
+    cancelPendingBoundsRaf()
     const finalMode = drag.mode
     const lastBounds = drag.lastBounds
     const originTime = drag.originTime
@@ -263,7 +335,11 @@ export function useWaveformDrag({
       onSeek(originTime)
       drawOverlay()
     } else if (finalMode !== 'seek' && lastBounds) {
-      onCommitBounds?.(lastBounds[0], lastBounds[1])
+      if (onCommitBounds) {
+        onCommitBounds(lastBounds[0], lastBounds[1])
+      } else {
+        onChangeBounds(lastBounds[0], lastBounds[1])
+      }
     }
   }
 
@@ -273,6 +349,7 @@ export function useWaveformDrag({
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId)
     }
+    cancelPendingBoundsRaf()
     const finalMode = drag.mode
     const lastBounds = drag.lastBounds
     selectBandRef.current = null
@@ -283,7 +360,11 @@ export function useWaveformDrag({
     // Aborted region selections discard the band without altering loop bounds. Handle drags
     // already updated React state during pointerMove, so commit their last bounds to stay in sync.
     if (finalMode !== 'select' && finalMode !== 'seek' && lastBounds) {
-      onCommitBounds?.(lastBounds[0], lastBounds[1])
+      if (onCommitBounds) {
+        onCommitBounds(lastBounds[0], lastBounds[1])
+      } else {
+        onChangeBounds(lastBounds[0], lastBounds[1])
+      }
     }
   }
 
@@ -318,7 +399,7 @@ export function useWaveformDrag({
     if (!drag || drag.rectWidth <= 0) return
 
     const deltaRatio = (event.clientX - drag.originX) / drag.rectWidth
-    setViewStart(clamp(drag.originViewStart + deltaRatio * safeDuration, 0, maxViewStart))
+    schedulePanUpdate(clamp(drag.originViewStart + deltaRatio * safeDuration, 0, maxViewStart))
   }
 
   const endPanDrag = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -327,6 +408,11 @@ export function useWaveformDrag({
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId)
     }
+    if (panRafRef.current !== null) {
+      window.cancelAnimationFrame(panRafRef.current)
+      panRafRef.current = null
+    }
+    flushPendingPan()
     panDragRef.current = null
   }
 

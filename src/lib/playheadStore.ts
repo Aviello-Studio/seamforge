@@ -41,8 +41,12 @@ export function createPlayheadStore(
   }
 }
 
-export function usePlayheadSubscription(store: PlayheadStore, onSync: () => void): void {
+export function usePlayheadSubscription(
+  store: PlayheadStore | null | undefined,
+  onSync: () => void,
+): void {
   useEffect(() => {
+    if (!store) return
     onSync()
     return store.subscribe(onSync)
   }, [store, onSync])

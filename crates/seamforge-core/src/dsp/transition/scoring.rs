@@ -38,6 +38,7 @@ struct OverlapWindow {
     overlap_a: f64,
     overlap_b: f64,
     bars: u32,
+    base_bars: u32,
     bar_aligned: bool,
 }
 
@@ -63,6 +64,7 @@ pub(super) fn discover_and_score_pairs(
                     overlap_a,
                     overlap_b,
                     bars,
+                    base_bars,
                     bar_aligned: a_aligned && b_aligned,
                 };
                 scored.push(score_pair(ctx, &win));
@@ -140,7 +142,7 @@ fn build_overlap_options(
     base_bars: u32,
 ) -> Vec<(u32, f64)> {
     let min_dur = sum_a.duration.min(sum_b.duration);
-    let max_fit_sec = (min_dur * 0.70).max(1e-6);
+    let max_fit_sec = (min_dur * 0.75).max(1e-6);
     let min_overlap = MIN_OVERLAP_SEC.min(max_fit_sec);
     let Some(bpm_a) = sum_a.bpm else {
         let dur = FALLBACK_OVERLAP_SEC.min(max_fit_sec).max(min_overlap);
@@ -175,7 +177,11 @@ fn build_overlap_options(
 
 fn collect_exit_cues(track: &TrackSummary, overlap_sec: f64) -> Vec<(f64, bool)> {
     let max_exit = (track.duration - overlap_sec).max(0.0);
-    let min_exit = (track.duration * 0.55).min(max_exit);
+    let min_exit = if max_exit > track.duration * 0.55 {
+        track.duration * 0.55
+    } else {
+        (max_exit * 0.40).max(0.0)
+    };
     let mut cues: Vec<(f64, bool)> = downbeat_times(track)
         .into_iter()
         .filter(|&t| t >= min_exit && t <= max_exit)
@@ -236,15 +242,22 @@ fn score_pair(ctx: &PairScoringContext<'_>, win: &OverlapWindow) -> ScoredPair {
     let vocal_clash = compute_vocal_clash(ctx.sum_a, ctx.sum_b, win);
     let chroma_sim = compute_overlap_chroma_sim(ctx.sum_a, ctx.sum_b, win, ctx.pitch_shift_b);
     let camelot_score = camelot_compatibility_score(ctx.eff_camelot_dist);
-    let harmonic = (0.65 * camelot_score + 0.35 * chroma_sim).clamp(0.0, 1.0);
+    let harmonic = (0.62 * camelot_score + 0.38 * chroma_sim).clamp(0.0, 1.0);
     let energy_score = compute_energy_contour_score(ctx.sum_a, ctx.sum_b, win);
-    let phase_score = if win.bar_aligned { 1.0f32 } else { 0.65f32 };
+    let phase_score = if win.bar_aligned { 1.0f32 } else { 0.62f32 };
+    let bars_pref = if win.bars == win.base_bars {
+        0.04f32
+    } else {
+        0.0f32
+    };
 
-    let raw = 0.28 * harmonic
-        + 0.24 * ctx.tempo_score
-        + 0.22 * (1.0 - vocal_clash)
+    let raw = (0.26 * harmonic
+        + 0.22 * ctx.tempo_score
+        + 0.26 * (1.0 - vocal_clash)
         + 0.14 * energy_score
-        + 0.12 * phase_score;
+        + 0.12 * phase_score
+        + bars_pref)
+        .clamp(0.0, 1.0);
 
     ScoredPair {
         exit_a_sec: win.exit_a,
@@ -354,7 +367,12 @@ fn compute_energy_contour_score(
 
     let a_trend = ((a_first - a_second + 3.0) / 9.0).clamp(0.0, 1.0);
     let b_trend = ((b_second - b_first + 3.0) / 9.0).clamp(0.0, 1.0);
-    0.5 * (a_trend + b_trend)
+    // Reward matched energy levels across the overlap so quiet intro/outro gaps don't win.
+    let level_match = (-((a_first - b_second).abs() / 10.0)).exp().clamp(0.0, 1.0);
+    let active_a = ((a_first + 42.0) / 24.0).clamp(0.0, 1.0);
+    let active_b = ((b_second + 42.0) / 24.0).clamp(0.0, 1.0);
+    (0.40 * (0.5 * (a_trend + b_trend)) + 0.35 * level_match + 0.25 * active_a.min(active_b))
+        .clamp(0.0, 1.0)
 }
 
 fn mean_rms(track: &TrackSummary, start_sec: f64, span_sec: f64) -> f32 {

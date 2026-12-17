@@ -1,22 +1,28 @@
-use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI};
+use std::f64::consts::{FRAC_PI_2, PI};
 use std::sync::atomic::AtomicBool;
 
+use super::filters::{HIGH_CROSSOVER_HZ, LOW_CROSSOVER_HZ, SweepBiquad};
 use super::{
     MID_CENTER_DIP_DEPTH, TransitionStyle, echo_dry_a_gain, echo_entry_b_gain,
-    eq_bass_swap_low_gains,
+    eq_bass_swap_low_gains, fade_center_dip, rise_energy_lift,
 };
-use crate::dsp::biquad::Biquad;
-use crate::dsp::math::check_cancelled;
+use crate::dsp::biquad::{Biquad, ThreeBandLr4};
+use crate::dsp::math::{
+    blend_edge_cosine, center_mid_handoff_gains, check_cancelled,
+    has_true_stereo_width as stereo_pair_has_width, smoothstep_cos,
+};
 use crate::error::AppError;
 use crate::model::finite_or_zero;
 
-const LOW_CROSSOVER_HZ: f64 = 150.0;
-const HIGH_CROSSOVER_HZ: f64 = 3_200.0;
-const SWEEP_UPDATE_STRIDE: usize = 64;
+const SWEEP_UPDATE_STRIDE: usize = 16;
+const RISE_HPF_START_HZ: f64 = 30.0;
+const RISE_HPF_END_HZ: f64 = 3_800.0;
+const RISE_LPF_START_HZ: f64 = 260.0;
+const RISE_LPF_END_HZ: f64 = 18_000.0;
 const ECHO_FEEDBACK: f64 = 0.52;
-const ECHO_HPF_HZ: f64 = 350.0;
-const EDGE_BLEND_SEC: f64 = 0.012;
-const BASS_RAMP_SEC: f64 = 0.010;
+const ECHO_WET_GAIN: f64 = 0.60;
+const ECHO_HPF_HZ: f64 = 320.0;
+const ECHO_LPF_HZ: f64 = 4_200.0;
 
 pub(super) fn mix_overlap(
     overlap_a: &[Vec<f32>],
@@ -44,75 +50,21 @@ pub(super) fn mix_overlap(
     Ok(out)
 }
 
-/// Blends dry `overlap_a` -> wet over the opening ~12 ms and wet -> dry `overlap_b` over the
-/// closing ~12 ms so IIR startup transients and all-pass phase inversion never click at splices.
 fn blend_overlap_edges(
     out: &mut [Vec<f32>],
     overlap_a: &[Vec<f32>],
     overlap_b: &[Vec<f32>],
     sample_rate: u32,
 ) {
-    let frames = out.first().map_or(0, Vec::len);
-    if frames < 2 {
-        return;
-    }
-    let blend = (frames / 6)
-        .min((EDGE_BLEND_SEC * sample_rate as f64).round() as usize)
-        .max(1);
-    let denom = blend as f64;
     for ch in 0..out.len() {
-        let dst = &mut out[ch];
-        let a_ch = &overlap_a[ch];
-        let b_ch = &overlap_b[ch];
-        for i in 0..blend {
-            let w = 0.5 * (1.0 - (PI * i as f64 / denom).cos());
-            let dry = finite_or_zero(a_ch[i]) as f64;
-            dst[i] = (dry * (1.0 - w) + dst[i] as f64 * w) as f32;
-        }
-        let tail_start = frames - blend;
-        for i in 0..blend {
-            let frac = (i + 1) as f64 / denom;
-            let w = 0.5 * (1.0 - (PI * frac).cos());
-            let idx = tail_start + i;
-            let dry = finite_or_zero(b_ch[idx]) as f64;
-            dst[idx] = (dst[idx] as f64 * (1.0 - w) + dry * w) as f32;
-        }
+        blend_edge_cosine(&mut out[ch], &overlap_a[ch], &overlap_b[ch], sample_rate);
     }
 }
 
-struct ThreeBandLr4 {
-    lp_low_1: Biquad,
-    lp_low_2: Biquad,
-    hp_low_1: Biquad,
-    hp_low_2: Biquad,
-    lp_high_1: Biquad,
-    lp_high_2: Biquad,
-    hp_high_1: Biquad,
-    hp_high_2: Biquad,
-}
-
-impl ThreeBandLr4 {
-    fn new(sr: f64) -> Self {
-        Self {
-            lp_low_1: Biquad::lowpass(LOW_CROSSOVER_HZ, sr),
-            lp_low_2: Biquad::lowpass(LOW_CROSSOVER_HZ, sr),
-            hp_low_1: Biquad::highpass(LOW_CROSSOVER_HZ, sr),
-            hp_low_2: Biquad::highpass(LOW_CROSSOVER_HZ, sr),
-            lp_high_1: Biquad::lowpass(HIGH_CROSSOVER_HZ, sr),
-            lp_high_2: Biquad::lowpass(HIGH_CROSSOVER_HZ, sr),
-            hp_high_1: Biquad::highpass(HIGH_CROSSOVER_HZ, sr),
-            hp_high_2: Biquad::highpass(HIGH_CROSSOVER_HZ, sr),
-        }
-    }
-
-    #[inline]
-    fn split(&mut self, x: f64) -> (f64, f64, f64) {
-        let low = self.lp_low_2.process(self.lp_low_1.process(x));
-        let mid_high = self.hp_low_2.process(self.hp_low_1.process(x));
-        let mid = self.lp_high_2.process(self.lp_high_1.process(mid_high));
-        let high = self.hp_high_2.process(self.hp_high_1.process(mid_high));
-        (low, mid, high)
-    }
+/// Returns true when a 2-channel slice carries genuine stereo width (not dual-mono or tiny tilt),
+/// so Mid/Side vocal-pocket handoff preserves continuous stereo beds without hollowing dual-mono.
+pub(super) fn has_true_stereo_width(channels: &[Vec<f32>]) -> bool {
+    channels.len() == 2 && stereo_pair_has_width(&channels[0], &channels[1])
 }
 
 fn render_eq_bass_swap(
@@ -121,15 +73,21 @@ fn render_eq_bass_swap(
     sample_rate: u32,
     cancel: &AtomicBool,
 ) -> Result<Vec<Vec<f32>>, AppError> {
+    if overlap_a.len() == 2
+        && overlap_b.len() == 2
+        && (has_true_stereo_width(overlap_a) || has_true_stereo_width(overlap_b))
+    {
+        return render_eq_bass_swap_stereo_ms(overlap_a, overlap_b, sample_rate, cancel);
+    }
+
     let frames = overlap_a.first().map_or(0, Vec::len);
     let sr = sample_rate as f64;
     let denom = frames.saturating_sub(1).max(1) as f64;
-    let bass_ramp = ((BASS_RAMP_SEC * sr).round() as usize).min(frames / 4);
     let mut out = vec![vec![0.0f32; frames]; overlap_a.len()];
 
     for ch in 0..overlap_a.len() {
-        let mut split_a = ThreeBandLr4::new(sr);
-        let mut split_b = ThreeBandLr4::new(sr);
+        let mut split_a = ThreeBandLr4::new(LOW_CROSSOVER_HZ, HIGH_CROSSOVER_HZ, sr);
+        let mut split_b = ThreeBandLr4::new(LOW_CROSSOVER_HZ, HIGH_CROSSOVER_HZ, sr);
         let a_ch = &overlap_a[ch];
         let b_ch = &overlap_b[ch];
         let dst = &mut out[ch];
@@ -139,17 +97,13 @@ fn render_eq_bass_swap(
                 check_cancelled(cancel)?;
             }
             let t = i as f64 / denom;
+            let u = smoothstep_cos(t);
             let (al, am, ah) = split_a.split(finite_or_zero(a_ch[i]) as f64);
             let (bl, bm, bh) = split_b.split(finite_or_zero(b_ch[i]) as f64);
 
-            let (g_al, raw_g_bl) = eq_bass_swap_low_gains(t);
-            let g_bl = if bass_ramp > 0 && i < bass_ramp {
-                raw_g_bl * 0.5 * (1.0 - (PI * i as f64 / bass_ramp as f64).cos())
-            } else {
-                raw_g_bl
-            };
-            let ep_a = (t * FRAC_PI_2).cos();
-            let ep_b = (t * FRAC_PI_2).sin();
+            let (g_al, g_bl) = eq_bass_swap_low_gains(t);
+            let ep_a = (u * FRAC_PI_2).cos();
+            let ep_b = (u * FRAC_PI_2).sin();
             let mid_dip = 1.0 - MID_CENTER_DIP_DEPTH * (PI * t).sin().powi(2);
 
             let y =
@@ -158,6 +112,58 @@ fn render_eq_bass_swap(
         }
     }
     Ok(out)
+}
+
+/// Spotify "Blend"-inspired stereo 3-band bass-swap with constant-power Mid/Side vocal handoff:
+/// lows swap crisply across `0.36..0.64`, center mid (`M`) hands off over `0.22..0.78`,
+/// and stereo sides (`S`) + highs glide over `0..1`.
+fn render_eq_bass_swap_stereo_ms(
+    overlap_a: &[Vec<f32>],
+    overlap_b: &[Vec<f32>],
+    sample_rate: u32,
+    cancel: &AtomicBool,
+) -> Result<Vec<Vec<f32>>, AppError> {
+    let frames = overlap_a[0].len();
+    let sr = sample_rate as f64;
+    let denom = frames.saturating_sub(1).max(1) as f64;
+    let mut out_l = vec![0.0f32; frames];
+    let mut out_r = vec![0.0f32; frames];
+
+    let mut split_a_l = ThreeBandLr4::new(LOW_CROSSOVER_HZ, HIGH_CROSSOVER_HZ, sr);
+    let mut split_a_r = ThreeBandLr4::new(LOW_CROSSOVER_HZ, HIGH_CROSSOVER_HZ, sr);
+    let mut split_b_l = ThreeBandLr4::new(LOW_CROSSOVER_HZ, HIGH_CROSSOVER_HZ, sr);
+    let mut split_b_r = ThreeBandLr4::new(LOW_CROSSOVER_HZ, HIGH_CROSSOVER_HZ, sr);
+
+    for i in 0..frames {
+        if i & 4095 == 0 {
+            check_cancelled(cancel)?;
+        }
+        let t = i as f64 / denom;
+        let u = smoothstep_cos(t);
+
+        let (al_l, am_l, ah_l) = split_a_l.split(finite_or_zero(overlap_a[0][i]) as f64);
+        let (al_r, am_r, ah_r) = split_a_r.split(finite_or_zero(overlap_a[1][i]) as f64);
+        let (bl_l, bm_l, bh_l) = split_b_l.split(finite_or_zero(overlap_b[0][i]) as f64);
+        let (bl_r, bm_r, bh_r) = split_b_r.split(finite_or_zero(overlap_b[1][i]) as f64);
+
+        let (g_al, g_bl) = eq_bass_swap_low_gains(t);
+        let ep_a = (u * FRAC_PI_2).cos();
+        let ep_b = (u * FRAC_PI_2).sin();
+        let (g_am_center, g_bm_center) = center_mid_handoff_gains(t);
+
+        let am_m = 0.5 * (am_l + am_r);
+        let am_s = 0.5 * (am_l - am_r);
+        let bm_m = 0.5 * (bm_l + bm_r);
+        let bm_s = 0.5 * (bm_l - bm_r);
+
+        let mid_m = am_m * g_am_center + bm_m * g_bm_center;
+        let mid_s = am_s * ep_a + bm_s * ep_b;
+
+        out_l[i] = (al_l * g_al + bl_l * g_bl + (mid_m + mid_s) + ah_l * ep_a + bh_l * ep_b) as f32;
+        out_r[i] = (al_r * g_al + bl_r * g_bl + (mid_m - mid_s) + ah_r * ep_a + bh_r * ep_b) as f32;
+    }
+
+    Ok(vec![out_l, out_r])
 }
 
 fn render_smooth_crossfade(
@@ -186,6 +192,7 @@ fn render_smooth_crossfade(
                 check_cancelled(cancel)?;
             }
             let t = i as f64 / denom;
+            let u = smoothstep_cos(t);
             let xa = finite_or_zero(overlap_a[ch][i]) as f64;
             let xb = finite_or_zero(overlap_b[ch][i]) as f64;
             let al = lp_a2.process(lp_a1.process(xa));
@@ -193,73 +200,13 @@ fn render_smooth_crossfade(
             let bl = lp_b2.process(lp_b1.process(xb));
             let bh = hp_b2.process(hp_b1.process(xb));
 
-            let ep_a = (t * FRAC_PI_2).cos();
-            let ep_b = (t * FRAC_PI_2).sin();
-            out[ch][i] = (al * (1.0 - t) + bl * t + ah * ep_a + bh * ep_b) as f32;
+            let dip = fade_center_dip(t);
+            let ep_a = (u * FRAC_PI_2).cos() * dip;
+            let ep_b = (u * FRAC_PI_2).sin() * dip;
+            out[ch][i] = (al * (1.0 - u) + bl * u + ah * ep_a + bh * ep_b) as f32;
         }
     }
     Ok(out)
-}
-
-/// Time-varying Butterworth biquad that preserves `z1`/`z2` across smooth cutoff updates.
-struct SweepBiquad {
-    b0: f64,
-    b1: f64,
-    b2: f64,
-    a1: f64,
-    a2: f64,
-    z1: f64,
-    z2: f64,
-    sr: f64,
-    highpass: bool,
-}
-
-impl SweepBiquad {
-    fn new(fc: f64, sr: f64, highpass: bool) -> Self {
-        let mut flt = Self {
-            b0: 1.0,
-            b1: 0.0,
-            b2: 0.0,
-            a1: 0.0,
-            a2: 0.0,
-            z1: 0.0,
-            z2: 0.0,
-            sr,
-            highpass,
-        };
-        flt.set_cutoff(fc);
-        flt
-    }
-
-    fn set_cutoff(&mut self, fc: f64) {
-        let max_hz = 0.45 * self.sr;
-        if !self.sr.is_finite() || !fc.is_finite() || self.sr <= 0.0 || max_hz < 1.0 {
-            return;
-        }
-        let fc_c = fc.clamp(10.0f64.min(max_hz), max_hz);
-        let w0 = 2.0 * PI * fc_c / self.sr;
-        let cos_w0 = w0.cos();
-        let alpha = w0.sin() * FRAC_1_SQRT_2;
-        let a0 = 1.0 + alpha;
-        let num = if self.highpass {
-            1.0 + cos_w0
-        } else {
-            1.0 - cos_w0
-        };
-        self.b0 = num * 0.5 / a0;
-        self.b1 = if self.highpass { -num / a0 } else { num / a0 };
-        self.b2 = self.b0;
-        self.a1 = (-2.0 * cos_w0) / a0;
-        self.a2 = (1.0 - alpha) / a0;
-    }
-
-    #[inline]
-    fn process(&mut self, x: f64) -> f64 {
-        let y = self.b0 * x + self.z1;
-        self.z1 = self.b1 * x - self.a1 * y + self.z2;
-        self.z2 = self.b2 * x - self.a2 * y;
-        y
-    }
 }
 
 fn render_filter_sweep(
@@ -274,25 +221,27 @@ fn render_filter_sweep(
     let mut out = vec![vec![0.0f32; frames]; overlap_a.len()];
 
     for ch in 0..overlap_a.len() {
-        let mut hpf_a = SweepBiquad::new(40.0, sr, true);
-        let mut lpf_b = SweepBiquad::new(500.0, sr, false);
+        let mut hpf_a = SweepBiquad::new(RISE_HPF_START_HZ, sr, true);
+        let mut lpf_b = SweepBiquad::new(RISE_LPF_START_HZ, sr, false);
 
         for i in 0..frames {
             if i & 4095 == 0 {
                 check_cancelled(cancel)?;
             }
             let t = i as f64 / denom;
+            let u = smoothstep_cos(t);
             if i % SWEEP_UPDATE_STRIDE == 0 {
-                let fc_a = 40.0 * (2_400.0f64 / 40.0).powf(t);
-                let fc_b = 500.0 * (18_000.0f64 / 500.0).powf(t);
+                let fc_a = RISE_HPF_START_HZ * (RISE_HPF_END_HZ / RISE_HPF_START_HZ).powf(u);
+                let fc_b = RISE_LPF_START_HZ * (RISE_LPF_END_HZ / RISE_LPF_START_HZ).powf(u);
                 hpf_a.set_cutoff(fc_a);
                 lpf_b.set_cutoff(fc_b);
             }
             let ya = hpf_a.process(finite_or_zero(overlap_a[ch][i]) as f64);
             let yb = lpf_b.process(finite_or_zero(overlap_b[ch][i]) as f64);
-            let ep_a = (t * FRAC_PI_2).cos();
-            let ep_b = (t * FRAC_PI_2).sin();
-            out[ch][i] = (ya * ep_a + yb * ep_b) as f32;
+            let ep_a = (u * FRAC_PI_2).cos();
+            let ep_b = (u * FRAC_PI_2).sin();
+            let lift = rise_energy_lift(t, u);
+            out[ch][i] = (ya * ep_a + yb * ep_b * lift) as f32;
         }
     }
     Ok(out)
@@ -320,6 +269,9 @@ fn render_echo_out(
     let mut hpfs: Vec<Biquad> = (0..num_ch)
         .map(|_| Biquad::highpass(ECHO_HPF_HZ, sr))
         .collect();
+    let mut lpfs: Vec<Biquad> = (0..num_ch)
+        .map(|_| Biquad::lowpass(ECHO_LPF_HZ, sr))
+        .collect();
     let mut out = vec![vec![0.0f32; frames]; num_ch];
     let mut read_buf = vec![0.0f64; num_ch];
 
@@ -329,15 +281,15 @@ fn render_echo_out(
         }
         let t = i as f64 / denom;
         let dry_a = echo_dry_a_gain(t);
-        let send_a = if t <= 0.50 {
-            1.0
-        } else if t >= 0.55 {
+        let send_a = if t <= 0.42 {
+            smoothstep_cos((t / 0.08).min(1.0))
+        } else if t >= 0.56 {
             0.0
         } else {
-            0.5 * (1.0 + (PI * (t - 0.50) / 0.05).cos())
+            1.0 - smoothstep_cos((t - 0.42) / 0.14)
         };
-        let tail_fade = if t > 0.90 {
-            ((1.0 - t) / 0.10).clamp(0.0, 1.0)
+        let tail_fade = if t > 0.85 {
+            1.0 - smoothstep_cos((t - 0.85) / 0.15)
         } else {
             1.0
         };
@@ -352,15 +304,15 @@ fn render_echo_out(
             let xa = finite_or_zero(overlap_a[ch][i]) as f64;
             let xb = finite_or_zero(overlap_b[ch][i]) as f64;
             let wet = read_buf[ch] * tail_fade;
-            out[ch][i] = (xa * dry_a + wet * 0.65 + xb * in_b) as f32;
+            out[ch][i] = (xa * dry_a + wet * ECHO_WET_GAIN + xb * in_b) as f32;
 
-            // Stereo ping-pong crosses feedback L <-> R; mono/other channels self-feed cleanly.
+            // Stereo ping-pong crosses feedback L <-> R with warm band-limited dub tone.
             let fb_src = if num_ch == 2 {
                 read_buf[1 - ch]
             } else {
                 read_buf[ch]
             };
-            let filtered = hpfs[ch].process(xa * send_a + fb_src * ECHO_FEEDBACK);
+            let filtered = lpfs[ch].process(hpfs[ch].process(xa * send_a + fb_src * ECHO_FEEDBACK));
             delay_lines[ch][d_idx] = filtered;
         }
     }

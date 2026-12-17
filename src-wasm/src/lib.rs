@@ -209,6 +209,11 @@ impl SeamForgeEngine {
         self.pending_export_files = Vec::new();
     }
 
+    pub fn swap_tracks(&mut self) -> Result<String, JsValue> {
+        let swapped = self.swap_tracks_inner().map_err(to_js_err)?;
+        to_json(&swapped)
+    }
+
     pub fn apply_trim(&mut self, start_sec: f64, end_sec: f64) -> Result<String, JsValue> {
         let summary = self
             .apply_trim_inner(start_sec, end_sec)
@@ -236,7 +241,7 @@ impl SeamForgeEngine {
     }
 
     pub fn analyze_loops(
-        &self,
+        &mut self,
         config_json: Option<String>,
         on_progress: &js_sys::Function,
     ) -> Result<String, JsValue> {
@@ -247,7 +252,7 @@ impl SeamForgeEngine {
     }
 
     pub fn analyze_full_track_loop(
-        &self,
+        &mut self,
         config_json: Option<String>,
         on_progress: &js_sys::Function,
     ) -> Result<String, JsValue> {
@@ -272,7 +277,7 @@ impl SeamForgeEngine {
     }
 
     pub fn analyze_transition(
-        &self,
+        &mut self,
         config_json: Option<String>,
         on_progress: &js_sys::Function,
     ) -> Result<String, JsValue> {
@@ -285,24 +290,6 @@ impl SeamForgeEngine {
     pub fn render_transition_mix(&mut self, params_json: &str) -> Result<String, JsValue> {
         let preview = self
             .render_transition_mix_inner(params_json)
-            .map_err(to_js_err)?;
-        to_json(&preview)
-    }
-
-    pub fn analyze_mashup(
-        &self,
-        config_json: Option<String>,
-        on_progress: &js_sys::Function,
-    ) -> Result<String, JsValue> {
-        let result = run_with_js_progress(on_progress, |cb| {
-            self.analyze_mashup_inner(config_json.as_deref(), cb)
-        })?;
-        to_json(&result)
-    }
-
-    pub fn render_mashup_mix(&mut self, params_json: &str) -> Result<String, JsValue> {
-        let preview = self
-            .render_mashup_mix_inner(params_json)
             .map_err(to_js_err)?;
         to_json(&preview)
     }

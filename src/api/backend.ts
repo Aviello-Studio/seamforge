@@ -16,10 +16,6 @@ import type {
   FullLoopConfig,
   FullLoopRenderParams,
   FullTrackLoopResult,
-  MashupAnalysisResult,
-  MashupConfig,
-  MashupPreviewData,
-  MashupRenderParams,
   PlaybackState,
   SeamPreviewData,
   TransitionAnalysisResult,
@@ -278,6 +274,11 @@ export async function clearSecondaryAudio(): Promise<void> {
   return invoke<void>('clear_secondary_audio')
 }
 
+export async function swapTracks(): Promise<[AudioSummary, AudioSummary]> {
+  requireTauriRuntime('swapping tracks')
+  return invoke<[AudioSummary, AudioSummary]>('swap_tracks')
+}
+
 export async function analyzeFullTrackLoop(config?: FullLoopConfig): Promise<FullTrackLoopResult> {
   requireTauriRuntime('analyzing full-track loop')
   return invoke<FullTrackLoopResult>('analyze_full_track_loop', { config: config ?? null })
@@ -307,16 +308,6 @@ export async function renderTransitionMix(
 ): Promise<TransitionPreviewData> {
   requireTauriRuntime('rendering transition')
   return invoke<TransitionPreviewData>('render_transition_mix', { params })
-}
-
-export async function analyzeMashup(config?: MashupConfig): Promise<MashupAnalysisResult> {
-  requireTauriRuntime('analyzing mashup')
-  return invoke<MashupAnalysisResult>('analyze_mashup', { config: config ?? null })
-}
-
-export async function renderMashupMix(params: MashupRenderParams): Promise<MashupPreviewData> {
-  requireTauriRuntime('rendering mashup')
-  return invoke<MashupPreviewData>('render_mashup_mix', { params })
 }
 
 export async function onAnalysisProgress(

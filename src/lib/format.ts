@@ -24,7 +24,7 @@ export function formatTimeDetailed(seconds: number): string {
   return formatClock(seconds, 1000, 3)
 }
 
-export type ExportNameKind = 'loop' | 'transition' | 'mashup'
+export type ExportNameKind = 'loop' | 'transition'
 
 export function defaultExportFileName(sourceName: string, kind: ExportNameKind = 'loop'): string {
   const tag = kind === 'loop' ? 'seamless' : kind

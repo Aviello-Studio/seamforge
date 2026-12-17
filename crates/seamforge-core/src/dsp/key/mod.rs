@@ -216,6 +216,7 @@ pub fn camelot_distance(a: &MusicalKey, b: &MusicalKey) -> u8 {
 
 /// Returns minimal transposition in `[-5..=6]` semitones to align `source` harmonically with `target`.
 /// When `allow_relative` is true and modes differ, aligns `source` to `target`'s relative major/minor.
+#[cfg(test)]
 pub fn optimal_semitone_shift(
     source: &MusicalKey,
     target: &MusicalKey,

@@ -9,7 +9,9 @@ export {
 export {
   I18nProvider,
   isSupportedLocale,
-  TRANSLATIONS,
+  loadLocaleCatalog,
+  preloadInitialLocale,
+  preloadLocale,
   useI18n,
 } from './I18nProvider'
 export {

@@ -1,164 +1,10 @@
-use std::f64::consts::{PI, TAU};
-
 use rustfft::{FftPlanner, num_complex::Complex};
 
+use super::burg::{
+    BurgScratch, blend_edge_prediction, burg_edge_predict_seam, fill_damped_c1_seam,
+};
 use super::filters::filtfilt_2stage;
 use crate::dsp::biquad::Biquad;
-
-fn blend_edge_prediction(dst: &mut [f64], pred: &[f64], blend_start: usize, from_end: bool) {
-    let n = dst.len();
-    let m_fit = pred.len().min(n / 3);
-    let blend_span = m_fit.saturating_sub(blend_start).max(1);
-    for (t, &pred_v) in pred.iter().take(m_fit).enumerate() {
-        let idx = if from_end { n - 1 - t } else { t };
-        if t < blend_start {
-            dst[idx] = pred_v;
-        } else {
-            let u = (t - blend_start) as f64 / blend_span as f64;
-            let beta = 0.5 * (1.0 - (PI * u).cos());
-            dst[idx] = (1.0 - beta) * pred_v + beta * dst[idx];
-        }
-    }
-}
-
-fn estimate_local_omega_seam(signal: &[f64], sr: f64) -> f64 {
-    if signal.len() < 4 || sr <= 0.0 {
-        return TAU * 60.0 / sr.max(1.0);
-    }
-    let m = ((0.050 * sr).round() as usize).clamp(4, signal.len());
-    let s = &signal[signal.len() - m..];
-    let mut sum_x2 = 0.0f64;
-    let mut sum_dx2 = 0.0f64;
-    for k in 1..s.len() {
-        sum_x2 += s[k] * s[k];
-        let dx = s[k] - s[k - 1];
-        sum_dx2 += dx * dx;
-    }
-    let w_min = TAU * 14.0 / sr;
-    let w_max = TAU * 125.0 / sr;
-    if sum_x2 > 1e-12 {
-        (sum_dx2 / sum_x2).sqrt().clamp(w_min, w_max)
-    } else {
-        TAU * 60.0 / sr
-    }
-}
-
-fn fill_damped_c1_seam(out: &mut [f64], src: &[f64], sr: f64) {
-    if out.is_empty() || src.len() < 2 {
-        out.fill(0.0);
-        return;
-    }
-    let w = estimate_local_omega_seam(src, sr);
-    let v = src[src.len() - 1];
-    let d = src[src.len() - 1] - src[src.len() - 2];
-    let tau = (0.150 * sr).max(16.0);
-    let len = out.len();
-    for (idx, slot) in out.iter_mut().enumerate() {
-        let k = (idx + 1) as f64;
-        let taper = (-k / tau).exp() * (1.0 - (idx as f64 / len as f64));
-        *slot = (v * (w * k).cos() + (d / w) * (w * k).sin()) * taper;
-    }
-}
-
-// Burg maximum-entropy AR(p) edge predictor (p <= 16) on reverse-time decimated low-pass samples:
-// reflection coefficients k_m = -2*<ef, eb>/(||ef||^2 + ||eb||^2) clamped to |k_m| <= 0.985 keep
-// all poles strictly inside the unit circle before Catmull-Rom upsampling across the transient edge.
-fn burg_edge_predict_seam(lp_edge: &[f64], stride: usize, skip_dec: usize) -> Option<Vec<f64>> {
-    if stride == 0 || skip_dec == 0 || lp_edge.is_empty() {
-        return None;
-    }
-    let dec_total = (lp_edge.len() - 1) / stride + 1;
-    if dec_total <= skip_dec + 32 {
-        return None;
-    }
-    let mut train: Vec<f64> = (skip_dec..dec_total)
-        .rev()
-        .map(|k| lp_edge[k * stride])
-        .collect();
-    let m_tr = train.len();
-    let mean_tr = train.iter().sum::<f64>() / m_tr as f64;
-    for v in &mut train {
-        *v -= mean_tr;
-    }
-
-    let order = 16usize.min(m_tr / 4);
-    if order < 2 {
-        return None;
-    }
-    let mut ef = train.clone();
-    let mut eb = train.clone();
-    let mut a = vec![0.0f64; order + 1];
-    let mut a_next = vec![0.0f64; order + 1];
-    a[0] = 1.0;
-
-    for m in 1..=order {
-        let mut num = 0.0f64;
-        let mut den = 0.0f64;
-        for t in m..m_tr {
-            num += ef[t] * eb[t - 1];
-            den += ef[t] * ef[t] + eb[t - 1] * eb[t - 1];
-        }
-        if den <= 1e-24 {
-            break;
-        }
-        let k = (-2.0 * num / den).clamp(-0.985, 0.985);
-        a_next[0] = 1.0;
-        for j in 1..m {
-            a_next[j] = a[j] + k * a[m - j];
-        }
-        a_next[m] = k;
-        a[..=m].copy_from_slice(&a_next[..=m]);
-        for t in (m..m_tr).rev() {
-            let fn_v = ef[t] + k * eb[t - 1];
-            let bn_v = eb[t - 1] + k * ef[t];
-            ef[t] = fn_v;
-            eb[t] = bn_v;
-        }
-    }
-
-    let need = skip_dec + 1;
-    let mut hist = Vec::with_capacity(m_tr + need);
-    hist.extend_from_slice(&train);
-    for _ in 0..need {
-        let cur = hist.len();
-        let mut pred = 0.0f64;
-        for j in 1..=order {
-            pred -= a[j] * hist[cur - j];
-        }
-        hist.push(pred);
-    }
-
-    if dec_total <= skip_dec + 6 {
-        return None;
-    }
-    let mut knots = Vec::with_capacity(skip_dec + 8);
-    for idx in (0..need).rev() {
-        knots.push(hist[m_tr + idx] + mean_tr);
-    }
-    for k in 0..=6 {
-        knots.push(lp_edge[(skip_dec + k) * stride]);
-    }
-
-    let out_len = (skip_dec + 4) * stride + 1;
-    let mut out = Vec::with_capacity(out_len);
-    for t in 0..out_len {
-        let g = t / stride;
-        let u = (t % stride) as f64 / stride as f64;
-        let p0 = knots[g];
-        let p1 = knots[g + 1];
-        let p2 = knots[g + 2];
-        let p3 = knots[g + 3];
-        let u2 = u * u;
-        let u3 = u2 * u;
-        let v = 0.5
-            * ((2.0 * p1)
-                + (-p0 + p2) * u
-                + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * u2
-                + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * u3);
-        out.push(v);
-    }
-    Some(out)
-}
 
 #[derive(Default)]
 pub(super) struct SeamBpScratch {
@@ -174,6 +20,7 @@ pub(super) struct SeamBpScratch {
     pub(super) head_filt: Vec<f64>,
     pub(super) hp_t: Vec<f64>,
     pub(super) hp_h: Vec<f64>,
+    pub(super) burg: BurgScratch,
 }
 
 pub(crate) struct SeamEvalScratch {
@@ -240,14 +87,19 @@ pub(super) fn seam_bp_20_120_into(
         let w_len = ((0.090 * sr).round() as usize).min(n);
         if w_len > (skip_dec + 38) * stride {
             let blend_start = skip_dec * stride;
-            if let Some(left_pred) = burg_edge_predict_seam(&lp0_ref[0..w_len], stride, skip_dec) {
-                blend_edge_prediction(&mut work.lp_core, &left_pred, blend_start, false);
+            if burg_edge_predict_seam(
+                &work.lp_buf[pad..pad + w_len],
+                stride,
+                skip_dec,
+                &mut work.burg,
+            ) {
+                blend_edge_prediction(&mut work.lp_core, &work.burg.out, blend_start, false);
             }
             work.right_rev.clear();
             work.right_rev
-                .extend(lp0_ref[n - w_len..n].iter().copied().rev());
-            if let Some(right_pred) = burg_edge_predict_seam(&work.right_rev, stride, skip_dec) {
-                blend_edge_prediction(&mut work.lp_core, &right_pred, blend_start, true);
+                .extend(work.lp_buf[pad + n - w_len..pad + n].iter().copied().rev());
+            if burg_edge_predict_seam(&work.right_rev, stride, skip_dec, &mut work.burg) {
+                blend_edge_prediction(&mut work.lp_core, &work.burg.out, blend_start, true);
             }
         }
     }

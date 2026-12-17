@@ -6,8 +6,6 @@ import type {
   AudioSummary,
   FullTrackLoopResult,
   LoopCandidate,
-  MashupAnalysisResult,
-  MashupPreviewData,
   PlaybackState,
   SeamPreviewData,
   TransitionAnalysisResult,
@@ -52,13 +50,12 @@ const backendMocks = vi.hoisted(() => {
     exportLoop: vi.fn(),
     loadSecondaryAudio: vi.fn(),
     clearSecondaryAudio: vi.fn(() => Promise.resolve()),
+    swapTracks: vi.fn(),
     analyzeFullTrackLoop: vi.fn(),
     updateFullLoopParams: vi.fn(),
     previewFullLoopParams: vi.fn(),
     analyzeTransition: vi.fn(),
     renderTransitionMix: vi.fn(),
-    analyzeMashup: vi.fn(),
-    renderMashupMix: vi.fn(),
     pickAudioFile: vi.fn(),
     pickSaveWavPath: vi.fn(),
     onAnalysisProgress: vi.fn(async (cb: (event: AnalysisProgressEvent) => void) => {
@@ -115,8 +112,6 @@ vi.mock('./api/backend', async (importOriginal) => {
     previewFullLoopParams: backendMocks.previewFullLoopParams,
     analyzeTransition: backendMocks.analyzeTransition,
     renderTransitionMix: backendMocks.renderTransitionMix,
-    analyzeMashup: backendMocks.analyzeMashup,
-    renderMashupMix: backendMocks.renderMashupMix,
     pickAudioFile: backendMocks.pickAudioFile,
     pickSaveWavPath: backendMocks.pickSaveWavPath,
     onAnalysisProgress: backendMocks.onAnalysisProgress,
@@ -1371,7 +1366,7 @@ describe('App behavioral contracts (happy-dom)', () => {
     expect(backendMocks.analyzeFullTrackLoop).toHaveBeenCalledWith({
       strategy: 'edgeWrap',
       mode: 'auto',
-      tailMs: 250,
+      tailMs: 2000,
       enableMicroStretch: true,
     })
     expect(backendMocks.updateFullLoopParams).toHaveBeenLastCalledWith(
@@ -1387,15 +1382,42 @@ describe('App behavioral contracts (happy-dom)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Reverb tail' }))
     await act(async () => {
       await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
     })
+    expect(backendMocks.analyzeFullTrackLoop).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        strategy: 'tailFoldback',
+      }),
+    )
     expect(backendMocks.updateFullLoopParams).toHaveBeenLastCalledWith(
       expect.objectContaining({
         strategy: 'tailFoldback',
       }),
     )
+
+    // Switching Full track -> Section after prior analysis must immediately clear stale candidates,
+    // auto-trigger section analysis, and flush Section updateLoopParams on Play if cancelled.
+    backendMocks.updateLoopParams.mockClear()
+    backendMocks.analyzeLoops.mockRejectedValueOnce(new Error('cancelled'))
+    fireEvent.click(screen.getByRole('button', { name: 'Section' }))
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(backendMocks.analyzeLoops).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText(/0:00\.10/)).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /Play/i }))
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(backendMocks.updateLoopParams).toHaveBeenCalledTimes(1)
   })
 
-  it('switches Loop -> Transition -> Mashup, loads Track B, renders mixes, auditions transition [S], and returns to Loop', async () => {
+  it('switches Loop -> Transition, loads Track B, adjusts Cue Out/In + 2-bar Rise preset, auditions [S], and re-syncs Loop on return', async () => {
     const TRACK_B: AudioSummary = {
       ...SAMPLE_AUDIO,
       fileName: 'track-b.wav',
@@ -1403,26 +1425,26 @@ describe('App behavioral contracts (happy-dom)', () => {
       duration: 28,
     }
     const TRANSITION_RES: TransitionAnalysisResult = {
-      bpmA: 124,
-      bpmB: 126,
+      bpmA: 120,
+      bpmB: 120,
       keyA: { tonic: 9, mode: 'minor', label: 'Am', camelot: '8A', confidence: 0.9 },
       keyB: { tonic: 9, mode: 'minor', label: 'Am', camelot: '8A', confidence: 0.9 },
       camelotDistance: 0,
       recommendedPitchShiftB: 0,
       durationASec: 20,
       durationBSec: 28,
-      beatTimesA: [0.5, 1.0],
-      beatTimesB: [0.5, 1.0],
+      beatTimesA: Array.from({ length: 40 }, (_, i) => i * 0.5),
+      beatTimesB: Array.from({ length: 56 }, (_, i) => i * 0.5),
       candidates: [
         {
           id: 1,
-          exitASec: 16.0,
+          exitASec: 12.0,
           entryBSec: 2.0,
           overlapSec: 6.0,
           overlapBars: 8,
           style: 'eqBassSwap',
-          targetBpm: 125,
-          speedRatioB: 0.99,
+          targetBpm: 120,
+          speedRatioB: 1.0,
           pitchShiftB: 0,
           confidence: 92,
           harmonicCompatibility: 0.98,
@@ -1437,46 +1459,10 @@ describe('App behavioral contracts (happy-dom)', () => {
       curveBLow: [0, 0.5, 1],
       curveAMidHigh: [1, 0.6, 0],
       curveBMidHigh: [0, 0.4, 1],
-      transitionStartSec: 10.0,
-      transitionEndSec: 16.0,
+      transitionStartSec: 12.0,
+      transitionEndSec: 18.0,
       totalDurationSec: 42.0,
       loudnessGainBDb: -0.5,
-    }
-    const MASHUP_RES: MashupAnalysisResult = {
-      bpmA: 124,
-      bpmB: 126,
-      keyA: { tonic: 9, mode: 'minor', label: 'Am', camelot: '8A', confidence: 0.9 },
-      keyB: { tonic: 9, mode: 'minor', label: 'Am', camelot: '8A', confidence: 0.9 },
-      camelotDistance: 0,
-      durationASec: 20,
-      durationBSec: 28,
-      candidates: [
-        {
-          id: 1,
-          role: 'aBeatBVocal',
-          targetBpm: 125,
-          speedRatioA: 1.0,
-          speedRatioB: 0.99,
-          pitchShiftA: 0,
-          pitchShiftB: 0,
-          offsetBSec: 0,
-          offsetBarsB: 0,
-          mashability: 90,
-          harmonicScore: 0.96,
-          rhythmScore: 0.94,
-          spectralBalance: 0.89,
-          vocalClashRisk: 0.12,
-        },
-      ],
-    }
-    const MASHUP_PREV: MashupPreviewData = {
-      energyA: [0.6, 0.7],
-      energyB: [0.5, 0.6],
-      duckingCurve: [0.9, 0.7],
-      totalDurationSec: 20.0,
-      effectiveBpm: 125.0,
-      loudnessGainADb: 0,
-      loudnessGainBDb: -0.4,
     }
 
     backendMocks.pickAudioFile
@@ -1485,13 +1471,11 @@ describe('App behavioral contracts (happy-dom)', () => {
     backendMocks.loadSecondaryAudio.mockResolvedValue(TRACK_B)
     backendMocks.analyzeTransition.mockResolvedValue(TRANSITION_RES)
     backendMocks.renderTransitionMix.mockResolvedValue(TRANSITION_PREV)
-    backendMocks.analyzeMashup.mockResolvedValue(MASHUP_RES)
-    backendMocks.renderMashupMix.mockResolvedValue(MASHUP_PREV)
     backendMocks.playLoop.mockResolvedValue({
       playing: true,
       mode: 'loop',
-      positionSec: 7.5,
-      loopOffsetSec: 7.5,
+      positionSec: 9.5,
+      loopOffsetSec: 9.5,
       loopDurationSec: 42.0,
       audioAvailable: true,
       audioError: null,
@@ -1506,10 +1490,7 @@ describe('App behavioral contracts (happy-dom)', () => {
 
     // Switch to Transition mode and load Track B
     fireEvent.click(screen.getByRole('button', { name: 'Transition' }))
-    await act(async () => {
-      await Promise.resolve()
-    })
-    fireEvent.click(screen.getByRole('button', { name: /Open Track B/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /Open Track B/i }))
     await screen.findByText('track-b.wav')
     expect(backendMocks.loadSecondaryAudio).toHaveBeenCalledWith(TRACK_B.filePath)
 
@@ -1523,37 +1504,52 @@ describe('App behavioral contracts (happy-dom)', () => {
     expect(backendMocks.analyzeTransition).toHaveBeenCalledTimes(1)
     expect(backendMocks.renderTransitionMix).toHaveBeenCalledTimes(1)
 
-    // Clicking Test transition [S] seeks & plays from max(0, transitionStartSec - 2.5) = 7.5 s
+    // Nudge Cue Out (+1 bar = +2.0 s -> 14.0 s) and Cue In (+1 bar = +2.0 s -> 4.0 s)
+    fireEvent.click(screen.getByRole('button', { name: 'Exit A +1' }))
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(backendMocks.renderTransitionMix).toHaveBeenLastCalledWith(
+      expect.objectContaining({ exitASec: 14, entryBSec: 2 }),
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Entry B +1' }))
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(backendMocks.renderTransitionMix).toHaveBeenLastCalledWith(
+      expect.objectContaining({ exitASec: 14, entryBSec: 4 }),
+    )
+
+    // Switching style to Rise and overlap bars to 2 preserves the manual cue points (14 s / 4 s)
+    fireEvent.click(screen.getByRole('button', { name: 'Rise' }))
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(backendMocks.renderTransitionMix).toHaveBeenLastCalledWith(
+      expect.objectContaining({ style: 'filterSweep', exitASec: 14, entryBSec: 4 }),
+    )
+
+    const barsGroup = screen.getByRole('group', { name: 'Overlap length in bars' })
+    fireEvent.click(within(barsGroup).getByRole('button', { name: '2' }))
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(backendMocks.renderTransitionMix).toHaveBeenLastCalledWith(
+      expect.objectContaining({ overlapSec: 4, exitASec: 14, entryBSec: 4 }),
+    )
+
+    // Clicking Test transition [S] seeks & plays from max(0, transitionStartSec - 2.5) = 9.5 s
     fireEvent.click(screen.getByRole('button', { name: /Test transition/i }))
     await act(async () => {
       await Promise.resolve()
       await Promise.resolve()
     })
-    expect(backendMocks.playLoop).toHaveBeenLastCalledWith(7.5)
-
-    // Switch to Mashup mode, analyze & render Mashup, and change bass source
-    fireEvent.click(screen.getByRole('button', { name: 'Mashup' }))
-    await act(async () => {
-      await Promise.resolve()
-    })
-    fireEvent.click(screen.getByRole('button', { name: /Analyze mashup/i }))
-    await act(async () => {
-      await Promise.resolve()
-      await Promise.resolve()
-      await Promise.resolve()
-    })
-    expect(backendMocks.analyzeMashup).toHaveBeenCalledTimes(1)
-    expect(backendMocks.renderMashupMix).toHaveBeenCalledTimes(1)
-
-    const bassGroup = screen.getByRole('group', { name: 'Bass track source' })
-    fireEvent.click(within(bassGroup).getByRole('button', { name: 'A' }))
-    await act(async () => {
-      await Promise.resolve()
-      await Promise.resolve()
-    })
-    expect(backendMocks.renderMashupMix).toHaveBeenLastCalledWith(
-      expect.objectContaining({ bassSource: 'trackA' }),
-    )
+    expect(backendMocks.playLoop).toHaveBeenLastCalledWith(9.5)
 
     // Switching back to Loop re-syncs the loop render buffer cleanly
     const loopCallsBefore = backendMocks.updateLoopParams.mock.calls.length
@@ -1565,65 +1561,17 @@ describe('App behavioral contracts (happy-dom)', () => {
     expect(backendMocks.updateLoopParams.mock.calls.length).toBe(loopCallsBefore + 1)
   })
 
-  it('flushes Mashup 90 ms debounce without aborting playLoop, avoids duplicate pointerUp+blur renders, cancels debounce on mode switch, re-renders Loop after Track B load, and supports intermediate Target BPM typing', async () => {
+  it('re-renders Loop when returning after Track B load in Transition mode without rendering a transition', async () => {
     const TRACK_B: AudioSummary = {
       ...SAMPLE_AUDIO,
       fileName: 'track-b.wav',
       filePath: 'C:/tracks/track-b.wav',
       duration: 28,
     }
-    const MASHUP_RES: MashupAnalysisResult = {
-      bpmA: 124,
-      bpmB: 126,
-      keyA: { tonic: 9, mode: 'minor', label: 'Am', camelot: '8A', confidence: 0.9 },
-      keyB: { tonic: 9, mode: 'minor', label: 'Am', camelot: '8A', confidence: 0.9 },
-      camelotDistance: 0,
-      durationASec: 20,
-      durationBSec: 28,
-      candidates: [
-        {
-          id: 1,
-          role: 'aBeatBVocal',
-          targetBpm: 125,
-          speedRatioA: 1.0,
-          speedRatioB: 0.99,
-          pitchShiftA: 0,
-          pitchShiftB: 0,
-          offsetBSec: 0,
-          offsetBarsB: 0,
-          mashability: 90,
-          harmonicScore: 0.96,
-          rhythmScore: 0.94,
-          spectralBalance: 0.89,
-          vocalClashRisk: 0.12,
-        },
-      ],
-    }
-    const MASHUP_PREV: MashupPreviewData = {
-      energyA: [0.6, 0.7],
-      energyB: [0.5, 0.6],
-      duckingCurve: [0.9, 0.7],
-      totalDurationSec: 20.0,
-      effectiveBpm: 125.0,
-      loudnessGainADb: 0,
-      loudnessGainBDb: -0.4,
-    }
-
     backendMocks.pickAudioFile
       .mockResolvedValueOnce(SAMPLE_AUDIO.filePath)
       .mockResolvedValueOnce(TRACK_B.filePath)
     backendMocks.loadSecondaryAudio.mockResolvedValue(TRACK_B)
-    backendMocks.analyzeMashup.mockResolvedValue(MASHUP_RES)
-    backendMocks.renderMashupMix.mockResolvedValue(MASHUP_PREV)
-    backendMocks.playLoop.mockResolvedValue({
-      playing: true,
-      mode: 'loop',
-      positionSec: 0,
-      loopOffsetSec: 0,
-      loopDurationSec: 20.0,
-      audioAvailable: true,
-      audioError: null,
-    })
 
     renderApp()
 
@@ -1632,12 +1580,8 @@ describe('App behavioral contracts (happy-dom)', () => {
     fireEvent.click(within(trimDialog).getByRole('button', { name: 'Use full file' }))
     await screen.findByRole('region', { name: 'Seam inspector' })
 
-    // (b) Load Track B in Transition mode (no transition rendered yet), then return to Loop -> MUST re-render loop!
     fireEvent.click(screen.getByRole('button', { name: 'Transition' }))
-    await act(async () => {
-      await Promise.resolve()
-    })
-    fireEvent.click(screen.getByRole('button', { name: /Open Track B/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /Open Track B/i }))
     await screen.findByText('track-b.wav')
 
     const loopCallsBeforeReturn = backendMocks.updateLoopParams.mock.calls.length
@@ -1648,84 +1592,9 @@ describe('App behavioral contracts (happy-dom)', () => {
       await Promise.resolve()
     })
     expect(backendMocks.updateLoopParams.mock.calls.length).toBe(loopCallsBeforeReturn + 1)
-
-    // Switch to Mashup and run analysis
-    fireEvent.click(screen.getByRole('button', { name: 'Mashup' }))
-    await act(async () => {
-      await Promise.resolve()
-      await Promise.resolve()
-    })
-    fireEvent.click(screen.getByRole('button', { name: /Analyze mashup/i }))
-    await act(async () => {
-      await Promise.resolve()
-      await Promise.resolve()
-      await Promise.resolve()
-    })
-    expect(backendMocks.renderMashupMix).toHaveBeenCalledTimes(1)
-
-    // (d) Intermediate digits in Target BPM input ("1" -> "13" -> "135") work cleanly
-    const bpmInput = screen.getByRole('spinbutton', {
-      name: 'Target mashup tempo in BPM',
-    }) as HTMLInputElement
-    fireEvent.focus(bpmInput)
-    fireEvent.change(bpmInput, { target: { value: '1' } })
-    expect(bpmInput.value).toBe('1')
-    fireEvent.change(bpmInput, { target: { value: '13' } })
-    expect(bpmInput.value).toBe('13')
-    fireEvent.change(bpmInput, { target: { value: '135' } })
-    expect(bpmInput.value).toBe('135')
-    fireEvent.keyDown(bpmInput, { key: 'Enter', code: 'Enter' })
-    await act(async () => {
-      await Promise.resolve()
-      await Promise.resolve()
-    })
-    expect(backendMocks.renderMashupMix).toHaveBeenLastCalledWith(
-      expect.objectContaining({ targetBpm: 135 }),
-    )
-
-    // Pointer-up then blur on ducking slider commits ONCE (no duplicate render)
-    const rendersBeforeSlider = backendMocks.renderMashupMix.mock.calls.length
-    const duckingSlider = screen.getByRole('slider', { name: 'Automatic vocal ducking amount' })
-    fireEvent.change(duckingSlider, { target: { value: '7' } })
-    fireEvent.pointerUp(duckingSlider)
-    fireEvent.blur(duckingSlider)
-    await act(async () => {
-      await Promise.resolve()
-      await Promise.resolve()
-    })
-    expect(backendMocks.renderMashupMix).toHaveBeenCalledTimes(rendersBeforeSlider + 1)
-
-    // (a) Play pressed within 90 ms Mashup debounce flushes render AND starts playLoop (playSeq stays valid)
-    const rendersBeforePlay = backendMocks.renderMashupMix.mock.calls.length
-    fireEvent.change(duckingSlider, { target: { value: '9' } })
-    fireEvent.click(screen.getByRole('button', { name: /Play/i }))
-    await act(async () => {
-      await Promise.resolve()
-      await Promise.resolve()
-      await Promise.resolve()
-      await Promise.resolve()
-    })
-    expect(backendMocks.renderMashupMix).toHaveBeenCalledTimes(rendersBeforePlay + 1)
-    expect(backendMocks.renderMashupMix).toHaveBeenLastCalledWith(
-      expect.objectContaining({ duckingDb: 9 }),
-    )
-    expect(backendMocks.playLoop).toHaveBeenCalledTimes(1)
-
-    // (c) Switching mode cancels armed Mashup 220 ms debounce timer (no stray render fires)
-    vi.useFakeTimers()
-    const rendersBeforeSwitch = backendMocks.renderMashupMix.mock.calls.length
-    fireEvent.change(duckingSlider, { target: { value: '11' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Loop' }))
-    await act(async () => {
-      await Promise.resolve()
-      await Promise.resolve()
-      vi.advanceTimersByTime(300)
-      await Promise.resolve()
-    })
-    expect(backendMocks.renderMashupMix).toHaveBeenCalledTimes(rendersBeforeSwitch)
   })
 
-  it('exports Transition and Mashup mixes as raw loopOnly WAV with -transition/-mashup filenames even when taggedWav is selected', async () => {
+  it('exports Transition mix as raw loopOnly WAV with -transition filename even when taggedWav is selected', async () => {
     const TRACK_B: AudioSummary = {
       ...SAMPLE_AUDIO,
       fileName: 'track-b.wav',
@@ -1800,10 +1669,7 @@ describe('App behavioral contracts (happy-dom)', () => {
 
     // Switch to Transition, load Track B, analyze & render, then export
     fireEvent.click(screen.getByRole('button', { name: 'Transition' }))
-    await act(async () => {
-      await Promise.resolve()
-    })
-    fireEvent.click(screen.getByRole('button', { name: /Open Track B/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /Open Track B/i }))
     await screen.findByText('track-b.wav')
     fireEvent.click(screen.getByRole('button', { name: /Find transitions/i }))
     await act(async () => {

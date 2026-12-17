@@ -1,23 +1,24 @@
+mod align;
 mod analyze;
+mod filters;
 mod render;
 mod scoring;
 mod styles;
 #[cfg(test)]
+mod styles_tests;
+#[cfg(test)]
 mod tests;
 
 use std::f64::consts::{FRAC_PI_2, PI};
-use std::sync::atomic::AtomicBool;
 
 use serde::{Deserialize, Serialize};
 
-use super::biquad::Biquad;
 use super::key::MusicalKey;
-use super::math::check_cancelled;
-use crate::error::AppError;
-use crate::model::finite_or_zero;
+use crate::dsp::math::{center_mid_handoff_gains, smoothstep_cos};
 
-pub use analyze::analyze_transition;
-pub use render::render_transition;
+pub(crate) use align::{OnsetAlignSpec, align_entry_b_to_onsets};
+pub use analyze::{analyze_transition, analyze_transition_with_cache};
+pub use render::{render_transition, render_transition_with_cache};
 
 pub const PREVIEW_CURVE_POINTS: usize = 64;
 const MIN_OVERLAP_BARS: u32 = 2;
@@ -173,10 +174,11 @@ pub(crate) fn resolve_speed_ratio_octave_aware(bpm_a: f64, bpm_b: f64) -> (f64, 
     (best_ratio.clamp(0.5, 2.0), best_eff_b)
 }
 
-pub(crate) const BASS_SWAP_FLOOR_GAIN: f64 = 0.063_095_734; // -24 dB
-pub(crate) const BASS_SWAP_START: f64 = 0.45;
-pub(crate) const BASS_SWAP_END: f64 = 0.55;
-pub(crate) const MID_CENTER_DIP_DEPTH: f64 = 0.158_6; // -1.5 dB at t = 0.5
+pub(crate) const BASS_SWAP_START: f64 = 0.36;
+pub(crate) const BASS_SWAP_END: f64 = 0.64;
+pub(crate) const MID_CENTER_DIP_DEPTH: f64 = 0.20; // ~-1.9 dB gentle mid-carve at overlap center
+const FADE_CENTER_DIP_DEPTH: f64 = 0.08; // ~-0.7 dB loudness-leveling dip for SmoothCrossfade
+const RISE_ENERGY_LIFT: f64 = 0.14; // ~+0.7 dB smooth pre-drop lift for FilterSweep ("Rise")
 
 pub(crate) struct PreviewCurves {
     pub curve_a_low: Vec<f32>,
@@ -186,34 +188,45 @@ pub(crate) struct PreviewCurves {
 }
 
 pub(crate) fn eq_bass_swap_low_gains(t: f64) -> (f64, f64) {
-    if t < BASS_SWAP_START {
-        (1.0, BASS_SWAP_FLOOR_GAIN)
-    } else if t > BASS_SWAP_END {
+    if t <= BASS_SWAP_START {
+        (1.0, 0.0)
+    } else if t >= BASS_SWAP_END {
         (0.0, 1.0)
     } else {
-        let u = (t - BASS_SWAP_START) / (BASS_SWAP_END - BASS_SWAP_START);
-        let w = 0.5 * (1.0 - (PI * u).cos());
-        (1.0 - w, BASS_SWAP_FLOOR_GAIN * (1.0 - w) + w)
+        let u = smoothstep_cos((t - BASS_SWAP_START) / (BASS_SWAP_END - BASS_SWAP_START));
+        ((u * FRAC_PI_2).cos(), (u * FRAC_PI_2).sin())
     }
 }
 
+#[inline]
+pub(super) fn fade_center_dip(t: f64) -> f64 {
+    1.0 - FADE_CENTER_DIP_DEPTH * (PI * t.clamp(0.0, 1.0)).sin().powi(2)
+}
+
+#[inline]
+pub(super) fn rise_energy_lift(t: f64, u: f64) -> f64 {
+    1.0 + RISE_ENERGY_LIFT * (PI * t.clamp(0.0, 1.0)).sin().powi(2) * u.clamp(0.0, 1.0)
+}
+
 pub(crate) fn echo_dry_a_gain(t: f64) -> f64 {
-    if t <= 0.15 {
+    if t <= 0.10 {
         1.0
-    } else if t >= 0.65 {
+    } else if t >= 0.68 {
         0.0
     } else {
-        ((t - 0.15) / 0.50 * FRAC_PI_2).cos()
+        let u = smoothstep_cos((t - 0.10) / 0.58);
+        (u * FRAC_PI_2).cos()
     }
 }
 
 pub(crate) fn echo_entry_b_gain(t: f64) -> f64 {
-    if t <= 0.25 {
+    if t <= 0.20 {
         0.0
-    } else if t >= 0.85 {
+    } else if t >= 0.86 {
         1.0
     } else {
-        ((t - 0.25) / 0.60 * FRAC_PI_2).sin()
+        let u = smoothstep_cos((t - 0.20) / 0.66);
+        (u * FRAC_PI_2).sin()
     }
 }
 
@@ -224,26 +237,33 @@ pub(crate) fn build_preview_curves(style: TransitionStyle) -> PreviewCurves {
     let mut curve_b_mid_high = Vec::with_capacity(PREVIEW_CURVE_POINTS);
 
     for i in 0..PREVIEW_CURVE_POINTS {
-        let u = i as f64 / (PREVIEW_CURVE_POINTS - 1) as f64;
+        let t = i as f64 / (PREVIEW_CURVE_POINTS - 1) as f64;
+        let u = smoothstep_cos(t);
         let ep_a = (u * FRAC_PI_2).cos();
         let ep_b = (u * FRAC_PI_2).sin();
         let (al, bl, amh, bmh) = match style {
             TransitionStyle::EqBassSwap => {
-                let (al, bl) = eq_bass_swap_low_gains(u);
-                let dip = 1.0 - MID_CENTER_DIP_DEPTH * (PI * u).sin().powi(2);
-                (al, bl, ep_a * (0.5 + 0.5 * dip), ep_b * (0.5 + 0.5 * dip))
+                let (al, bl) = eq_bass_swap_low_gains(t);
+                let (g_am, g_bm) = center_mid_handoff_gains(t);
+                (al, bl, 0.5 * (ep_a + g_am), 0.5 * (ep_b + g_bm))
             }
-            TransitionStyle::SmoothCrossfade => (1.0 - u, u, ep_a, ep_b),
-            TransitionStyle::FilterSweep => (
-                ep_a * (1.0 - u).powi(2),
-                ep_b,
-                ep_a,
-                ep_b * (0.25 + 0.75 * u),
-            ),
+            TransitionStyle::SmoothCrossfade => {
+                let dip = fade_center_dip(t);
+                (1.0 - u, u, ep_a * dip, ep_b * dip)
+            }
+            TransitionStyle::FilterSweep => {
+                let lift = rise_energy_lift(t, u);
+                (
+                    ep_a * (1.0 - u).powi(2),
+                    ep_b,
+                    ep_a,
+                    (ep_b * (0.20 + 0.80 * u) * lift).min(1.0),
+                )
+            }
             TransitionStyle::EchoOut => {
-                let dry_a = echo_dry_a_gain(u);
-                let in_b = echo_entry_b_gain(u);
-                (dry_a, in_b, (dry_a + 0.42 * (1.0 - u)).min(1.0), in_b)
+                let dry_a = echo_dry_a_gain(t);
+                let in_b = echo_entry_b_gain(t);
+                (dry_a, in_b, (dry_a + 0.38 * (1.0 - u)).min(1.0), in_b)
             }
         };
         curve_a_low.push(al as f32);
@@ -258,74 +278,4 @@ pub(crate) fn build_preview_curves(style: TransitionStyle) -> PreviewCurves {
         curve_a_mid_high,
         curve_b_mid_high,
     }
-}
-
-pub(crate) fn match_channel_count(channels: &[Vec<f32>], target_ch: usize) -> Vec<Vec<f32>> {
-    if channels.len() == target_ch {
-        return channels.to_vec();
-    }
-    if channels.len() == 1 {
-        return vec![channels[0].clone(); target_ch];
-    }
-    (0..target_ch)
-        .map(|c| channels[c % channels.len()].clone())
-        .collect()
-}
-
-/// Resamples planar audio from `src_sr` to `dst_sr` using anti-aliased Catmull-Rom interpolation.
-pub(crate) fn resample_channels(
-    channels: &[Vec<f32>],
-    src_sr: u32,
-    dst_sr: u32,
-    cancel: &AtomicBool,
-) -> Result<Vec<Vec<f32>>, AppError> {
-    let in_frames = channels.first().map_or(0, Vec::len);
-    if in_frames == 0 || src_sr == 0 || dst_sr == 0 {
-        return Ok(vec![Vec::new(); channels.len()]);
-    }
-    let stride = src_sr as f64 / dst_sr as f64;
-    let out_frames = ((in_frames as f64 / stride).round().max(1.0)) as usize;
-    let downsample = dst_sr < src_sr;
-    let cutoff = 0.45 * dst_sr as f64;
-
-    let mut out = Vec::with_capacity(channels.len());
-    for ch in channels {
-        let src: Vec<f32> = if downsample {
-            let mut lp1 = Biquad::lowpass(cutoff, src_sr as f64);
-            let mut lp2 = Biquad::lowpass(cutoff, src_sr as f64);
-            ch.iter()
-                .map(|&s| lp2.process(lp1.process(finite_or_zero(s) as f64)) as f32)
-                .collect()
-        } else {
-            ch.iter().copied().map(finite_or_zero).collect()
-        };
-
-        let mut dst = Vec::with_capacity(out_frames);
-        let last = in_frames.saturating_sub(1);
-        for i in 0..out_frames {
-            if i & 4095 == 0 {
-                check_cancelled(cancel)?;
-            }
-            let pos = i as f64 * stride;
-            let idx = (pos.floor() as usize).min(last);
-            let frac = (pos - idx as f64).clamp(0.0, 1.0);
-            let y0 = src[idx.saturating_sub(1)] as f64;
-            let y1 = src[idx] as f64;
-            let y2 = src[(idx + 1).min(last)] as f64;
-            let y3 = src[(idx + 2).min(last)] as f64;
-            dst.push(catmull_rom(y0, y1, y2, y3, frac) as f32);
-        }
-        out.push(dst);
-    }
-    Ok(out)
-}
-
-#[inline]
-fn catmull_rom(y0: f64, y1: f64, y2: f64, y3: f64, t: f64) -> f64 {
-    let t2 = t * t;
-    let t3 = t2 * t;
-    0.5 * ((2.0 * y1)
-        + (-y0 + y2) * t
-        + (2.0 * y0 - 5.0 * y1 + 4.0 * y2 - y3) * t2
-        + (-y0 + 3.0 * y1 - 3.0 * y2 + y3) * t3)
 }

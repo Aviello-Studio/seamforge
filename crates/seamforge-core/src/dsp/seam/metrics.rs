@@ -1,5 +1,6 @@
 use crate::dsp::candidates::RawCandidate;
 use crate::dsp::features::{ExtractedFeatures, NUM_MELS};
+use crate::dsp::math::fit_ols_ibi;
 use crate::dsp::types::AnalysisRegime;
 use crate::model::finite_or_zero;
 
@@ -106,25 +107,7 @@ pub(super) fn compute_beat_jitter_ms(
             let span_ibi = (span_dur / m as f64).max(0.1);
 
             // Fit an OLS linear beat grid across [sb..=eb] so zero-mean inner-beat onset scatter cancels.
-            let slope_ibi = if m >= 4 {
-                let count = (m + 1) as f64;
-                let mean_k = 0.5 * m as f64;
-                let mean_t = beat_times[sb..=eb].iter().sum::<f64>() / count;
-                let mut num = 0.0f64;
-                let mut den = 0.0f64;
-                for (idx, &t) in beat_times[sb..=eb].iter().enumerate() {
-                    let dk = idx as f64 - mean_k;
-                    num += dk * (t - mean_t);
-                    den += dk * dk;
-                }
-                if den > 1e-12 {
-                    (num / den).max(0.1)
-                } else {
-                    span_ibi
-                }
-            } else {
-                span_ibi
-            };
+            let slope_ibi = fit_ols_ibi(&beat_times[sb..=eb], span_ibi);
 
             let bpm_aligned = [0.5 * bpm_ibi_raw, bpm_ibi_raw, 2.0 * bpm_ibi_raw]
                 .into_iter()

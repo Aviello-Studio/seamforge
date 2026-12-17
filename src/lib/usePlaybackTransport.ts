@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   auditionSeam,
   getPlaybackState,
@@ -21,14 +21,20 @@ import { useVolumeControl } from './useVolumeControl'
 const MAX_AUDITION_DURATION_FRAC = 0.45
 const MAX_CONSECUTIVE_POLL_ERRORS = 5
 
-export function defaultAuditionPoint(loopStart: number, loopEnd: number): number {
+export function defaultAuditionPoint(
+  loopStart: number,
+  loopEnd: number,
+  crossfadeMs = 0,
+): number {
+  const leadSec = Math.max(DEFAULT_AUDITION_LEAD_SEC, crossfadeMs / 1000 + 2.0)
   return Math.max(
     loopStart,
-    loopEnd - Math.min(DEFAULT_AUDITION_LEAD_SEC, (loopEnd - loopStart) * MAX_AUDITION_DURATION_FRAC),
+    loopEnd - Math.min(leadSec, (loopEnd - loopStart) * MAX_AUDITION_DURATION_FRAC),
   )
 }
 
 export interface PlaybackTransportOptions {
+  playheadStore?: PlayheadStore
   start: number
   end: number
   curve: CrossfadeCurve
@@ -83,20 +89,23 @@ export function usePlaybackTransport(options: PlaybackTransportOptions): Playbac
   const [audioError, setAudioError] = useState<string | null>(null)
   const { volume, muted, handleChangeVolume, handleToggleMute } = useVolumeControl()
 
-  const [playheadStore] = useState(() => createPlayheadStore(0, 0))
+  const [playheadStore] = useState(() => options.playheadStore ?? createPlayheadStore(0, 0))
   const [seekSeq] = useState(createRequestSeq)
   const [playSeq] = useState(createRequestSeq)
   const pendingTrimSeekRef = useRef<number | null>(null)
   const trimSeekInFlightRef = useRef(false)
 
   const optionsRef = useRef(options)
-  optionsRef.current = options
   const labelsRef = useRef(t)
-  labelsRef.current = t
   const isPlayingRef = useRef(isPlaying)
-  isPlayingRef.current = isPlaying
   const playbackModeRef = useRef(playbackMode)
-  playbackModeRef.current = playbackMode
+
+  useLayoutEffect(() => {
+    optionsRef.current = options
+    labelsRef.current = t
+    isPlayingRef.current = isPlaying
+    playbackModeRef.current = playbackMode
+  }, [isPlaying, options, playbackMode, t])
 
   const applyPlaybackState = useCallback(
     (state: PlaybackState) => {
@@ -247,7 +256,7 @@ export function usePlaybackTransport(options: PlaybackTransportOptions): Playbac
         const from =
           curPos >= liveOpts.start && curPos < liveOpts.end
             ? curPos
-            : defaultAuditionPoint(liveOpts.start, liveOpts.end)
+            : defaultAuditionPoint(liveOpts.start, liveOpts.end, liveOpts.effectiveCrossfadeMs)
         const state = await playLoop(from)
         if (!playSeq.isCurrent(seq) || !optionsRef.current.hasAudio) return
         applyPlaybackState(state)
@@ -268,7 +277,11 @@ export function usePlaybackTransport(options: PlaybackTransportOptions): Playbac
     try {
       if (!(await ensureSeamSynced(opts))) return
       if (!playSeq.isCurrent(seq) || !optionsRef.current.hasAudio) return
-      const state = await auditionSeam(DEFAULT_AUDITION_LEAD_SEC)
+      const auditionLeadSec = Math.max(
+        DEFAULT_AUDITION_LEAD_SEC,
+        opts.effectiveCrossfadeMs / 1000 + 2.0,
+      )
+      const state = await auditionSeam(auditionLeadSec)
       if (!playSeq.isCurrent(seq) || !optionsRef.current.hasAudio) return
       applyPlaybackState(state)
       optionsRef.current.setStatus('')

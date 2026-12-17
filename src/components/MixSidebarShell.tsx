@@ -1,5 +1,5 @@
 import type React from 'react'
-import { memo, useCallback, useEffect, useState } from 'react'
+import { memo } from 'react'
 import { AlertTriangle, AudioWaveform, Minus, Plus, RefreshCw, X } from 'lucide-react'
 import type { AnalysisStageKey, MusicalKey } from '../api/types'
 import { clamp } from '../lib/format'
@@ -121,82 +121,6 @@ export const MixStepper = memo(function MixStepper({
         <Plus size={11} strokeWidth={2} aria-hidden="true" />
       </button>
     </div>
-  )
-})
-
-export interface MixBpmInputProps {
-  label: string
-  ariaLabel: string
-  value: number
-  min?: number
-  max?: number
-  disabled: boolean
-  onChangeValid: (bpm: number) => void
-  onCommit: (bpm: number | null) => void
-}
-
-export const MixBpmInput = memo(function MixBpmInput({
-  label,
-  ariaLabel,
-  value,
-  min = 60,
-  max = 200,
-  disabled,
-  onChangeValid,
-  onCommit,
-}: MixBpmInputProps) {
-  const [draft, setDraft] = useState(() => String(value))
-  const [focused, setFocused] = useState(false)
-
-  useEffect(() => {
-    if (!focused) setDraft(String(value))
-  }, [focused, value])
-
-  const commitDraft = useCallback(() => {
-    const parsed = Number(draft)
-    if (draft.trim() !== '' && Number.isFinite(parsed)) {
-      const clamped = Math.round(clamp(parsed, min, max) * 10) / 10
-      setDraft(String(clamped))
-      onCommit(clamped !== value ? clamped : null)
-    } else {
-      setDraft(String(value))
-      onCommit(null)
-    }
-  }, [draft, max, min, onCommit, value])
-
-  return (
-    <label className="mix-bpm-pill">
-      <span className="mix-stepper-label">{label}</span>
-      <input
-        type="number"
-        className="mix-bpm-input"
-        min={min}
-        max={max}
-        step={0.5}
-        value={draft}
-        disabled={disabled}
-        aria-label={ariaLabel}
-        onFocus={() => setFocused(true)}
-        onChange={(event) => {
-          const raw = event.target.value
-          setDraft(raw)
-          const next = Number(raw)
-          if (raw.trim() !== '' && Number.isFinite(next) && next >= min && next <= max) {
-            onChangeValid(next)
-          }
-        }}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter') {
-            event.preventDefault()
-            commitDraft()
-          }
-        }}
-        onBlur={() => {
-          setFocused(false)
-          commitDraft()
-        }}
-      />
-    </label>
   )
 })
 

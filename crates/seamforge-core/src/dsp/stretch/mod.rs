@@ -1,3 +1,4 @@
+mod real_fft;
 mod resample;
 #[cfg(test)]
 mod tests;
@@ -5,14 +6,45 @@ mod vocoder;
 
 use std::sync::atomic::AtomicBool;
 
-use serde::{Deserialize, Serialize};
-
 use crate::dsp::math::check_cancelled;
 use crate::error::AppError;
 use crate::model::{finite_or_zero, validate_uniform_channels};
 
 use self::resample::resample_kaiser_sinc;
-use self::vocoder::{SpeedProfile, phase_locked_time_stretch};
+use self::vocoder::phase_locked_time_stretch;
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum SpeedProfile {
+    Constant(f64),
+    Ramp { start: f64, end: f64 },
+}
+
+impl SpeedProfile {
+    pub(super) fn max_speed(self) -> f64 {
+        match self {
+            Self::Constant(s) => s,
+            Self::Ramp { start, end } => start.max(end),
+        }
+    }
+
+    pub(super) fn input_pos(self, out_pos: f64, input_frames: usize) -> f64 {
+        match self {
+            Self::Constant(s) => out_pos * s,
+            Self::Ramp { start, end } => {
+                let delta = end - start;
+                if delta.abs() < 1e-9 {
+                    return out_pos * start;
+                }
+                let n = input_frames as f64;
+                let ramp_end_out = n * (end / start).ln() / delta;
+                if out_pos >= ramp_end_out {
+                    return n + (out_pos - ramp_end_out) * end;
+                }
+                n * (start / delta) * ((delta / n) * out_pos).exp_m1()
+            }
+        }
+    }
+}
 
 pub const MIN_SPEED_RATIO: f64 = 0.5;
 pub const MAX_SPEED_RATIO: f64 = 2.0;
@@ -22,29 +54,6 @@ pub const MAX_SEMITONES: f64 = 12.0;
 const SPEED_BYPASS_EPS: f64 = 1e-4;
 const SEMITONE_BYPASS_EPS: f64 = 1e-3;
 const RAMP_FLAT_EPS: f64 = 1e-5;
-
-/// Parameters for polyphonic time-stretching and pitch-shifting.
-///
-/// Convention: `tempo_ratio` is `speed_ratio = target_bpm / source_bpm` (playback speed
-/// multiplier). Values `> 1.0` play faster and produce shorter output
-/// (`output_frames ~= (input_frames as f64 / tempo_ratio).round()`); values `< 1.0` play slower
-/// and produce longer output. `semitones` transposes pitch by `2^(semitones / 12)` while keeping
-/// the target duration unchanged.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StretchParams {
-    pub tempo_ratio: f64,
-    pub semitones: f64,
-}
-
-impl Default for StretchParams {
-    fn default() -> Self {
-        Self {
-            tempo_ratio: 1.0,
-            semitones: 0.0,
-        }
-    }
-}
 
 /// Time-stretches and/or pitch-shifts planar audio using a stereo-phase-locked STFT vocoder
 /// combined with anti-aliased Kaiser-windowed sinc resampling.

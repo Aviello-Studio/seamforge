@@ -1,5 +1,5 @@
 import type React from 'react'
-import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import {
   applyTrim,
   cancelAnalysis,
@@ -116,16 +116,18 @@ export function useProjectFiles({
     exportMode,
     hasAudio: audio !== null,
   })
-  latestLoopParamsRef.current = {
-    studioMode,
-    start,
-    end,
-    effectiveCrossfadeMs,
-    curve,
-    exportFormat,
-    exportMode,
-    hasAudio: audio !== null,
-  }
+  useLayoutEffect(() => {
+    latestLoopParamsRef.current = {
+      studioMode,
+      start,
+      end,
+      effectiveCrossfadeMs,
+      curve,
+      exportFormat,
+      exportMode,
+      hasAudio: audio !== null,
+    }
+  }, [audio, curve, effectiveCrossfadeMs, end, exportFormat, exportMode, start, studioMode])
 
   const runOpenPath = useCallback(
     async (path: string) => {

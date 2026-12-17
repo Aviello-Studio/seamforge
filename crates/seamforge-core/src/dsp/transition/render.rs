@@ -1,17 +1,23 @@
-use std::f64::consts::PI;
+use std::borrow::Cow;
 use std::sync::atomic::AtomicBool;
 
+use super::align::{OnsetAlignSpec, align_entry_b_to_onsets};
+use super::filters::{
+    blend_end_into_post_b, blend_start_from_dry_a, concatenate_segments, extract_slice,
+    match_channel_count, resample_channels,
+};
 use super::styles::mix_overlap;
 use super::{
-    TransitionPreviewData, TransitionRenderParams, build_preview_curves, match_channel_count,
-    resample_channels, resolve_speed_ratio_octave_aware,
+    TransitionPreviewData, TransitionRenderParams, build_preview_curves,
+    resolve_speed_ratio_octave_aware,
 };
+use crate::dsp::cache::TrackAnalysisCache;
 use crate::dsp::loudness::{apply_soft_limiter, compute_loudness_match_gain, integrated_lufs};
 use crate::dsp::math::check_cancelled;
 use crate::dsp::stretch::{time_stretch_pitch_shift, time_stretch_tempo_ramp};
 use crate::dsp::types::RenderedLoop;
 use crate::error::AppError;
-use crate::model::{AudioData, finite_or_zero, validate_uniform_channels};
+use crate::model::{AudioData, validate_uniform_channels};
 
 const LIMITER_CEILING_DBTP: f32 = -1.0;
 const MAX_LOUDNESS_SHIFT_DB: f32 = 9.0;
@@ -25,6 +31,19 @@ pub fn render_transition(
     params: &TransitionRenderParams,
     cancel: &AtomicBool,
 ) -> Result<(RenderedLoop, TransitionPreviewData), AppError> {
+    let mut cache_a = TrackAnalysisCache::default();
+    let mut cache_b = TrackAnalysisCache::default();
+    render_transition_with_cache(track_a, track_b, params, &mut cache_a, &mut cache_b, cancel)
+}
+
+pub fn render_transition_with_cache(
+    track_a: &AudioData,
+    track_b: &AudioData,
+    params: &TransitionRenderParams,
+    cache_a: &mut TrackAnalysisCache,
+    cache_b: &mut TrackAnalysisCache,
+    cancel: &AtomicBool,
+) -> Result<(RenderedLoop, TransitionPreviewData), AppError> {
     let frames_a = validate_audio(track_a)?;
     let _frames_b_raw = validate_audio(track_b)?;
     validate_params(params)?;
@@ -34,8 +53,13 @@ pub fn render_transition(
     let target_ch = track_a.channels.len().max(track_b.channels.len());
     let ch_a = match_channel_count(&track_a.channels, target_ch);
     let ch_b_raw = match_channel_count(&track_b.channels, target_ch);
-    let ch_b = if track_b.sample_rate != sr {
-        resample_channels(&ch_b_raw, track_b.sample_rate, sr, cancel)?
+    let ch_b: Cow<'_, [Vec<f32>]> = if track_b.sample_rate != sr {
+        Cow::Owned(resample_channels(
+            &ch_b_raw,
+            track_b.sample_rate,
+            sr,
+            cancel,
+        )?)
     } else {
         ch_b_raw
     };
@@ -44,8 +68,7 @@ pub fn render_transition(
         return Err(AppError::NoAudioLoaded);
     }
 
-    let lufs_a = integrated_lufs(&ch_a, sr);
-    let lufs_b = integrated_lufs(&ch_b, sr);
+    let (lufs_a, lufs_b) = resolve_pair_lufs(&ch_a, &ch_b, sr, target_ch, cache_a, cache_b);
     let gain_b =
         compute_loudness_match_gain(lufs_b, lufs_a, MAX_LOUDNESS_SHIFT_DB, MAX_LOUDNESS_SHIFT_DB);
     let loudness_gain_b_db = if gain_b > 1e-6 {
@@ -57,8 +80,21 @@ pub fn render_transition(
     let (speed_ratio_b, use_ramp) = resolve_render_tempo(params);
     let exit_a_frame =
         ((params.exit_a_sec.max(0.0) * sr as f64).round() as usize).min(frames_a.saturating_sub(1));
-    let entry_b_frame = ((params.entry_b_sec.max(0.0) * sr as f64).round() as usize)
+    let raw_entry_b_frame = ((params.entry_b_sec.max(0.0) * sr as f64).round() as usize)
         .min(frames_b.saturating_sub(1));
+
+    // Sub-beat onset micro-alignment (±36 ms): eliminates kick/transient flamming caused by
+    // beat-tracker hop quantization while leaving beatless/ambient tracks untouched.
+    let entry_b_frame = align_entry_b_to_onsets(&OnsetAlignSpec {
+        ch_a: &ch_a,
+        ch_b: &ch_b,
+        exit_a_frame,
+        entry_b_frame: raw_entry_b_frame,
+        overlap_sec: params.overlap_sec,
+        sr,
+        speed_ratio_b,
+        use_ramp,
+    });
 
     let (ov_a_frames, ov_b_frames) = compute_overlap_spans(
         frames_a - exit_a_frame,
@@ -74,8 +110,8 @@ pub fn render_transition(
     let pitch_st = params.pitch_shift_b as f64;
 
     let warped = warp_overlap_slices(
-        &slice_a,
-        &slice_b,
+        slice_a,
+        slice_b,
         sr,
         speed_ratio_b,
         use_ramp,
@@ -144,6 +180,29 @@ pub fn render_transition(
         loudness_gain_b_db,
     };
     Ok((rendered, preview))
+}
+
+fn resolve_pair_lufs(
+    ch_a: &[Vec<f32>],
+    ch_b: &[Vec<f32>],
+    sr: u32,
+    target_ch: usize,
+    cache_a: &mut TrackAnalysisCache,
+    cache_b: &mut TrackAnalysisCache,
+) -> (f32, f32) {
+    let cached_a = cache_a.lufs_for(sr, target_ch);
+    let cached_b = cache_b.lufs_for(sr, target_ch);
+    let (lufs_a, lufs_b) = crate::par::join(
+        || cached_a.unwrap_or_else(|| integrated_lufs(ch_a, sr)),
+        || cached_b.unwrap_or_else(|| integrated_lufs(ch_b, sr)),
+    );
+    if cached_a.is_none() {
+        cache_a.set_lufs(sr, target_ch, lufs_a);
+    }
+    if cached_b.is_none() {
+        cache_b.set_lufs(sr, target_ch, lufs_b);
+    }
+    (lufs_a, lufs_b)
 }
 
 fn validate_audio(data: &AudioData) -> Result<usize, AppError> {
@@ -223,8 +282,8 @@ struct WarpedOverlap {
 }
 
 fn warp_overlap_slices(
-    slice_a: &[Vec<f32>],
-    slice_b: &[Vec<f32>],
+    slice_a: Vec<Vec<f32>>,
+    slice_b: Vec<Vec<f32>>,
     sr: u32,
     speed_ratio_b: f64,
     use_ramp: bool,
@@ -234,16 +293,18 @@ fn warp_overlap_slices(
     let (mut warped_a, mut warped_b) = if use_ramp {
         let end_speed_a = (1.0 / speed_ratio_b).clamp(0.5, 2.0);
         let start_speed_b = speed_ratio_b.clamp(0.5, 2.0);
-        let a = time_stretch_tempo_ramp(slice_a, sr, 1.0, end_speed_a, 0.0, cancel)?;
-        let b = time_stretch_tempo_ramp(slice_b, sr, start_speed_b, 1.0, pitch_st, cancel)?;
-        (a, b)
+        let (res_a, res_b) = crate::par::join(
+            || time_stretch_tempo_ramp(&slice_a, sr, 1.0, end_speed_a, 0.0, cancel),
+            || time_stretch_tempo_ramp(&slice_b, sr, start_speed_b, 1.0, pitch_st, cancel),
+        );
+        (res_a?, res_b?)
     } else {
         let b = if (speed_ratio_b - 1.0).abs() > 1e-3 || pitch_st.abs() > 1e-3 {
-            time_stretch_pitch_shift(slice_b, sr, speed_ratio_b, pitch_st, cancel)?
+            time_stretch_pitch_shift(&slice_b, sr, speed_ratio_b, pitch_st, cancel)?
         } else {
-            slice_b.to_vec()
+            slice_b
         };
-        (slice_a.to_vec(), b)
+        (slice_a, b)
     };
 
     let common = warped_a
@@ -298,82 +359,4 @@ fn prepare_post_b(
         .min(spec.overlap_out_frames)
         .min(out_len);
     Ok((out, out_preroll))
-}
-
-fn blend_start_from_dry_a(
-    overlap: &mut [Vec<f32>],
-    ch_a: &[Vec<f32>],
-    exit_a_frame: usize,
-    splice_len: usize,
-) {
-    if splice_len < 2 {
-        return;
-    }
-    let denom = splice_len as f64;
-    for ch in 0..overlap.len() {
-        let dst = &mut overlap[ch];
-        let src = &ch_a[ch];
-        for i in 0..splice_len {
-            let w = 0.5 * (1.0 - (PI * i as f64 / denom).cos());
-            let dry = finite_or_zero(src[exit_a_frame + i]) as f64;
-            dst[i] = (dry * (1.0 - w) + dst[i] as f64 * w) as f32;
-        }
-    }
-}
-
-fn blend_end_into_post_b(overlap: &mut [Vec<f32>], post_b: &[Vec<f32>], preroll: usize) {
-    let ov_len = overlap.first().map_or(0, Vec::len);
-    if preroll < 2 || ov_len < preroll {
-        return;
-    }
-    let tail_start = ov_len - preroll;
-    let denom = preroll as f64;
-    for ch in 0..overlap.len() {
-        let dst = &mut overlap[ch];
-        let src = &post_b[ch];
-        for (i, &sample) in src.iter().enumerate().take(preroll) {
-            let w = 0.5 * (1.0 - (PI * (i + 1) as f64 / denom).cos());
-            let idx = tail_start + i;
-            dst[idx] = (dst[idx] as f64 * (1.0 - w) + sample as f64 * w) as f32;
-        }
-    }
-}
-
-fn concatenate_segments(
-    ch_a: &[Vec<f32>],
-    exit_a_frame: usize,
-    overlap: &[Vec<f32>],
-    post_b: &[Vec<f32>],
-    post_b_skip: usize,
-) -> Vec<Vec<f32>> {
-    let ov_len = overlap.first().map_or(0, Vec::len);
-    let post_len = post_b
-        .first()
-        .map_or(0, Vec::len)
-        .saturating_sub(post_b_skip);
-    let total = exit_a_frame + ov_len + post_len;
-
-    (0..ch_a.len())
-        .map(|c| {
-            let mut dst = Vec::with_capacity(total);
-            dst.extend(ch_a[c][..exit_a_frame].iter().copied().map(finite_or_zero));
-            dst.extend_from_slice(&overlap[c]);
-            if post_b_skip < post_b[c].len() {
-                dst.extend_from_slice(&post_b[c][post_b_skip..]);
-            }
-            dst
-        })
-        .collect()
-}
-
-fn extract_slice(channels: &[Vec<f32>], start: usize, end: usize, gain: f32) -> Vec<Vec<f32>> {
-    channels
-        .iter()
-        .map(|ch| {
-            ch[start..end]
-                .iter()
-                .map(|&s| finite_or_zero(s) * gain)
-                .collect()
-        })
-        .collect()
 }

@@ -29,6 +29,7 @@ fn score_single_candidate(
         beats_per_bar,
         downbeat_offset,
         max_crossfade_ms: None,
+        allow_long_span: false,
         track_stats: &track_stats,
     };
     let mut scratch = SeamEvalScratch::new();

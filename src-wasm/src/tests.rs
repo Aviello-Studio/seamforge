@@ -2,9 +2,7 @@ use std::f64::consts::PI;
 use std::sync::Arc;
 
 use seamforge_core::audio_io::ExportMode;
-use seamforge_core::dsp::{
-    CrossfadeCurve, FullLoopRenderParams, MashupRenderParams, TransitionRenderParams,
-};
+use seamforge_core::dsp::{CrossfadeCurve, FullLoopRenderParams, TransitionRenderParams};
 
 use super::*;
 use crate::upload::{MAX_PCM_CHANNELS, MAX_TOTAL_PCM_SAMPLES};
@@ -621,7 +619,7 @@ fn full_file_trim_reuses_arc_and_memory_stats_tracks_lifecycle() {
 }
 
 #[test]
-fn wasm_engine_full_loop_secondary_chunked_transition_and_mashup_pipelines() {
+fn wasm_engine_full_loop_secondary_chunked_and_transition_pipelines() {
     let mut engine = SeamForgeEngine::new();
     let sr = 22_050u32;
     let planar_a = make_planar_sine(sr, 2.0);
@@ -672,13 +670,9 @@ fn wasm_engine_full_loop_secondary_chunked_transition_and_mashup_pipelines() {
     assert!(full_rendered_preview.loop_duration > 0.0);
     assert!(engine.session.has_rendered_loop());
 
-    // 2. Dual-track transition/mashup must reject before Track B is loaded.
+    // 2. Dual-track transition must reject before Track B is loaded.
     assert!(matches!(
         engine.analyze_transition_inner(None, &|_, _| {}),
-        Err(AppError::NoAudioLoaded)
-    ));
-    assert!(matches!(
-        engine.analyze_mashup_inner(None, &|_, _| {}),
         Err(AppError::NoAudioLoaded)
     ));
 
@@ -696,7 +690,7 @@ fn wasm_engine_full_loop_secondary_chunked_transition_and_mashup_pipelines() {
             },
         )
         .expect("begin_secondary_pcm_load");
-    assert!(engine.memory_stats_inner().secondary_pcm_bytes > 0);
+    assert!(engine.memory_stats_inner().session.secondary_pcm_bytes > 0);
     for ch in 0..2 {
         let slice = &planar_b[ch * frames..(ch + 1) * frames];
         for piece in slice.chunks(4096) {
@@ -734,23 +728,10 @@ fn wasm_engine_full_loop_secondary_chunked_transition_and_mashup_pipelines() {
     assert!(trans_preview.total_duration_sec > 2.0);
     assert!(engine.session.has_rendered_loop());
 
-    // 4. Mashup analysis + render commits playable RenderedLoop.
-    let mash_res = engine
-        .analyze_mashup_inner(None, &|_, _| {})
-        .expect("analyze_mashup");
-    assert!(!mash_res.candidates.is_empty());
-    let mash_params_json =
-        serde_json::to_string(&MashupRenderParams::default()).expect("serialize mashup params");
-    let mash_preview = engine
-        .render_mashup_mix_inner(&mash_params_json)
-        .expect("render_mashup_mix");
-    assert!(mash_preview.total_duration_sec > 0.0);
-    assert!(engine.session.has_rendered_loop());
-
-    // 5. clear_secondary_audio releases Track B & rendered loop while preserving Track A.
+    // 4. clear_secondary_audio releases Track B & rendered loop while preserving Track A.
     engine.clear_secondary_audio();
     assert!(!engine.session.has_secondary_audio());
     assert!(engine.session.has_active_audio());
     assert!(!engine.session.has_rendered_loop());
-    assert_eq!(engine.memory_stats_inner().secondary_pcm_bytes, 0);
+    assert_eq!(engine.memory_stats_inner().session.secondary_pcm_bytes, 0);
 }

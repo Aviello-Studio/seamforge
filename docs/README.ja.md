@@ -27,7 +27,7 @@
 
 ## 概要
 
-**SeamForge v0.9.2** は、音声・動画ファイル内のリズム・ボーカル・オーケストラ・アンビエント音源から音楽的に自然なループ境界を自動検出し、フル曲シームレスループ、2 曲 DJ トランジション（`A → B`）、2 曲マッシュアップ（`A + B`）までサポートします。継ぎ目のステレオ位相を精密に整合し、リアルタイムオシロスコープで確認しながら、ゲームエンジン向けループマーカー（`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`）や `イントロ + ループ` 分割 WAV を元のサンプルレートのまま書き出せるデスクトップスタジオです。**Windows・macOS・Linux** で完全オフライン動作し、8 言語 UI を標準搭載しています。
+**SeamForge v0.9.2** は、音声・動画ファイル内のリズム・ボーカル・オーケストラ・アンビエント音源から音楽的に自然なループ境界を自動検出し、フル曲シームレスループと 2 曲 DJ トランジション（`A → B`）までサポートします。継ぎ目のステレオ位相を精密に整合し、リアルタイムオシロスコープで確認しながら、ゲームエンジン向けループマーカー（`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`）や `イントロ + ループ` 分割 WAV を元のサンプルレートのまま書き出せるデスクトップスタジオです。**Windows・macOS・Linux** で完全オフライン動作し、8 言語 UI を標準搭載しています。
 
 **Tauri v2 + Rust** で構築されており（Chromium を同梱せず OS 標準の WebView2/WebKit を利用）、Windows ポータブル版は **8.80 MB**（ZIP 版は `3.71 MB`）と軽量で、高速化された `hop = 512`（44.1 kHz で `11.6 ms`）のマルチスレッド Rust STFT パイプラインは 180 秒のステレオ 44.1 kHz 音源を約 `273 ms`（シングルスレッド/WASM で約 `1685 ms`）で解析します。
 
@@ -46,7 +46,7 @@
 | **構成・サイズ** | Tauri v2 + Rust（`8.80 MB` 単体 EXE、`3.71 MB` ZIP、OS WebView2 利用、macOS / Linux 対応、MIT） | ネイティブ C++ DAW（`約 70 MB` インストール、商用ライセンス `$60` 割引 / `$225` 商用） | Python CLI / 任意 TUI（Python + NumPy/SciPy/librosa が必要、MIT） | C++ / wxWidgets（`約 120 MB` インストール、GPL） |
 | **DSP 解析エンジン** | マルチスレッド Rust（`rustfft` + `rayon`）、`11.6 ms` ステップ（`hop=512`）、180 秒ステレオ約 `273 ms`、自動 / リズム / ボーカル / アンビエント対応 | フル機能マルチトラック DAW エンジン（FX・ReaScript・JSFX、ループ編集は手動） | Python による音楽ループ・オンセット解析（`librosa` / SciPy） | 汎用オーディオ編集（ループ点は手動探索） |
 | **音楽ループ自動検出** | 最大 8 件のコンパクト候補（単一品質スコア + ボーカル切断防止 + 変拍子 `2/4`–`12/8`・自由テンポ/ビートレス対応） | DAW タイムライン・マーカー・リージョン・グリッド吸着による手動ループ編集 | 高精度な自動音楽ループ検出 | 手動選択（ビート／クロマ再帰行列のランキングなし） |
-| **フル曲ループ・DJ 遷移・マッシュアップ** | 内蔵 **フル曲ループ**（`Edge wrap` / `Reverb tail`）、2 曲 **DJ トランジション（`A → B`）**（Camelot キー照合・ビート同期テンポランプ・4 スタイル）、**マッシュアップ（`A + B`）**（位相ロック伸縮/ピッチ、純 DSP ボーカル分離、BS.1770 LUFS） | マルチトラック・タイムラインとオートメーションによる手動構成 | 単曲ループ検出に特化 | マルチトラックでの手動編集 |
+| **フル曲ループ & DJ トランジション** | 内蔵 **フル曲ループ**（`Edge wrap` / `Reverb tail`）と 2 曲 **DJ トランジション（`A → B`）**（ドラッグ可能な Cue Out/In・2/4/8/16 小節オーバーラップ・Camelot キー照合・ビート同期テンポランプ・BS.1770 LUFS・4 スタイル） | マルチトラック・タイムラインとオートメーションによる手動構成 | 単曲ループ検出に特化 | マルチトラックでの手動編集 |
 | **シーム・オシロスコープ** | フラットな分割 DAW UI（波形とシームスコープを青・アンバーで対応付け）、ライブクロスフェード曲線・折りたたみ式微調整（±1/±10 ms、最大 `1200 ms`） | 編集可能なクロスフェード曲線付きマルチトラック波形（リアルタイム終端/始端重ね合わせなし） | ターミナル CLI 中心（オシロスコープ編集 UI なし） | 波形タイムライン（リアルタイム位相重ね合わせなし） |
 | **動画からの直接音声抽出** | `symphonia`（`symphonia-opus` 含む）+ WMF（Windows）/ CoreAudio `afconvert`（macOS）+ 任意 `ffmpeg` | FFmpeg / VLC / OS メディアバックエンド経由の動画・音声デコード | 音声中心の CLI（外部デコーダバックエンド依存） | 多くの動画形式には別途 FFmpeg ライブラリが必要 |
 | **再生と書き出し** | ギャップレス WASAPI / CoreAudio / ALSA（`cpal`）、`16/24/32-bit float` WAV + `smpl`+`ICMT`（`LOOPSTART`）タグ + 分割 `イントロ + ループ` | マルチトラック DAW 再生と多形式レンダリング（WAV/FLAC/MP3/OGG + cue/リージョンマーカー） | Python 音声ライブラリ経由で再生・書き出し | マルチトラック編集・各種書き出し |
@@ -83,9 +83,7 @@ flowchart LR
 - **フル曲シームレスループモード（Full-Track Loop）**
   - 2 種類の純 Rust モードを搭載：**Edge wrap**（前後無音トリム、最適なラップ長選定、位相整合デュアルバンド・クロスフェード、任意の `±2.5%` 微小テンポ吸着）と **Reverb tail**（末尾の残響を先頭へ折り返し、元の曲長を 100% 維持）。
 - **2 曲 DJ トランジションモード（`A → B`）**
-  - アウトロ／ドロップの構造キュー自動検出、Camelot キー相性評価、ビート同期テンポランプ、4 種の DJ スタイル（**Bass Swap**、**Smooth**、**Filter Sweep**、**Echo Out**）に対応。
-- **2 曲フルマッシュアップモード（`A + B`）**
-  - ビート同期の和声・リズム・スペクトル適合度解析、純 Rust 位相ロック・タイムストレッチ／ピッチシフト、純 DSP ボーカル／伴奏カービングとダイナミック・ダッキング、ITU-R BS.1770-4 LUFS ラウドネス整合とトゥルーピーク・リミッティングを搭載。
+  - Spotify Mix に着想を得たワークスペース：アウトロ／ドロップの構造キュー自動検出、ドラッグ可能な Cue Out/In マーカー、2/4/8/16 小節オーバーラップ、Camelot キー相性評価、ビート同期テンポランプ、ITU-R BS.1770-4 LUFS ラウドネス整合とトゥルーピーク・リミッティング、4 種の DJ スタイル（**Bass Swap**、**Smooth**、**Filter Sweep**、**Echo Out**）に対応。
 - **インタラクティブ波形エディタ & ライブ継ぎ目インスペクター**
   - マウスホイール拡大縮小・水平パン・タイムルーラー・適応型拍グリッドを備えた High-DPI Canvas 波形。
   - ゾーンラベル（**ループ終端**、**ループ先頭**、**結合波**）とライブクロスフェードカーブ、単一の総合品質バッジ（**シームレス** / **良好** / **粗い**）を表示するリアルタイムオシロスコープ。
@@ -152,7 +150,7 @@ src-tauri/src/
 ├── decode/             # Symphonia + Opus、Windows Media Foundation、macOS afconvert、ffmpeg & サブプロセス保護
 ├── playback/           # 専用 WASAPI / CoreAudio / ALSA スレッド（cpal）、ロックフリー状態同期、ギャップレス再生
 ├── runtime.rs          # AppState、解析キャンセル、デコードワーカー管理 & 安全な終了処理
-├── commands/           # 薄い Tauri v2 IPC コマンドハンドラ（ループ・フル曲・遷移・マッシュアップ）
+├── commands/           # 薄い Tauri v2 IPC コマンドハンドラ（ループ・フル曲・トランジション）
 ├── lib.rs              # Tauri ビルダー、ウィンドウ制御 & クロスファイル Rust/TS 契約検証
 └── main.rs             # デスクトップエントリポイント
 
@@ -162,7 +160,7 @@ src-wasm/
 
 src/
 ├── api/                # 型付き Tauri IPC ブリッジ、構造化エラー解析 & ネイティブファイルダイアログ
-├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, ExportControls, TrimModal, ShortcutsDialog, TitleBar（+ DOM テスト）
+├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, StudioWorkspaces, TransitionWorkspace, MixDeckPanel, MixSidebarShell, TransportBar, ExportControls, TrimModal, ShortcutsDialog, TitleBar（+ DOM テスト）
 ├── lib/
 │   ├── i18n/           # 8言語の分割翻訳カタログ（en, ru, zh, ja, ko, hi, es, de）+ キー整合性テスト
 │   └── ...             # セッション/テーマフック、解析ヘルパー、Canvas/DOM ユーティリティ & ユニットテスト

@@ -1,54 +1,20 @@
 use std::f64::consts::{PI, TAU};
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use rustfft::{Fft, FftPlanner, num_complex::Complex};
+use rustfft::num_complex::Complex;
 
+use super::SpeedProfile;
+use super::real_fft::RealFftPair;
 use crate::dsp::math::check_cancelled;
 use crate::error::AppError;
 use crate::model::finite_or_zero;
-
-#[derive(Debug, Clone, Copy)]
-pub(super) enum SpeedProfile {
-    Constant(f64),
-    Ramp { start: f64, end: f64 },
-}
-
-impl SpeedProfile {
-    fn max_speed(self) -> f64 {
-        match self {
-            Self::Constant(s) => s,
-            Self::Ramp { start, end } => start.max(end),
-        }
-    }
-
-    fn input_pos(self, out_pos: f64, input_frames: usize) -> f64 {
-        match self {
-            Self::Constant(s) => out_pos * s,
-            Self::Ramp { start, end } => {
-                let delta = end - start;
-                if delta.abs() < 1e-9 {
-                    return out_pos * start;
-                }
-                let n = input_frames as f64;
-                let ramp_end_out = n * (end / start).ln() / delta;
-                if out_pos >= ramp_end_out {
-                    return n + (out_pos - ramp_end_out) * end;
-                }
-                n * (start / delta) * ((delta / n) * out_pos).exp_m1()
-            }
-        }
-    }
-}
 
 struct VocoderBuffers {
     win_size: usize,
     num_bins: usize,
     window: Vec<f32>,
-    fft_fwd: Arc<dyn Fft<f32>>,
-    fft_inv: Arc<dyn Fft<f32>>,
-    scratch: Vec<Complex<f32>>,
-    fft_buf: Vec<Complex<f32>>,
+    fft: RealFftPair,
+    rot_phasor: Vec<Complex<f32>>,
     curr_spec: Vec<Vec<Complex<f32>>>,
     prev_spec: Vec<Vec<Complex<f32>>>,
     curr_mag: Vec<f64>,
@@ -56,30 +22,24 @@ struct VocoderBuffers {
     curr_rot: Vec<f64>,
     prev_rot: Vec<f64>,
     peaks: Vec<usize>,
+    flux_ema: f64,
+    transient_cooldown: usize,
 }
 
 impl VocoderBuffers {
     fn new(win_size: usize, num_channels: usize) -> Self {
-        let num_bins = win_size / 2 + 1;
+        let half = win_size / 2;
+        let num_bins = half + 1;
         let window: Vec<f32> = (0..win_size)
             .map(|n| (0.5 - 0.5 * (TAU * n as f64 / win_size as f64).cos()) as f32)
             .collect();
-
-        let mut planner = FftPlanner::<f32>::new();
-        let fft_fwd = planner.plan_fft_forward(win_size);
-        let fft_inv = planner.plan_fft_inverse(win_size);
-        let scratch_len = fft_fwd
-            .get_inplace_scratch_len()
-            .max(fft_inv.get_inplace_scratch_len());
 
         Self {
             win_size,
             num_bins,
             window,
-            fft_fwd,
-            fft_inv,
-            scratch: vec![Complex::new(0.0, 0.0); scratch_len],
-            fft_buf: vec![Complex::new(0.0, 0.0); win_size],
+            fft: RealFftPair::new(win_size),
+            rot_phasor: vec![Complex::new(1.0, 0.0); half],
             curr_spec: vec![vec![Complex::new(0.0, 0.0); num_bins]; num_channels],
             prev_spec: vec![vec![Complex::new(0.0, 0.0); num_bins]; num_channels],
             curr_mag: vec![0.0; num_bins],
@@ -87,6 +47,8 @@ impl VocoderBuffers {
             curr_rot: vec![0.0; num_bins],
             prev_rot: vec![0.0; num_bins],
             peaks: Vec::with_capacity(num_bins / 4),
+            flux_ema: 0.0,
+            transient_cooldown: 0,
         }
     }
 }
@@ -125,6 +87,9 @@ pub(super) fn phase_locked_time_stretch(
 
         if frame_idx == 0 {
             st.curr_rot.fill(0.0);
+        } else if detect_transient_reset(&mut st, frame_idx) {
+            // Preserve exact original transient phase on sharp drum attacks to prevent smearing.
+            st.curr_rot.fill(0.0);
         } else {
             update_peak_locked_rotations(&mut st, actual_ana_hop, syn_hop as f64);
         }
@@ -162,31 +127,54 @@ fn synthesis_hop(win_size: usize, max_speed: f64) -> usize {
 }
 
 fn analyze_all_channels(channels: &[Vec<f32>], in_center: isize, st: &mut VocoderBuffers) {
-    let half = (st.win_size / 2) as isize;
-    let in_len = channels[0].len() as isize;
+    let half = st.win_size / 2;
+    let src_start = in_center - half as isize;
+    let in_len = channels[0].len();
+    let interior = src_start >= 0 && (src_start as usize) + st.win_size <= in_len;
     let inv_ch = 1.0 / channels.len() as f64;
     st.curr_mag.fill(0.0);
 
     for (ch_idx, ch) in channels.iter().enumerate() {
-        for n in 0..st.win_size {
-            let src_idx = in_center - half + n as isize;
-            let sample = if src_idx >= 0 && src_idx < in_len {
-                finite_or_zero(ch[src_idx as usize])
-            } else {
-                0.0
-            };
-            st.fft_buf[n] = Complex::new(sample * st.window[n], 0.0);
+        if interior {
+            let start = src_start as usize;
+            let (src_pairs, _) = ch[start..start + st.win_size].as_chunks::<2>();
+            let (win_pairs, _) = st.window.as_chunks::<2>();
+            for ((dst, s_pair), w_pair) in st
+                .fft
+                .buf
+                .iter_mut()
+                .zip(src_pairs.iter())
+                .zip(win_pairs.iter())
+            {
+                *dst = Complex::new(
+                    finite_or_zero(s_pair[0]) * w_pair[0],
+                    finite_or_zero(s_pair[1]) * w_pair[1],
+                );
+            }
+        } else {
+            let in_len_i = in_len as isize;
+            for (m, dst) in st.fft.buf.iter_mut().enumerate() {
+                let n0 = m * 2;
+                let i0 = src_start + n0 as isize;
+                let i1 = i0 + 1;
+                let s0 = if i0 >= 0 && i0 < in_len_i {
+                    finite_or_zero(ch[i0 as usize])
+                } else {
+                    0.0
+                };
+                let s1 = if i1 >= 0 && i1 < in_len_i {
+                    finite_or_zero(ch[i1 as usize])
+                } else {
+                    0.0
+                };
+                *dst = Complex::new(s0 * st.window[n0], s1 * st.window[n0 + 1]);
+            }
         }
-        st.fft_fwd
-            .process_with_scratch(&mut st.fft_buf, &mut st.scratch);
 
         let dst_spec = &mut st.curr_spec[ch_idx];
-        for ((dst, &val), mag_acc) in dst_spec
-            .iter_mut()
-            .zip(&st.fft_buf[..st.num_bins])
-            .zip(&mut st.curr_mag)
-        {
-            *dst = val;
+        st.fft.forward_packed(dst_spec);
+
+        for (&val, mag_acc) in dst_spec.iter().zip(&mut st.curr_mag) {
             let pwr = (val.re as f64) * (val.re as f64) + (val.im as f64) * (val.im as f64);
             *mag_acc += pwr * inv_ch;
         }
@@ -194,6 +182,35 @@ fn analyze_all_channels(channels: &[Vec<f32>], in_center: isize, st: &mut Vocode
     for m in &mut st.curr_mag {
         *m = m.sqrt();
     }
+}
+
+fn detect_transient_reset(st: &mut VocoderBuffers, frame_idx: usize) -> bool {
+    let k_lo = (st.num_bins / 16).max(4);
+    let k_hi = ((st.num_bins * 3) / 4).min(st.num_bins);
+    let mut pos_flux = 0.0f64;
+    let mut prev_sum = 0.0f64;
+    for k in k_lo..k_hi {
+        pos_flux += (st.curr_mag[k] - st.prev_mag[k]).max(0.0);
+        prev_sum += st.prev_mag[k];
+    }
+    let rel_flux = pos_flux / (prev_sum + 1e-6);
+    let triggered = frame_idx > 2
+        && st.transient_cooldown == 0
+        && pos_flux > 1e-3
+        && rel_flux > 0.65
+        && st.flux_ema > 0.0
+        && pos_flux > st.flux_ema * 2.8;
+    st.flux_ema = if st.flux_ema <= 0.0 {
+        pos_flux
+    } else {
+        0.85 * st.flux_ema + 0.15 * pos_flux
+    };
+    if triggered {
+        st.transient_cooldown = 2;
+    } else {
+        st.transient_cooldown = st.transient_cooldown.saturating_sub(1);
+    }
+    triggered
 }
 
 fn update_peak_locked_rotations(st: &mut VocoderBuffers, ana_hop: f64, syn_hop: f64) {
@@ -285,8 +302,9 @@ fn weighted_prev_rotation(prev_rot: &[f64], prev_mag: &[f64], peak_bin: usize) -
     for k in lo..=hi {
         let w = prev_mag[k];
         if w > 1e-12 {
-            re += w * prev_rot[k].cos();
-            im += w * prev_rot[k].sin();
+            let (s, c) = prev_rot[k].sin_cos();
+            re += w * c;
+            im += w * s;
         }
     }
     if re * re + im * im <= 1e-24 {
@@ -313,29 +331,38 @@ fn synthesize_and_overlap_add(
         return;
     }
 
+    // Hoist shared phase-rotation trig once per frame across all channels.
+    for (dst, &angle) in st.rot_phasor[1..half].iter_mut().zip(&st.curr_rot[1..half]) {
+        let (sin_a, cos_a) = angle.sin_cos();
+        *dst = Complex::new(cos_a as f32, sin_a as f32);
+    }
+
+    let full_interior = n_start == 0 && n_end == win_size;
+    let out_start = out_center + n_start - half;
+    let out_end = out_center + n_end - half;
+
     for (spec, dst_ch) in st.curr_spec.iter().zip(output.iter_mut()) {
-        st.fft_buf[0] = Complex::new(spec[0].re, 0.0);
-        st.fft_buf[half] = Complex::new(spec[half].re, 0.0);
+        st.fft.inverse_rotated_packed(spec, &st.rot_phasor);
 
-        for (k, (&bin, &angle)) in spec[1..half].iter().zip(&st.curr_rot[1..half]).enumerate() {
-            let bin_idx = k + 1;
-            let rot = Complex::new(angle.cos() as f32, angle.sin() as f32);
-            let y = bin * rot;
-            st.fft_buf[bin_idx] = y;
-            st.fft_buf[win_size - bin_idx] = y.conj();
-        }
-
-        st.fft_inv
-            .process_with_scratch(&mut st.fft_buf, &mut st.scratch);
-
-        for n in n_start..n_end {
-            let out_idx = out_center + n - half;
-            dst_ch[out_idx] += st.fft_buf[n].re * inv_n * st.window[n];
+        if full_interior {
+            let (dst_pairs, _) = dst_ch[out_start..out_end].as_chunks_mut::<2>();
+            let (win_pairs, _) = st.window.as_chunks::<2>();
+            for ((dst_pair, &c), w_pair) in
+                dst_pairs.iter_mut().zip(&st.fft.buf).zip(win_pairs.iter())
+            {
+                dst_pair[0] += c.re * inv_n * w_pair[0];
+                dst_pair[1] += c.im * inv_n * w_pair[1];
+            }
+        } else {
+            for n in n_start..n_end {
+                let c = st.fft.buf[n >> 1];
+                let real_s = if (n & 1) == 0 { c.re } else { c.im };
+                let out_idx = out_center + n - half;
+                dst_ch[out_idx] += real_s * inv_n * st.window[n];
+            }
         }
     }
 
-    let out_start = out_center + n_start - half;
-    let out_end = out_center + n_end - half;
     for (dst, &w) in norm[out_start..out_end]
         .iter_mut()
         .zip(&st.window[n_start..n_end])

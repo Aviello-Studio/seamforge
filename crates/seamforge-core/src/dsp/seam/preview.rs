@@ -146,7 +146,7 @@ pub fn compute_seam_preview(
     ))
 }
 
-fn downsample_waveform_curve(samples: &[f32], target_points: usize) -> Vec<f32> {
+pub(crate) fn downsample_waveform_curve(samples: &[f32], target_points: usize) -> Vec<f32> {
     if samples.is_empty() || target_points == 0 {
         return Vec::new();
     }

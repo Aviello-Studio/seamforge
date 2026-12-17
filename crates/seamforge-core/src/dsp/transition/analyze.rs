@@ -2,12 +2,11 @@ use std::sync::atomic::AtomicBool;
 
 use super::scoring::{PairScoringContext, discover_and_score_pairs, select_diverse_candidates};
 use super::{TransitionAnalysisResult, TransitionConfig, resolve_speed_ratio_octave_aware};
-use crate::dsp::features::{
-    ExtractedFeatures, extract_features_with_progress, main_frame_size, precondition_audio,
-};
+use crate::dsp::cache::{TrackAnalysisCache, extract_features_and_rhythm_cached};
+use crate::dsp::features::{ExtractedFeatures, main_frame_size};
 use crate::dsp::key::{KeyMode, MusicalKey, camelot_distance, estimate_key_from_frames};
 use crate::dsp::math::check_cancelled;
-use crate::dsp::rhythm::{RhythmAnalysis, analyze_rhythm};
+use crate::dsp::rhythm::RhythmAnalysis;
 use crate::dsp::types::{AnalysisMode, AnalysisRegime, AnalysisStage, ProgressCallback};
 use crate::error::AppError;
 use crate::model::{AudioData, validate_uniform_channels};
@@ -32,17 +31,39 @@ pub fn analyze_transition(
     cancel: &AtomicBool,
     on_progress: &dyn ProgressCallback,
 ) -> Result<TransitionAnalysisResult, AppError> {
+    let mut cache_a = TrackAnalysisCache::default();
+    let mut cache_b = TrackAnalysisCache::default();
+    analyze_transition_with_cache(
+        track_a,
+        track_b,
+        config,
+        &mut cache_a,
+        &mut cache_b,
+        cancel,
+        on_progress,
+    )
+}
+
+pub fn analyze_transition_with_cache(
+    track_a: &AudioData,
+    track_b: &AudioData,
+    config: &TransitionConfig,
+    cache_a: &mut TrackAnalysisCache,
+    cache_b: &mut TrackAnalysisCache,
+    cancel: &AtomicBool,
+    on_progress: &dyn ProgressCallback,
+) -> Result<TransitionAnalysisResult, AppError> {
     validate_track(track_a)?;
     validate_track(track_b)?;
     check_cancelled(cancel)?;
     on_progress(0.02, AnalysisStage::Preparing);
 
-    let sum_a = analyze_single_track(track_a, cancel, &|p, stage| {
+    let sum_a = analyze_single_track(track_a, cache_a, cancel, &|p, stage| {
         on_progress(0.02 + 0.42 * p.clamp(0.0, 1.0), stage);
     })?;
     check_cancelled(cancel)?;
 
-    let sum_b = analyze_single_track(track_b, cancel, &|p, stage| {
+    let sum_b = analyze_single_track(track_b, cache_b, cancel, &|p, stage| {
         on_progress(0.44 + 0.42 * p.clamp(0.0, 1.0), stage);
     })?;
     check_cancelled(cancel)?;
@@ -101,6 +122,7 @@ fn validate_track(data: &AudioData) -> Result<(), AppError> {
 
 fn analyze_single_track(
     data: &AudioData,
+    cache: &mut TrackAnalysisCache,
     cancel: &AtomicBool,
     on_progress: &dyn ProgressCallback,
 ) -> Result<TrackSummary, AppError> {
@@ -123,21 +145,24 @@ fn analyze_single_track(
         });
     }
 
-    let pre = precondition_audio(&data.channels, data.sample_rate);
-    check_cancelled(cancel)?;
-    let feat = extract_features_with_progress(&pre, cancel, on_progress)?;
-    check_cancelled(cancel)?;
-    let rhythm = analyze_rhythm(&pre, &feat, AnalysisMode::Auto, cancel)?;
-    drop(pre);
+    let (feat, rhythm) = extract_features_and_rhythm_cached(
+        data,
+        AnalysisMode::Auto,
+        cache,
+        cancel,
+        on_progress,
+        0.10,
+        0.55,
+    )?;
 
     let key = estimate_key_from_frames(&feat.frames);
-    Ok(pack_track_summary(duration, feat, rhythm, key))
+    Ok(pack_track_summary(duration, &feat, &rhythm, key))
 }
 
 fn pack_track_summary(
     duration: f64,
-    feat: ExtractedFeatures,
-    rhythm: RhythmAnalysis,
+    feat: &ExtractedFeatures,
+    rhythm: &RhythmAnalysis,
     key: MusicalKey,
 ) -> TrackSummary {
     let bpm = if rhythm.regime != AnalysisRegime::BeatlessContinuous
@@ -156,7 +181,7 @@ fn pack_track_summary(
         bpm,
         beats_per_bar: rhythm.beats_per_bar.max(1),
         downbeat_offset: rhythm.downbeat_offset,
-        beat_times: rhythm.beat_times,
+        beat_times: rhythm.beat_times.clone(),
         key,
         frames_per_sec: feat.frames_per_sec.max(1.0),
         rms_db,

@@ -7,31 +7,51 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { de } from './locales/de'
 import { en } from './locales/en'
-import { es } from './locales/es'
-import { hi } from './locales/hi'
-import { ja } from './locales/ja'
-import { ko } from './locales/ko'
-import { ru } from './locales/ru'
-import { zh } from './locales/zh'
-import type { I18nContextValue, Locale, TranslationMap } from './types'
-
-export const TRANSLATIONS: Record<Locale, TranslationMap> = {
-  en,
-  ru,
-  zh,
-  ja,
-  ko,
-  hi,
-  es,
-  de,
-}
+import { LOCALES, type I18nContextValue, type Locale, type TranslationMap } from './types'
 
 const STORAGE_KEY = 'seamforge.locale'
+const SUPPORTED_LOCALE_SET = new Set<string>(LOCALES.map((option) => option.code))
+
+const catalogCache = new Map<Locale, TranslationMap>([['en', en]])
+const pendingLoads = new Map<Locale, Promise<TranslationMap>>()
+
+const LOCALE_LOADERS: Record<Exclude<Locale, 'en'>, () => Promise<TranslationMap>> = {
+  ru: () => import('./locales/ru').then((m) => m.ru),
+  zh: () => import('./locales/zh').then((m) => m.zh),
+  ja: () => import('./locales/ja').then((m) => m.ja),
+  ko: () => import('./locales/ko').then((m) => m.ko),
+  hi: () => import('./locales/hi').then((m) => m.hi),
+  es: () => import('./locales/es').then((m) => m.es),
+  de: () => import('./locales/de').then((m) => m.de),
+}
 
 export function isSupportedLocale(value: string): value is Locale {
-  return Object.hasOwn(TRANSLATIONS, value)
+  return SUPPORTED_LOCALE_SET.has(value)
+}
+
+export function loadLocaleCatalog(locale: Locale): Promise<TranslationMap> {
+  const cached = catalogCache.get(locale)
+  if (cached) return Promise.resolve(cached)
+  if (locale === 'en') return Promise.resolve(en)
+
+  const pending = pendingLoads.get(locale)
+  if (pending) return pending
+
+  const promise = LOCALE_LOADERS[locale]()
+    .then((catalog) => {
+      catalogCache.set(locale, catalog)
+      return catalog
+    })
+    .finally(() => {
+      pendingLoads.delete(locale)
+    })
+  pendingLoads.set(locale, promise)
+  return promise
+}
+
+export function preloadLocale(locale: Locale): Promise<TranslationMap> {
+  return loadLocaleCatalog(locale)
 }
 
 function detectInitialLocale(): Locale {
@@ -56,10 +76,20 @@ function detectInitialLocale(): Locale {
   return 'en'
 }
 
+export async function preloadInitialLocale(): Promise<Locale> {
+  const initial = detectInitialLocale()
+  try {
+    await preloadLocale(initial)
+  } catch {
+    // Keep English fallback catalog if the dynamic locale chunk fails to load.
+  }
+  return initial
+}
+
 const I18nContext = createContext<I18nContextValue>({
   locale: 'en',
   setLocale: () => undefined,
-  t: TRANSLATIONS.en,
+  t: en,
 })
 
 export function I18nProvider({
@@ -70,15 +100,39 @@ export function I18nProvider({
   initialLocale?: Locale
 }) {
   const [locale, setLocaleState] = useState<Locale>(() => initialLocale ?? detectInitialLocale())
+  const [catalog, setCatalog] = useState<TranslationMap>(() => catalogCache.get(locale) ?? en)
 
   const setLocale = useCallback((next: Locale) => {
     setLocaleState(next)
+    const cached = catalogCache.get(next)
+    if (cached) {
+      setCatalog(cached)
+    }
     try {
       window.localStorage.setItem(STORAGE_KEY, next)
     } catch {
       // Ignore storage quota or restricted-context failures.
     }
   }, [])
+
+  useEffect(() => {
+    const cached = catalogCache.get(locale)
+    if (cached) {
+      setCatalog(cached)
+      return
+    }
+    let active = true
+    void loadLocaleCatalog(locale)
+      .then((loaded) => {
+        if (active) setCatalog(loaded)
+      })
+      .catch(() => {
+        if (active) setCatalog(en)
+      })
+    return () => {
+      active = false
+    }
+  }, [locale])
 
   useEffect(() => {
     if (typeof document !== 'undefined') {
@@ -90,9 +144,9 @@ export function I18nProvider({
     () => ({
       locale,
       setLocale,
-      t: TRANSLATIONS[locale],
+      t: catalog,
     }),
-    [locale, setLocale],
+    [catalog, locale, setLocale],
   )
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>

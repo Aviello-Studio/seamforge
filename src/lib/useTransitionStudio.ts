@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   analyzeTransition,
   parseBackendError,
@@ -19,6 +19,7 @@ import { clamp } from './format'
 import { useI18n } from './i18n'
 import type { PlayheadStore } from './playheadStore'
 import { createRequestSeq } from './requestSeq'
+import { clampCueSec } from './transitionCues'
 
 const DEFAULT_TRANSITION_CONFIG: TransitionConfig = {
   style: 'eqBassSwap',
@@ -73,6 +74,8 @@ export function useTransitionStudio({
   const [config, setConfig] = useState<TransitionConfig>(DEFAULT_TRANSITION_CONFIG)
   const [analysis, setAnalysis] = useState<TransitionAnalysisResult | null>(null)
   const [selectedId, setSelectedId] = useState<number | null>(null)
+  const [exitASec, setExitASecState] = useState<number | null>(null)
+  const [entryBSec, setEntryBSecState] = useState<number | null>(null)
   const [pitchShiftB, setPitchShiftB] = useState(0)
   const [preview, setPreview] = useState<TransitionPreviewData | null>(null)
   const [analyzing, setAnalyzing] = useState(false)
@@ -81,19 +84,73 @@ export function useTransitionStudio({
   const [analysisSeq] = useState(createRequestSeq)
   const [renderSeq] = useState(createRequestSeq)
   const lastParamsRef = useRef<TransitionRenderParams | null>(null)
+  const exitARef = useRef<number | null>(null)
+  const entryBRef = useRef<number | null>(null)
+  const previewRafRef = useRef<number | null>(null)
+  const pendingExitARef = useRef<number | null>(null)
+  const pendingEntryBRef = useRef<number | null>(null)
   const labelsRef = useRef(t)
-  labelsRef.current = t
+
+  useLayoutEffect(() => {
+    labelsRef.current = t
+  }, [t])
+
+  const cancelPendingPreviewRaf = useCallback(() => {
+    if (previewRafRef.current !== null) {
+      window.cancelAnimationFrame(previewRafRef.current)
+      previewRafRef.current = null
+    }
+    pendingExitARef.current = null
+    pendingEntryBRef.current = null
+  }, [])
+
+  const flushPreviewCues = useCallback(() => {
+    previewRafRef.current = null
+    if (pendingExitARef.current !== null) {
+      const nextA = pendingExitARef.current
+      pendingExitARef.current = null
+      setExitASecState(nextA)
+    }
+    if (pendingEntryBRef.current !== null) {
+      const nextB = pendingEntryBRef.current
+      pendingEntryBRef.current = null
+      setEntryBSecState(nextB)
+    }
+  }, [])
+
+  const schedulePreviewFlush = useCallback(() => {
+    if (previewRafRef.current !== null) return
+    if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+      flushPreviewCues()
+      return
+    }
+    previewRafRef.current = window.requestAnimationFrame(flushPreviewCues)
+  }, [flushPreviewCues])
+
+  useEffect(() => cancelPendingPreviewRaf, [cancelPendingPreviewRaf])
+
+  const setCuePoints = useCallback(
+    (nextExitA: number | null, nextEntryB: number | null) => {
+      cancelPendingPreviewRaf()
+      exitARef.current = nextExitA
+      entryBRef.current = nextEntryB
+      setExitASecState(nextExitA)
+      setEntryBSecState(nextEntryB)
+    },
+    [cancelPendingPreviewRaf],
+  )
 
   const reset = useCallback(() => {
     analysisSeq.invalidate()
     renderSeq.invalidate()
     lastParamsRef.current = null
+    setCuePoints(null, null)
     setAnalysis(null)
     setSelectedId(null)
     setPreview(null)
     setAnalyzing(false)
     setRendering(false)
-  }, [analysisSeq, renderSeq])
+  }, [analysisSeq, renderSeq, setCuePoints])
 
   const commitRender = useCallback(
     async (params: TransitionRenderParams): Promise<boolean> => {
@@ -136,25 +193,34 @@ export function useTransitionStudio({
       cfg: TransitionConfig,
       pitch: number,
       res: TransitionAnalysisResult | null,
-    ): TransitionRenderParams => ({
-      exitASec: cand.exitASec,
-      entryBSec: cand.entryBSec,
-      overlapSec:
-        audio && secondaryAudio
-          ? computeOverlapSec(
-              cfg.overlapBars,
-              cand.targetBpm ?? res?.bpmA ?? res?.bpmB ?? null,
-              audio.duration,
-              secondaryAudio.duration,
-            )
-          : cand.overlapSec,
-      style: cfg.style,
-      enableTempoRamp: cfg.enableTempoRamp,
-      pitchShiftB: pitch,
-      targetBpm: cand.targetBpm,
-      bpmA: res?.bpmA ?? null,
-      bpmB: res?.bpmB ?? null,
-    }),
+      cueOverride?: { exitA?: number; entryB?: number },
+    ): TransitionRenderParams => {
+      const resolvedExitA = cueOverride?.exitA ?? exitARef.current ?? cand.exitASec
+      const resolvedEntryB = cueOverride?.entryB ?? entryBRef.current ?? cand.entryBSec
+      return {
+        exitASec: audio ? clampCueSec(resolvedExitA, audio.duration) : Math.max(0, resolvedExitA),
+        entryBSec: secondaryAudio
+          ? clampCueSec(resolvedEntryB, secondaryAudio.duration)
+          : Math.max(0, resolvedEntryB),
+        overlapSec:
+          audio && secondaryAudio
+            ? computeOverlapSec(
+                cfg.overlapBars,
+                res?.bpmA ?? cand.targetBpm ?? res?.bpmB ?? null,
+                audio.duration,
+                secondaryAudio.duration,
+              )
+            : cand.overlapSec,
+        style: cfg.style,
+        enableTempoRamp: cfg.enableTempoRamp,
+        pitchShiftB: pitch,
+        targetBpm: cfg.enableTempoRamp
+          ? (res?.bpmB ?? cand.targetBpm)
+          : (res?.bpmA ?? cand.targetBpm),
+        bpmA: res?.bpmA ?? null,
+        bpmB: res?.bpmB ?? null,
+      }
+    },
     [audio, secondaryAudio],
   )
 
@@ -163,10 +229,16 @@ export function useTransitionStudio({
       const active = analysisOverride ?? analysis
       const nextPitch = config.enableKeyMatch ? clamp(cand.pitchShiftB, -2, 2) : 0
       setSelectedId(cand.id)
+      setCuePoints(cand.exitASec, cand.entryBSec)
       setPitchShiftB(nextPitch)
-      await commitRender(buildParams(cand, config, nextPitch, active))
+      await commitRender(
+        buildParams(cand, config, nextPitch, active, {
+          exitA: cand.exitASec,
+          entryB: cand.entryBSec,
+        }),
+      )
     },
-    [analysis, buildParams, commitRender, config],
+    [analysis, buildParams, commitRender, config, setCuePoints],
   )
 
   const analyze = useCallback(async () => {
@@ -183,10 +255,17 @@ export function useTransitionStudio({
         const best = res.candidates[0]
         const nextPitch = config.enableKeyMatch ? clamp(best.pitchShiftB, -2, 2) : 0
         setSelectedId(best.id)
+        setCuePoints(best.exitASec, best.entryBSec)
         setPitchShiftB(nextPitch)
-        await commitRender(buildParams(best, config, nextPitch, res))
+        await commitRender(
+          buildParams(best, config, nextPitch, res, {
+            exitA: best.exitASec,
+            entryB: best.entryBSec,
+          }),
+        )
       } else {
         setSelectedId(null)
+        setCuePoints(null, null)
         setPreview(null)
         flashStatus(labelsRef.current.transitionNoResults, 4000)
       }
@@ -216,6 +295,7 @@ export function useTransitionStudio({
     onEndProgress,
     onStartProgress,
     secondaryAudio,
+    setCuePoints,
     setStatus,
   ])
 
@@ -238,6 +318,91 @@ export function useTransitionStudio({
     [analysis, buildParams, commitRender, config, pitchShiftB, selectedId],
   )
 
+  const previewExitASec = useCallback(
+    (sec: number) => {
+      if (!audio) return
+      const next = clampCueSec(sec, audio.duration)
+      exitARef.current = next
+      pendingExitARef.current = next
+      schedulePreviewFlush()
+    },
+    [audio, schedulePreviewFlush],
+  )
+
+  const previewEntryBSec = useCallback(
+    (sec: number) => {
+      if (!secondaryAudio) return
+      const next = clampCueSec(sec, secondaryAudio.duration)
+      entryBRef.current = next
+      pendingEntryBRef.current = next
+      schedulePreviewFlush()
+    },
+    [schedulePreviewFlush, secondaryAudio],
+  )
+
+  const setExitASec = useCallback(
+    (sec: number) => {
+      if (!audio) return
+      const next = clampCueSec(sec, audio.duration)
+      pendingExitARef.current = null
+      if (pendingEntryBRef.current === null && previewRafRef.current !== null) {
+        window.cancelAnimationFrame(previewRafRef.current)
+        previewRafRef.current = null
+      }
+      exitARef.current = next
+      setExitASecState(next)
+      const cand = analysis?.candidates.find((c) => c.id === selectedId) ?? null
+      if (cand) {
+        void commitRender(buildParams(cand, config, pitchShiftB, analysis, { exitA: next }))
+      }
+    },
+    [analysis, audio, buildParams, commitRender, config, pitchShiftB, selectedId],
+  )
+
+  const setEntryBSec = useCallback(
+    (sec: number) => {
+      if (!secondaryAudio) return
+      const next = clampCueSec(sec, secondaryAudio.duration)
+      pendingEntryBRef.current = null
+      if (pendingExitARef.current === null && previewRafRef.current !== null) {
+        window.cancelAnimationFrame(previewRafRef.current)
+        previewRafRef.current = null
+      }
+      entryBRef.current = next
+      setEntryBSecState(next)
+      const cand = analysis?.candidates.find((c) => c.id === selectedId) ?? null
+      if (cand) {
+        void commitRender(buildParams(cand, config, pitchShiftB, analysis, { entryB: next }))
+      }
+    },
+    [analysis, buildParams, commitRender, config, pitchShiftB, secondaryAudio, selectedId],
+  )
+
+  const changeStyle = useCallback(
+    (style: TransitionStyle) => updateOption({ style }),
+    [updateOption],
+  )
+
+  const changeBars = useCallback(
+    (overlapBars: number) => updateOption({ overlapBars }),
+    [updateOption],
+  )
+
+  const toggleKeyMatch = useCallback(
+    () => updateOption({ enableKeyMatch: !config.enableKeyMatch }),
+    [config.enableKeyMatch, updateOption],
+  )
+
+  const toggleTempoRamp = useCallback(
+    () => updateOption({ enableTempoRamp: !config.enableTempoRamp }),
+    [config.enableTempoRamp, updateOption],
+  )
+
+  const changePitchB = useCallback(
+    (pitch: number) => updateOption({}, pitch),
+    [updateOption],
+  )
+
   const testTransition = useCallback(async () => {
     if (!preview) return
     const fromSec = Math.max(0, preview.transitionStartSec - TRANSITION_AUDITION_LEAD_SEC)
@@ -258,6 +423,8 @@ export function useTransitionStudio({
     config,
     analysis,
     selectedId,
+    exitASec,
+    entryBSec,
     pitchShiftB,
     preview,
     analyzing,
@@ -268,11 +435,15 @@ export function useTransitionStudio({
     cancelLocal,
     cancelPendingRender,
     selectCandidate,
-    changeStyle: (style: TransitionStyle) => updateOption({ style }),
-    changeBars: (overlapBars: number) => updateOption({ overlapBars }),
-    toggleKeyMatch: () => updateOption({ enableKeyMatch: !config.enableKeyMatch }),
-    toggleTempoRamp: () => updateOption({ enableTempoRamp: !config.enableTempoRamp }),
-    changePitchB: (pitch: number) => updateOption({}, pitch),
+    previewExitASec,
+    previewEntryBSec,
+    setExitASec,
+    setEntryBSec,
+    changeStyle,
+    changeBars,
+    toggleKeyMatch,
+    toggleTempoRamp,
+    changePitchB,
     testTransition,
   }
 }

@@ -1,27 +1,38 @@
 mod bounds;
 mod discover;
+mod discover_foldback;
+mod dj_wrap;
+mod dj_wrap_mix;
+mod dj_wrap_plan;
+#[cfg(test)]
+mod dj_wrap_tests;
+mod foldback;
 mod preview;
 mod render;
+#[cfg(test)]
+mod render_tests;
+mod score_pair;
 #[cfg(test)]
 mod tests;
 mod types;
 
 use std::sync::atomic::AtomicBool;
 
-use self::bounds::detect_active_bounds;
-use self::discover::{discover_edge_wrap_candidates, discover_tail_foldback_candidates};
-use crate::dsp::candidates::RawCandidate;
-use crate::dsp::features::{
-    ExtractedFeatures, extract_features_with_progress, main_frame_size, precondition_audio,
+use self::bounds::{
+    BodyBounds, detect_active_bounds, estimate_decay_tail_ms, estimate_musical_body_bounds,
 };
-use crate::dsp::key::{KeyMode, MusicalKey, estimate_key_from_frames};
+use self::discover::discover_edge_wrap_candidates;
+use self::discover_foldback::discover_tail_foldback_candidates;
+use self::dj_wrap::promote_full_track_wrap_fade;
+use self::dj_wrap_plan::is_natural_seam;
+use self::types::{FullLoopRawCandidate, fallback_candidate, short_fallback_result};
+use crate::dsp::cache::{TrackAnalysisCache, extract_features_and_rhythm_cached};
+use crate::dsp::features::{ExtractedFeatures, main_frame_size};
+use crate::dsp::key::estimate_key_from_frames;
 use crate::dsp::math::check_cancelled;
-use crate::dsp::rhythm::{RhythmAnalysis, analyze_rhythm};
+use crate::dsp::rhythm::RhythmAnalysis;
 use crate::dsp::seam::{EvaluatedCandidate, SeamEvalScratch, SeamScorer, TrackSeamStats};
-use crate::dsp::types::{
-    AnalysisRegime, AnalysisStage, CandidateDiagnostics, CrossfadeCurve, LoopCandidate,
-    ProgressCallback, SeamMetrics,
-};
+use crate::dsp::types::{AnalysisRegime, AnalysisStage, LoopCandidate, ProgressCallback};
 use crate::error::AppError;
 use crate::model::{AudioData, validate_uniform_channels};
 use crate::par::prelude::*;
@@ -42,6 +53,19 @@ pub fn find_full_track_loops(
     cancel: &AtomicBool,
     on_progress: &dyn ProgressCallback,
 ) -> Result<FullTrackLoopResult, AppError> {
+    let mut cache = TrackAnalysisCache::default();
+    find_full_track_loops_with_cache(data, config, &mut cache, cancel, on_progress)
+}
+
+/// Cache-aware counterpart of `find_full_track_loops` that reuses previously extracted features
+/// and rhythm analysis across scope/strategy toggles.
+pub fn find_full_track_loops_with_cache(
+    data: &AudioData,
+    config: &FullLoopConfig,
+    cache: &mut TrackAnalysisCache,
+    cancel: &AtomicBool,
+    on_progress: &dyn ProgressCallback,
+) -> Result<FullTrackLoopResult, AppError> {
     let total_frames = validate_uniform_channels(&data.channels)?;
     if data.channels.is_empty() || total_frames == 0 || data.sample_rate == 0 {
         return Err(AppError::NoAudioLoaded);
@@ -52,11 +76,9 @@ pub fn find_full_track_loops(
     let sr = data.sample_rate as f64;
     let duration = total_frames as f64 / sr;
     let (active_start, active_end) = detect_active_bounds(&data.channels, data.sample_rate);
-    let pre = precondition_audio(&data.channels, data.sample_rate);
     let min_frame_size = main_frame_size(data.sample_rate);
 
     if total_frames < min_frame_size || duration < 0.6 {
-        drop(pre);
         on_progress(1.0, AnalysisStage::Done);
         return Ok(short_fallback_result(
             duration,
@@ -67,25 +89,38 @@ pub fn find_full_track_loops(
         ));
     }
 
-    check_cancelled(cancel)?;
-    on_progress(0.10, AnalysisStage::Features);
-    let feat = extract_features_with_progress(&pre, cancel, on_progress)?;
+    let (feat, rhythm) = extract_features_and_rhythm_cached(
+        data,
+        config.mode,
+        cache,
+        cancel,
+        on_progress,
+        0.10,
+        0.35,
+    )?;
     let key = estimate_key_from_frames(&feat.frames);
 
     check_cancelled(cancel)?;
-    on_progress(0.35, AnalysisStage::Tempo);
-    let rhythm = analyze_rhythm(&pre, &feat, config.mode, cancel)?;
-    drop(pre);
-
-    check_cancelled(cancel)?;
     on_progress(0.60, AnalysisStage::Candidates);
+    let body = estimate_musical_body_bounds(&feat, active_start, active_end);
     let raw_pool = match config.strategy {
-        FullLoopStrategy::EdgeWrap => {
-            discover_edge_wrap_candidates(&feat, &rhythm, active_start, active_end, duration)
-        }
-        FullLoopStrategy::TailFoldback => {
-            discover_tail_foldback_candidates(&feat, &rhythm, active_start, active_end, duration)
-        }
+        FullLoopStrategy::EdgeWrap => discover_edge_wrap_candidates(
+            &feat,
+            &rhythm,
+            config.mode,
+            active_start,
+            active_end,
+            body,
+            duration,
+        ),
+        FullLoopStrategy::TailFoldback => discover_tail_foldback_candidates(
+            &feat,
+            &rhythm,
+            active_start,
+            active_end,
+            body,
+            duration,
+        ),
     };
 
     check_cancelled(cancel)?;
@@ -105,7 +140,7 @@ pub fn find_full_track_loops(
 
     let best = &candidates[0];
     let recommended_micro_stretch = compute_recommended_micro_stretch(best, &rhythm, config);
-    let recommended_tail_ms = compute_recommended_tail_ms(best, active_end, config);
+    let recommended_tail_ms = compute_recommended_tail_ms(&feat, best, active_end, body, config);
     let (bpm_opt, bpb_opt) = if rhythm.regime == AnalysisRegime::BeatlessContinuous {
         (None, None)
     } else {
@@ -119,7 +154,7 @@ pub fn find_full_track_loops(
     Ok(FullTrackLoopResult {
         bpm: bpm_opt,
         beats_per_bar: bpb_opt,
-        beat_times: rhythm.beat_times,
+        beat_times: rhythm.beat_times.clone(),
         downbeat_offset: rhythm.downbeat_offset as u32,
         regime: rhythm.regime,
         key,
@@ -137,7 +172,7 @@ fn evaluate_pool(
     data: &AudioData,
     feat: &ExtractedFeatures,
     rhythm: &RhythmAnalysis,
-    raw_pool: &[RawCandidate],
+    raw_pool: &[FullLoopRawCandidate],
     strategy: FullLoopStrategy,
     cancel: &AtomicBool,
 ) -> Result<Vec<EvaluatedCandidate>, AppError> {
@@ -157,13 +192,15 @@ fn evaluate_pool(
         } else {
             None
         },
+        allow_long_span: true,
         track_stats: &track_stats,
     };
 
-    raw_pool
+    let scored: Result<Vec<Option<EvaluatedCandidate>>, AppError> = raw_pool
         .par_iter()
-        .map_init(SeamEvalScratch::new, |scratch, raw| {
+        .map_init(SeamEvalScratch::new, |scratch, item| {
             check_cancelled(cancel)?;
+            let raw = &item.raw;
             let mut eval = scorer.score(raw, scratch);
             if strategy == FullLoopStrategy::TailFoldback {
                 eval.start = raw.start_sec;
@@ -175,12 +212,27 @@ fn evaluate_pool(
                     rhythm.beats_per_bar,
                     raw.regime,
                 );
-                eval.raw_score = (0.55 * raw.musical_score + 0.45 * eval.raw_score).clamp(0.0, 1.0);
+                let clean_musical =
+                    (raw.musical_score - raw.seam_penalty - 0.30 * raw.mid_vocal_cut)
+                        .clamp(0.0, 1.0);
+                eval.raw_score = (0.55 * clean_musical + 0.45 * eval.raw_score).clamp(0.0, 1.0);
                 eval.confidence = (10.0 + eval.raw_score * 89.0).round().clamp(1.0, 99.0) as u8;
+                Ok(Some(eval))
+            } else if item.from_ssm {
+                // SSM candidates exist solely to surface genuine recurring seamless sections;
+                // drop non-matching SSM pairs so only overlap-trajectory edge pairs drive DJ wraps.
+                if is_natural_seam(&eval, raw) {
+                    Ok(Some(eval))
+                } else {
+                    Ok(None)
+                }
+            } else {
+                promote_full_track_wrap_fade(&mut eval, raw, rhythm);
+                Ok(Some(eval))
             }
-            Ok(eval)
         })
-        .collect()
+        .collect();
+    Ok(scored?.into_iter().flatten().collect())
 }
 
 fn select_diverse_candidates(
@@ -190,8 +242,15 @@ fn select_diverse_candidates(
 ) -> Vec<LoopCandidate> {
     let active_span = (active_end - active_start).max(1e-3);
     evaluated.sort_by(|a, b| {
-        let sa = a.raw_score + 0.06 * (a.loop_duration / active_span).clamp(0.0, 1.0);
-        let sb = b.raw_score + 0.06 * (b.loop_duration / active_span).clamp(0.0, 1.0);
+        let cov_w = |c: &EvaluatedCandidate| {
+            if c.crossfade_ms >= dj_wrap::DJ_WRAP_MIN_MS {
+                0.04
+            } else {
+                0.14
+            }
+        };
+        let sa = a.raw_score + cov_w(a) * (a.loop_duration / active_span).clamp(0.0, 1.0);
+        let sb = b.raw_score + cov_w(b) * (b.loop_duration / active_span).clamp(0.0, 1.0);
         sb.total_cmp(&sa)
             .then_with(|| b.loop_duration.total_cmp(&a.loop_duration))
     });
@@ -231,6 +290,7 @@ fn compute_recommended_micro_stretch(
 ) -> f64 {
     if config.strategy != FullLoopStrategy::EdgeWrap
         || !config.enable_micro_stretch
+        || best.crossfade_ms >= dj_wrap::DJ_WRAP_MIN_MS
         || rhythm.regime != AnalysisRegime::Metered
         || rhythm.bpm_confidence < 0.35
         || rhythm.bpm <= 1.0
@@ -241,7 +301,9 @@ fn compute_recommended_micro_stretch(
     let bar_sec = (60.0 / rhythm.bpm) * rhythm.beats_per_bar.max(1) as f64;
     let bars_target = (best.loop_duration / bar_sec).round().max(1.0);
     let delta_sec = bars_target * bar_sec - best.loop_duration;
-    if delta_sec.abs() < 0.004 {
+    // Skip vocoder micro-stretch when the WSOLA-aligned loop is already tight on the bar grid
+    // (< 14 ms) so we never smear transients or disturb sub-bass phase lock unnecessarily.
+    if delta_sec.abs() < 0.014 {
         return 1.0;
     }
 
@@ -250,7 +312,7 @@ fn compute_recommended_micro_stretch(
         return 1.0;
     }
     let ratio = phrase_sec / (phrase_sec + delta_sec);
-    if (MIN_MICRO_STRETCH..=MAX_MICRO_STRETCH).contains(&ratio) {
+    if (MIN_MICRO_STRETCH..=MAX_MICRO_STRETCH).contains(&ratio) && (ratio - 1.0).abs() <= 0.015 {
         (ratio * 10_000.0).round() / 10_000.0
     } else {
         1.0
@@ -258,53 +320,17 @@ fn compute_recommended_micro_stretch(
 }
 
 fn compute_recommended_tail_ms(
+    feat: &ExtractedFeatures,
     best: &LoopCandidate,
     active_end: f64,
+    body: BodyBounds,
     config: &FullLoopConfig,
 ) -> f64 {
     let max_tail = config.clamped_tail_ms();
     if config.strategy != FullLoopStrategy::TailFoldback {
         return max_tail;
     }
-    let post_end_ms = (active_end - best.end).max(0.0) * 1000.0;
-    if post_end_ms >= MIN_TAIL_MS {
-        post_end_ms.clamp(MIN_TAIL_MS, max_tail).round()
-    } else {
-        max_tail
-    }
-}
-
-fn fallback_candidate(start: f64, end: f64, strategy: FullLoopStrategy) -> LoopCandidate {
-    let span = (end - start).max(0.0);
-    let crossfade_ms = if strategy == FullLoopStrategy::TailFoldback {
-        (span * 25.0).clamp(8.0, 60.0).round()
-    } else {
-        (span * 40.0).clamp(8.0, 80.0).round()
-    };
-    let loop_duration = if strategy == FullLoopStrategy::TailFoldback {
-        span
-    } else {
-        (span - (crossfade_ms / 1000.0).min(span * 0.25)).max(0.0)
-    };
-    LoopCandidate {
-        id: 1,
-        start,
-        end,
-        loop_duration,
-        confidence: 50,
-        crossfade_ms,
-        curve: CrossfadeCurve::EqualPower,
-        bars: None,
-        diagnostics: CandidateDiagnostics {
-            harmony: 0.5,
-            recurrence: 0.5,
-            rhythm: 0.5,
-            phase: 0.5,
-            timbre: 0.5,
-        },
-        seam_metrics: SeamMetrics::default(),
-        bar_phase: 0,
-    }
+    estimate_decay_tail_ms(feat, best.end, active_end, body.p85_rms_db, max_tail)
 }
 
 pub(super) fn micro_stretch_phrase_sec(region_sec: f64) -> f64 {
@@ -314,46 +340,15 @@ pub(super) fn micro_stretch_phrase_sec(region_sec: f64) -> f64 {
 fn compute_bar_count(
     loop_duration: f64,
     bpm: f64,
-    beats_per_bar: u32,
+    bpb: u32,
     regime: AnalysisRegime,
 ) -> Option<u32> {
     if regime == AnalysisRegime::BeatlessContinuous || bpm <= 1.0 {
         return None;
     }
-    let bar_sec = (60.0 / bpm) * beats_per_bar.max(1) as f64;
+    let bar_sec = (60.0 / bpm) * bpb.max(1) as f64;
     let bars_exact = loop_duration / bar_sec;
     let bars_rounded = bars_exact.round();
-    if bars_rounded >= 1.0 && (bars_exact - bars_rounded).abs() <= 0.18 {
-        Some(bars_rounded as u32)
-    } else {
-        None
-    }
-}
-
-fn short_fallback_result(
-    duration: f64,
-    sample_rate: u32,
-    active_start: f64,
-    active_end: f64,
-    config: &FullLoopConfig,
-) -> FullTrackLoopResult {
-    FullTrackLoopResult {
-        bpm: None,
-        beats_per_bar: None,
-        beat_times: Vec::new(),
-        downbeat_offset: 0,
-        regime: AnalysisRegime::BeatlessContinuous,
-        key: MusicalKey::new(0, KeyMode::Major, 0.0),
-        duration_sec: duration,
-        sample_rate,
-        active_start_sec: active_start,
-        active_end_sec: active_end,
-        candidates: vec![fallback_candidate(
-            active_start,
-            active_end,
-            config.strategy,
-        )],
-        recommended_micro_stretch: 1.0,
-        recommended_tail_ms: config.clamped_tail_ms(),
-    }
+    (bars_rounded >= 1.0 && (bars_exact - bars_rounded).abs() <= 0.18)
+        .then_some(bars_rounded as u32)
 }

@@ -1,14 +1,13 @@
 mod biquad;
+mod cache;
 mod candidates;
 mod features;
 pub mod full_loop;
 pub mod key;
 pub mod loudness;
-pub mod mashup;
 mod math;
 mod rhythm;
 mod seam;
-pub mod separation;
 pub mod stretch;
 pub mod transition;
 mod types;
@@ -19,24 +18,23 @@ use crate::error::AppError;
 use crate::model::{AudioData, validate_uniform_channels};
 use crate::par::prelude::*;
 
+use self::cache::extract_features_and_rhythm_cached;
 use self::math::check_cancelled;
 use self::types::LONG_TRACK_SEC;
 
+pub use cache::TrackAnalysisCache;
 pub use full_loop::{
     FullLoopConfig, FullLoopRenderParams, FullLoopStrategy, FullTrackLoopResult, LoopScope,
-    compute_full_loop_preview, find_full_track_loops, render_full_track_loop,
-};
-pub use mashup::{
-    BassSource, MashupAnalysisResult, MashupCandidate, MashupConfig, MashupPreviewData,
-    MashupRenderParams, MashupRole, analyze_mashup, render_mashup, render_mashup_with_stems,
+    compute_full_loop_preview, find_full_track_loops, find_full_track_loops_with_cache,
+    render_full_track_loop,
 };
 pub use seam::{
     compute_seam_preview, render_loop_and_preview, render_seamless_loop, snap_to_zero_crossing,
 };
-pub use separation::{SeparatedStems, StemMixInput, separate_backing_and_lead};
 pub use transition::{
     TransitionAnalysisResult, TransitionCandidate, TransitionConfig, TransitionPreviewData,
-    TransitionRenderParams, TransitionStyle, analyze_transition, render_transition,
+    TransitionRenderParams, TransitionStyle, analyze_transition, analyze_transition_with_cache,
+    render_transition, render_transition_with_cache,
 };
 pub use types::{
     ANALYSIS_STAGE_KEYS, AnalysisConfig, AnalysisMode, AnalysisRegime, AnalysisResult,
@@ -60,6 +58,17 @@ pub fn find_musical_loops_with_config(
     cancel: &AtomicBool,
     on_progress: &dyn ProgressCallback,
 ) -> Result<AnalysisResult, AppError> {
+    let mut cache = TrackAnalysisCache::default();
+    find_musical_loops_with_cache(data, config, &mut cache, cancel, on_progress)
+}
+
+pub fn find_musical_loops_with_cache(
+    data: &AudioData,
+    config: &AnalysisConfig,
+    cache: &mut TrackAnalysisCache,
+    cancel: &AtomicBool,
+    on_progress: &dyn ProgressCallback,
+) -> Result<AnalysisResult, AppError> {
     let total_frames = validate_uniform_channels(&data.channels)?;
     if data.channels.is_empty() || total_frames == 0 || data.sample_rate == 0 {
         return Err(AppError::NoAudioLoaded);
@@ -78,7 +87,6 @@ pub fn find_musical_loops_with_config(
 
     let sr = data.sample_rate as f64;
     let duration = total_frames as f64 / sr;
-    let pre = features::precondition_audio(&data.channels, data.sample_rate);
     let min_frame_size = features::main_frame_size(data.sample_rate);
 
     if total_frames < min_frame_size || duration < 0.6 {
@@ -86,15 +94,15 @@ pub fn find_musical_loops_with_config(
         return Ok(build_fallback_result(duration, data.sample_rate, None));
     }
 
-    check_cancelled(cancel)?;
-    on_progress(0.08, AnalysisStage::Features);
-
-    let feat = features::extract_features_with_progress(&pre, cancel, on_progress)?;
-    check_cancelled(cancel)?;
-    on_progress(0.30, AnalysisStage::Tempo);
-
-    let rhythm_res = rhythm::analyze_rhythm(&pre, &feat, config.mode, cancel)?;
-    drop(pre);
+    let (feat, rhythm_res) = extract_features_and_rhythm_cached(
+        data,
+        config.mode,
+        cache,
+        cancel,
+        on_progress,
+        0.08,
+        0.30,
+    )?;
 
     check_cancelled(cancel)?;
     on_progress(0.56, AnalysisStage::Candidates);
@@ -115,7 +123,7 @@ pub fn find_musical_loops_with_config(
         return Ok(build_fallback_result(
             duration,
             data.sample_rate,
-            Some(rhythm_res),
+            Some(&rhythm_res),
         ));
     }
 
@@ -134,6 +142,7 @@ pub fn find_musical_loops_with_config(
         beats_per_bar: rhythm_res.beats_per_bar,
         downbeat_offset: rhythm_res.downbeat_offset,
         max_crossfade_ms: config.max_crossfade_ms,
+        allow_long_span: false,
         track_stats: &track_stats,
     };
 
@@ -201,7 +210,7 @@ pub fn find_musical_loops_with_config(
     Ok(AnalysisResult {
         bpm: (rhythm_res.bpm * 10.0).round() / 10.0,
         beats_per_bar: rhythm_res.beats_per_bar,
-        beat_times: rhythm_res.beat_times,
+        beat_times: rhythm_res.beat_times.clone(),
         candidates: final_candidates,
         downbeat_offset: rhythm_res.downbeat_offset,
         regime: rhythm_res.regime,
@@ -236,7 +245,7 @@ fn to_loop_candidate(id: u32, cand: seam::EvaluatedCandidate) -> LoopCandidate {
 fn build_fallback_result(
     duration: f64,
     sample_rate: u32,
-    rhythm: Option<rhythm::RhythmAnalysis>,
+    rhythm: Option<&rhythm::RhythmAnalysis>,
 ) -> AnalysisResult {
     let (bpm, bpm_confidence, beats_per_bar, downbeat_offset, meter_confidence, regime, beat_times) =
         match rhythm {
@@ -247,7 +256,7 @@ fn build_fallback_result(
                 r.downbeat_offset,
                 r.meter_confidence,
                 r.regime,
-                r.beat_times,
+                r.beat_times.clone(),
             ),
             None => (
                 120.0,

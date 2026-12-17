@@ -27,7 +27,7 @@ DSP multihilo en Rust · Etiquetas WAV de bucle e Intro+Bucle · Windows, macOS 
 
 ## Descripción general
 
-**SeamForge v0.9.2** localiza automáticamente límites de bucle musicalmente coherentes en archivos de audio y vídeo sobre material rítmico, vocal, orquestal y ambiental, permite crear bucles continuos de pista completa, transiciones DJ de 2 pistas (`A → B`) y mashups completos (`A + B`), alinea la fase estéreo en el punto de corte, muestra el empalme en un osciloscopio en tiempo real y exporta archivos WAV limpios con marcadores de bucle para motores de videojuegos (`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`) o pistas separadas `Intro + Bucle` a la frecuencia de muestreo original exacta — 100 % sin conexión en **Windows, macOS y Linux**, con 8 idiomas de interfaz integrados.
+**SeamForge v0.9.2** localiza automáticamente límites de bucle musicalmente coherentes en archivos de audio y vídeo sobre material rítmico, vocal, orquestal y ambiental, permite crear bucles continuos de pista completa y transiciones DJ de 2 pistas (`A → B`), alinea la fase estéreo en el punto de corte, muestra el empalme en un osciloscopio en tiempo real y exporta archivos WAV limpios con marcadores de bucle para motores de videojuegos (`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`) o pistas separadas `Intro + Bucle` a la frecuencia de muestreo original exacta — 100 % sin conexión en **Windows, macOS y Linux**, con 8 idiomas de interfaz integrados.
 
 Construido con **Tauri v2 + Rust** (aprovechando el WebView2/WebKit del sistema operativo en lugar de empaquetar Chromium), el ejecutable portátil de Windows pesa **8.80 MB** (`3.71 MB` en ZIP) y ejecuta un flujo STFT multihilo acelerado en Rust con `hop = 512` (`11.6 ms` a 44.1 kHz) que analiza 180 s de audio estéreo en `~273 ms` (`~1685 ms` en un hilo/WASM).
 
@@ -46,7 +46,7 @@ Construido con **Tauri v2 + Rust** (aprovechando el WebView2/WebKit del sistema 
 | **Stack y tamaño** | Tauri v2 + Rust (`8.80 MB` EXE único, `3.71 MB` ZIP; WebView2 del SO; macOS y Linux; MIT) | DAW nativo en C++ (`~70 MB` instalado; licencia comercial: `$60` reducida / `$225` comercial) | CLI en Python / TUI opcional (requiere Python + NumPy/SciPy/librosa; MIT) | C++ / wxWidgets (`~120 MB` instalado; GPL) |
 | **Motor DSP** | Rust multihilo (`rustfft` + `rayon`), paso de `11.6 ms` (`hop=512`), `~273 ms` en 180 s estéreo; modos Auto / Ritmo / Vocal / Ambiente | Motor DAW multipista completo (FX, ReaScript, JSFX; edición manual de bucles) | Análisis musical de bucles y ataques en Python (`librosa` / SciPy) | Editor de audio general (búsqueda manual de bucles) |
 | **Búsqueda automática de bucles** | Hasta 8 candidatos compactos (puntuación global + protección vocal + compases `2/4`–`12/8`, tempo libre y sin ritmo) | Corte manual de ondas y bucles con línea de tiempo DAW, marcadores, regiones y ajuste a cuadrícula | Sólida detección automática de bucles musicales | Selección manual (sin ranking por matriz de recurrencia) |
-| **Pista completa, transiciones y mashups** | Modos integrados de **Bucle completo** (`Edge wrap` / `Reverb tail`), **Transición DJ (`A → B`)** (tonalidad Camelot, rampa de tempo, 4 estilos) y **Mashup (`A + B`)** (time-stretch/pitch-shift en fase, separación vocal DSP, BS.1770 LUFS) | Arreglo manual en línea de tiempo multipista con EQ y automatización | Enfocado en puntos de bucle de una pista | Edición multipista manual |
+| **Pista completa y transiciones DJ** | Modos integrados de **Bucle completo** (`Edge wrap` / `Reverb tail`) y **Transición DJ (`A → B`)** (Cue Out/In arrastrables, solapamiento de 2/4/8/16 compases, tonalidad Camelot, rampa de tempo, BS.1770 LUFS, 4 estilos) | Arreglo manual en línea de tiempo multipista con EQ y automatización | Enfocado en puntos de bucle de una pista | Edición multipista manual |
 | **Osciloscopio de empalme** | Interfaz DAW plana de panel dividido con límites coordinados en azul/ámbar entre onda y osciloscopio, curvas de crossfade y ajuste fino plegable (±1/±10 ms, hasta `1200 ms`) | Línea de tiempo multipista con curvas de crossfade editables (sin superposición de empalme en vivo) | Flujo en terminal / CLI (sin editor visual de osciloscopio) | Línea de tiempo de onda (sin superposición de fase en vivo) |
 | **Extracción directa de vídeo** | Nativa con `symphonia` (`symphonia-opus`) + WMF (Windows) / CoreAudio `afconvert` (macOS) + `ffmpeg` opcional | Decodificación de vídeo/audio mediante FFmpeg / VLC / backends del sistema | CLI orientado a audio (depende de decodificadores externos) | Requiere biblioteca FFmpeg opcional para la mayoría de vídeos |
 | **Reproducción y exportación** | WASAPI / CoreAudio / ALSA sin pausas (`cpal`), WAV `16/24/32-bit float` + etiquetas `smpl`+`ICMT` (`LOOPSTART`) + `Intro + Bucle` separado | Reproducción DAW multipista completa y exportación multiformato (WAV/FLAC/MP3/OGG + marcadores cue/región) | Previsualización y exportación vía bibliotecas Python | Edición multipista y exportación completa |
@@ -83,9 +83,7 @@ flowchart LR
 - **Modo de bucle de pista completa (Full-Track Loop)**
   - Dos modos en Rust puro: **Edge wrap** (recorte automático de silencios, ajuste óptimo de envoltura, crossfade dual-band en fase y ajuste opcional de micro-tempo `±2.5%`) y **Reverb tail** (plegado de la cola al inicio conservando el 100% de la duración original).
 - **Modo de transición DJ de 2 pistas (`A → B`)**
-  - Descubrimiento automático de puntos de entrada/salida, compatibilidad tonal Camelot, rampa de tempo sincronizada al pulso y 4 estilos (**Bass Swap**, **Smooth**, **Filter Sweep**, **Echo Out**).
-- **Modo de mashup completo de 2 pistas (`A + B`)**
-  - Análisis sincronizado al pulso de compatibilidad armónica, rítmica y espectral, time-stretching y pitch-shifting con bloqueo de fase en Rust puro, tallado DSP de voz/base con ducking vocal dinámico y nivelación ITU-R BS.1770-4 LUFS con limitador true-peak.
+  - Espacio de trabajo inspirado en Spotify Mix con descubrimiento automático de puntos de entrada/salida, marcadores Cue Out/In arrastrables, solapamientos de 2/4/8/16 compases, compatibilidad tonal Camelot, rampa de tempo sincronizada al pulso, nivelación ITU-R BS.1770-4 LUFS con limitador true-peak y 4 estilos (**Bass Swap**, **Smooth**, **Filter Sweep**, **Echo Out**).
 - **Editor de onda interactivo e Inspector de empalme en vivo**
   - Forma de onda Canvas High-DPI con zoom mediante rueda del ratón, desplazamiento horizontal, regla temporal y rejilla de pulsos adaptativa.
   - Osciloscopio del Inspector de empalme con zonas etiquetadas (**Fin del bucle**, **Inicio del bucle**, **Onda unida**), curvas de transición en vivo y un único indicador global de calidad (**Sin cortes** / **Bueno** / **Brusco**).
@@ -152,7 +150,7 @@ src-tauri/src/
 ├── decode/             # Decodificación Symphonia + Opus, Windows Media Foundation, macOS afconvert, ffmpeg y protección de subprocesos
 ├── playback/           # Hilo dedicado WASAPI / CoreAudio / ALSA (cpal), estado sin bloqueos y bucle continuo
 ├── runtime.rs          # AppState, ranuras de cancelación, seguimiento de decodificación y cierre limpio
-├── commands/           # Manejadores IPC ligeros de Tauri v2 (bucle, pista completa, transición y mashup)
+├── commands/           # Manejadores IPC ligeros de Tauri v2 (bucle, pista completa y transición)
 ├── lib.rs              # Constructor de Tauri, ciclo de ventana y verificación de contrato Rust/TS
 └── main.rs             # Punto de entrada de escritorio
 
@@ -162,7 +160,7 @@ src-wasm/
 
 src/
 ├── api/                # Puente IPC tipado con Tauri, errores estructurados y diálogos nativos
-├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, TransportBar, ExportControls, TrimModal, ShortcutsDialog, TitleBar (+ pruebas DOM)
+├── components/         # WaveformCanvas, SeamInspector, CandidateSidebar, StudioWorkspaces, TransitionWorkspace, MixDeckPanel, MixSidebarShell, TransportBar, ExportControls, TrimModal, ShortcutsDialog, TitleBar (+ pruebas DOM)
 ├── lib/
 │   ├── i18n/           # Catálogos modulares en 8 idiomas (en, ru, zh, ja, ko, hi, es, de) + pruebas de paridad
 │   └── ...             # Hooks de sesión/tema, utilidades de análisis, Canvas/DOM y pruebas unitarias

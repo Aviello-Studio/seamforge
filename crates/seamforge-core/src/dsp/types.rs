@@ -53,22 +53,6 @@ impl AnalysisStage {
             Self::Done => "done",
         }
     }
-
-    pub fn from_key(key: &str) -> Option<Self> {
-        match key {
-            "preparing" => Some(Self::Preparing),
-            "features" => Some(Self::Features),
-            "hpss" => Some(Self::Hpss),
-            "chromaVocal" => Some(Self::ChromaVocal),
-            "tempo" => Some(Self::Tempo),
-            "candidates" => Some(Self::Candidates),
-            "seamAlign" => Some(Self::SeamAlign),
-            "ranking" => Some(Self::Ranking),
-            "rendering" => Some(Self::Rendering),
-            "done" => Some(Self::Done),
-            _ => None,
-        }
-    }
 }
 
 pub const ANALYSIS_STAGE_KEYS: &[&str] = &[

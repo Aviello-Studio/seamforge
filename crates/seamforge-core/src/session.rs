@@ -3,10 +3,14 @@ use std::sync::Arc;
 use serde::Serialize;
 
 use crate::dsp::{
-    CrossfadeCurve, RenderedLoop, SeamPreviewData, compute_seam_preview, snap_to_zero_crossing,
+    CrossfadeCurve, RenderedLoop, SeamPreviewData, TrackAnalysisCache, compute_seam_preview,
+    snap_to_zero_crossing,
 };
 use crate::error::AppError;
 use crate::model::{AudioData, validate_uniform_channels};
+
+#[path = "session_cache.rs"]
+mod cache;
 
 /// Byte-accurate PCM memory usage snapshot for `Session` buffers.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -39,6 +43,8 @@ pub struct Session {
     active_audio: Option<Arc<AudioData>>,
     secondary_audio: Option<Arc<AudioData>>,
     rendered_loop: Option<Arc<RenderedLoop>>,
+    active_cache: TrackAnalysisCache,
+    secondary_cache: TrackAnalysisCache,
     generation: u64,
     render_seq: u64,
 }
@@ -115,6 +121,7 @@ impl Session {
         Ok((audio, self.generation))
     }
 
+    #[cfg(test)]
     pub fn secondary_snapshot(&self) -> Result<(Arc<AudioData>, u64), AppError> {
         let audio = self
             .secondary_audio
@@ -225,6 +232,7 @@ impl Session {
         self.active_audio = Some(trimmed);
         self.pending_audio = None;
         self.rendered_loop = None;
+        self.active_cache = TrackAnalysisCache::default();
         self.generation = self.generation.wrapping_add(1);
         Ok(self.generation)
     }
@@ -240,6 +248,7 @@ impl Session {
         }
         self.secondary_audio = Some(decoded);
         self.rendered_loop = None;
+        self.secondary_cache = TrackAnalysisCache::default();
         self.generation = self.generation.wrapping_add(1);
         Ok(self.generation)
     }
@@ -248,6 +257,7 @@ impl Session {
     pub fn stage_secondary_audio(&mut self, decoded: Arc<AudioData>) -> u64 {
         self.secondary_audio = Some(decoded);
         self.rendered_loop = None;
+        self.secondary_cache = TrackAnalysisCache::default();
         self.generation = self.generation.wrapping_add(1);
         self.generation
     }
@@ -255,7 +265,31 @@ impl Session {
     pub fn clear_secondary(&mut self) {
         self.secondary_audio = None;
         self.rendered_loop = None;
+        self.secondary_cache = TrackAnalysisCache::default();
         self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// Swaps Track A (`active_audio`) and Track B (`secondary_audio`) in-place with zero PCM
+    /// copying, exchanging their cached analysis/peaks and invalidating any rendered output.
+    pub fn swap_tracks(&mut self) -> Result<(Arc<AudioData>, Arc<AudioData>), AppError> {
+        if self.active_audio.is_none() || self.secondary_audio.is_none() {
+            return Err(AppError::NoAudioLoaded);
+        }
+        std::mem::swap(&mut self.active_audio, &mut self.secondary_audio);
+        std::mem::swap(&mut self.active_cache, &mut self.secondary_cache);
+        self.rendered_loop = None;
+        self.generation = self.generation.wrapping_add(1);
+        let track_a = self
+            .active_audio
+            .as_ref()
+            .map(Arc::clone)
+            .ok_or(AppError::NoAudioLoaded)?;
+        let track_b = self
+            .secondary_audio
+            .as_ref()
+            .map(Arc::clone)
+            .ok_or(AppError::NoAudioLoaded)?;
+        Ok((track_a, track_b))
     }
 
     pub fn commit_rendered_loop(
@@ -290,6 +324,8 @@ impl Session {
         self.active_audio = None;
         self.secondary_audio = None;
         self.rendered_loop = None;
+        self.active_cache = TrackAnalysisCache::default();
+        self.secondary_cache = TrackAnalysisCache::default();
         self.generation = self.generation.wrapping_add(1);
     }
 

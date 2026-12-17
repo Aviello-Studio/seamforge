@@ -6,6 +6,7 @@ use std::f64::consts::PI;
 
 use super::biquad::Biquad;
 use crate::model::finite_or_zero;
+use crate::par::prelude::*;
 
 pub use self::limiter::apply_soft_limiter;
 
@@ -123,26 +124,39 @@ fn stream_sub_block_energies(
     block_len: usize,
 ) -> Vec<f64> {
     let num_sub = frame_count / step;
-    let mut sub_energy = vec![0.0f64; num_sub];
     let total_ch = channels.len();
     let inv_block_len = 1.0 / block_len as f64;
 
-    // Stream K-weighting directly into 100 ms sub-block sums (O(duration) memory).
-    for (ch_idx, ch) in channels.iter().enumerate() {
-        let g = channel_weight(ch_idx, total_ch);
-        if g <= 0.0 {
-            continue;
-        }
-        let (mut s1, mut s2) = k_weighting_filters(sample_rate);
-        for (sub_idx, dst) in sub_energy.iter_mut().enumerate() {
-            let start = sub_idx * step;
-            let end = start + step;
-            let mut sum_sq = 0.0f64;
-            for &sample in &ch[start..end] {
-                let y = s2.process(s1.process(finite_or_zero(sample) as f64));
-                sum_sq += y * y;
+    // Stream K-weighting directly into 100 ms sub-block sums (O(duration) memory),
+    // evaluating channels in parallel on native targets and summing in deterministic order.
+    let per_ch: Vec<Vec<f64>> = (0..total_ch)
+        .into_par_iter()
+        .map(|ch_idx| {
+            let g = channel_weight(ch_idx, total_ch);
+            if g <= 0.0 {
+                return Vec::new();
             }
-            *dst += g * sum_sq * inv_block_len;
+            let ch = &channels[ch_idx];
+            let (mut s1, mut s2) = k_weighting_filters(sample_rate);
+            let mut ch_sub = Vec::with_capacity(num_sub);
+            for sub_idx in 0..num_sub {
+                let start = sub_idx * step;
+                let end = start + step;
+                let mut sum_sq = 0.0f64;
+                for &sample in &ch[start..end] {
+                    let y = s2.process(s1.process(finite_or_zero(sample) as f64));
+                    sum_sq += y * y;
+                }
+                ch_sub.push(g * sum_sq * inv_block_len);
+            }
+            ch_sub
+        })
+        .collect();
+
+    let mut sub_energy = vec![0.0f64; num_sub];
+    for ch_sub in per_ch {
+        for (dst, &val) in sub_energy.iter_mut().zip(&ch_sub) {
+            *dst += val;
         }
     }
     sub_energy

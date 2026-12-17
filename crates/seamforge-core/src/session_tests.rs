@@ -439,3 +439,33 @@ fn secondary_audio_dual_snapshots_generation_invalidation_and_memory_stats() {
     assert!(!session.has_rendered_loop());
     assert_eq!(session.memory_stats(), SessionMemoryStats::default());
 }
+
+#[test]
+fn swap_tracks_exchanges_a_and_b_in_place_and_advances_generation() -> Result<(), AppError> {
+    let mut session = Session::new();
+    assert!(matches!(
+        session.swap_tracks(),
+        Err(AppError::NoAudioLoaded)
+    ));
+
+    let track_a = sample_audio("track_a", 0.25);
+    let track_b = sample_audio("track_b", 0.75);
+    let gen1 = session.stage_pending_audio(Arc::clone(&track_a));
+    session.commit_trimmed_audio(gen1, Arc::clone(&track_a))?;
+    assert!(matches!(
+        session.swap_tracks(),
+        Err(AppError::NoAudioLoaded)
+    ));
+
+    let gen_before = session.stage_secondary_audio(Arc::clone(&track_b));
+    let (new_a, new_b) = session.swap_tracks()?;
+    assert!(Arc::ptr_eq(&new_a, &track_b));
+    assert!(Arc::ptr_eq(&new_b, &track_a));
+    assert_eq!(session.generation(), gen_before + 1);
+    assert!(!session.has_rendered_loop());
+
+    let (snap_a, snap_b, _) = session.dual_audio_snapshot()?;
+    assert!(Arc::ptr_eq(&snap_a, &track_b));
+    assert!(Arc::ptr_eq(&snap_b, &track_a));
+    Ok(())
+}

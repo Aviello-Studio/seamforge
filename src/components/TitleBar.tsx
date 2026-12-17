@@ -91,7 +91,6 @@ export const TitleBar = memo(function TitleBar({
   const modeTabs: { mode: StudioMode; label: string }[] = [
     { mode: 'loop', label: t.studioModeLoop },
     { mode: 'transition', label: t.studioModeTransition },
-    { mode: 'mashup', label: t.studioModeMashup },
   ]
 
   return (

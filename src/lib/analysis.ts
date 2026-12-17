@@ -2,6 +2,7 @@ import type { AnalysisRegime, CrossfadeCurve, SeamMetrics } from '../api/types'
 import { clamp } from './format'
 
 export const MAX_CROSSFADE_MS = 1200
+const MAX_FULL_LOOP_CROSSFADE_MS = 8000
 export const MIN_CROSSFADE_MS = 5
 export const DEFAULT_CROSSFADE_MS = 40
 export const MIN_LOOP_GAP_SEC = 0.1
@@ -28,10 +29,11 @@ const EIGHTH_NOTE_METERS = new Set([6, 7, 9, 11, 12])
 
 export type SeamMetricTone = 'is-good' | 'is-mid' | 'is-bad' | ''
 
-export function computeMaxCrossfadeMs(start: number, end: number): number {
+export function computeMaxCrossfadeMs(start: number, end: number, fullTrack = false): number {
   const rawSpan = end - start
   const span = Number.isFinite(rawSpan) ? Math.max(MIN_LOOP_GAP_SEC, rawSpan) : MIN_LOOP_GAP_SEC
-  return Math.min(MAX_CROSSFADE_MS, Math.max(20, Math.floor(span * 450)))
+  const ceiling = fullTrack ? MAX_FULL_LOOP_CROSSFADE_MS : MAX_CROSSFADE_MS
+  return Math.min(ceiling, Math.max(20, Math.floor(span * 450)))
 }
 
 export function toPercent(value: number): number {

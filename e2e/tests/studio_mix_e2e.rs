@@ -9,13 +9,12 @@ use hound::WavReader;
 use rustfft::{FftPlanner, num_complex::Complex};
 use seamforge_core::audio_io::{WavFormat, export_wav_bytes};
 use seamforge_core::dsp::{
-    FullLoopConfig, FullLoopRenderParams, FullLoopStrategy, LoopCandidate, MashupConfig,
-    MashupRenderParams, MashupRole, RenderedLoop, TransitionConfig, TransitionRenderParams,
-    TransitionStyle, analyze_mashup, analyze_transition, find_full_track_loops,
+    FullLoopConfig, FullLoopRenderParams, FullLoopStrategy, LoopCandidate, RenderedLoop,
+    TransitionConfig, TransitionRenderParams, TransitionStyle, analyze_transition,
+    find_full_track_loops,
     key::{KeyMode, estimate_key_from_audio, format_camelot},
     loudness::{apply_soft_limiter, compute_loudness_match_gain, integrated_lufs},
-    mashup::PREVIEW_POINTS,
-    render_full_track_loop, render_mashup, render_transition,
+    render_full_track_loop, render_transition,
     stretch::time_stretch_pitch_shift,
 };
 use seamforge_core::model::AudioData;
@@ -340,50 +339,6 @@ fn dj_transition_multi_bpm_multi_key_all_styles() -> TestResult {
             let jump = (rendered.channels[0][idx] - rendered.channels[0][idx - 1]).abs();
             assert!(jump < 0.35, "{style:?} boundary jump {jump:.3} too large");
         }
-        verify_wav(&rendered, true)?;
-    }
-    Ok(())
-}
-
-#[test]
-fn mashup_beat_key_alignment_and_role_carving() -> TestResult {
-    let (sr, cancel) = (44_100u32, AtomicBool::new(false));
-    let track_a = synth_metered_minor("mash_a", sr, 8.0, 120.0, 60, false)?;
-    let track_b = synth_metered_minor("mash_b", sr, 8.0, 128.0, 62, true)?;
-    let res = analyze_mashup(
-        &track_a,
-        &track_b,
-        &MashupConfig::default(),
-        &cancel,
-        &NO_PROG,
-    )?;
-    assert_eq!(res.camelot_distance, 2);
-    let best = &res.candidates[0];
-    assert_eq!(best.pitch_shift_b - best.pitch_shift_a, -2);
-    if let (Some(ba), Some(bb)) = (res.bpm_a, res.bpm_b) {
-        assert!((best.speed_ratio_b / best.speed_ratio_a - ba / bb).abs() < 0.04);
-    }
-
-    for role in [
-        MashupRole::ABeatBVocal,
-        MashupRole::BBeatAVocal,
-        MashupRole::HarmonicBlend,
-    ] {
-        let params = MashupRenderParams {
-            role,
-            target_bpm: best.target_bpm,
-            bpm_a: res.bpm_a,
-            bpm_b: res.bpm_b,
-            pitch_shift_a: best.pitch_shift_a,
-            pitch_shift_b: best.pitch_shift_b,
-            offset_b_sec: best.offset_b_sec,
-            ..MashupRenderParams::default()
-        };
-        let (rendered, p) = render_mashup(&track_a, &track_b, &params, &cancel)?;
-        assert_eq!(
-            (p.energy_a.len(), p.energy_b.len(), p.ducking_curve.len()),
-            (PREVIEW_POINTS, PREVIEW_POINTS, PREVIEW_POINTS)
-        );
         verify_wav(&rendered, true)?;
     }
     Ok(())

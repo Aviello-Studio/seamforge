@@ -129,6 +129,7 @@ pub(crate) struct SeamScorer<'a> {
     pub beats_per_bar: u32,
     pub downbeat_offset: usize,
     pub max_crossfade_ms: Option<u32>,
+    pub allow_long_span: bool,
     pub track_stats: &'a TrackSeamStats,
 }
 
@@ -326,7 +327,7 @@ impl SeamScorer<'_> {
         };
         let phase_score = ((eff_phase_corr + 1.0) * 0.5).clamp(0.0, 1.0);
         let duration_bonus = (loop_duration / duration.clamp(1e-6, 32.0)).clamp(0.0, 1.0) * 0.015;
-        let long_span_penalty = if duration > LONG_TRACK_SEC {
+        let long_span_penalty = if !self.allow_long_span && duration > LONG_TRACK_SEC {
             0.03 * ((loop_duration / duration.max(1e-6) - 0.55) / 0.45).clamp(0.0, 1.0)
         } else {
             0.0

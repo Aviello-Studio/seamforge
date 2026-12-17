@@ -4,12 +4,11 @@ use std::path::Path;
 use seamforge_core::audio_io::{ExportMode, ExportResult, WavFormat};
 use seamforge_core::dsp::key::{KeyMode, MusicalKey};
 use seamforge_core::dsp::{
-    AnalysisConfig, AnalysisMode, AnalysisRegime, AnalysisResult, AnalysisStage, BassSource,
+    AnalysisConfig, AnalysisMode, AnalysisRegime, AnalysisResult, AnalysisStage,
     CandidateDiagnostics, CrossfadeCurve, FullLoopConfig, FullLoopRenderParams, FullLoopStrategy,
-    FullTrackLoopResult, LoopCandidate, LoopScope, MashupAnalysisResult, MashupCandidate,
-    MashupConfig, MashupPreviewData, MashupRenderParams, MashupRole, RenderedLoop, SeamMetrics,
-    SeamPreviewData, TransitionAnalysisResult, TransitionCandidate, TransitionConfig,
-    TransitionPreviewData, TransitionRenderParams, TransitionStyle,
+    FullTrackLoopResult, LoopCandidate, LoopScope, RenderedLoop, SeamMetrics, SeamPreviewData,
+    TransitionAnalysisResult, TransitionCandidate, TransitionConfig, TransitionPreviewData,
+    TransitionRenderParams, TransitionStyle,
 };
 use seamforge_core::error::AppError;
 use seamforge_core::model::AudioData;
@@ -568,39 +567,6 @@ fn all_transition_styles() -> Vec<TransitionStyle> {
     variants
 }
 
-fn all_mashup_roles() -> Vec<MashupRole> {
-    let variants = vec![
-        MashupRole::ABeatBVocal,
-        MashupRole::BBeatAVocal,
-        MashupRole::HarmonicBlend,
-        MashupRole::Custom,
-    ];
-    for &v in &variants {
-        match v {
-            MashupRole::ABeatBVocal
-            | MashupRole::BBeatAVocal
-            | MashupRole::HarmonicBlend
-            | MashupRole::Custom => {}
-        }
-    }
-    variants
-}
-
-fn all_bass_sources() -> Vec<BassSource> {
-    let variants = vec![
-        BassSource::Auto,
-        BassSource::TrackA,
-        BassSource::TrackB,
-        BassSource::Both,
-    ];
-    for &v in &variants {
-        match v {
-            BassSource::Auto | BassSource::TrackA | BassSource::TrackB | BassSource::Both => {}
-        }
-    }
-    variants
-}
-
 fn all_app_errors() -> Vec<AppError> {
     let variants = vec![
         AppError::Io(std::io::Error::other("x")),
@@ -830,7 +796,7 @@ fn rust_and_typescript_ipc_contracts_stay_in_exact_lockstep() {
         bpm_a: Some(124.0),
         bpm_b: Some(128.0),
         key_a: key.clone(),
-        key_b: key.clone(),
+        key_b: key,
         camelot_distance: 0,
         recommended_pitch_shift_b: 0,
         duration_a_sec: 18.0,
@@ -871,62 +837,6 @@ fn rust_and_typescript_ipc_contracts_stay_in_exact_lockstep() {
     assert_eq!(
         sorted_json_keys(&serde_json::to_value(&trans_preview).unwrap()),
         ts_interface_fields(&types_ts, "TransitionPreviewData")
-    );
-
-    assert_eq!(
-        sorted_json_keys(&serde_json::to_value(MashupConfig::default()).unwrap()),
-        ts_interface_fields(&types_ts, "MashupConfig")
-    );
-    let mash_cand = MashupCandidate {
-        id: 1,
-        role: MashupRole::ABeatBVocal,
-        target_bpm: 120.0,
-        speed_ratio_a: 1.0,
-        speed_ratio_b: 1.0,
-        pitch_shift_a: 0,
-        pitch_shift_b: 0,
-        offset_b_sec: 0.0,
-        offset_bars_b: 0,
-        mashability: 88.0,
-        harmonic_score: 0.9,
-        rhythm_score: 0.9,
-        spectral_balance: 0.8,
-        vocal_clash_risk: 0.1,
-    };
-    assert_eq!(
-        sorted_json_keys(&serde_json::to_value(&mash_cand).unwrap()),
-        ts_interface_fields(&types_ts, "MashupCandidate")
-    );
-    let mash_analysis = MashupAnalysisResult {
-        bpm_a: Some(120.0),
-        bpm_b: Some(128.0),
-        key_a: key.clone(),
-        key_b: key,
-        camelot_distance: 0,
-        duration_a_sec: 18.0,
-        duration_b_sec: 18.0,
-        candidates: vec![mash_cand],
-    };
-    assert_eq!(
-        sorted_json_keys(&serde_json::to_value(&mash_analysis).unwrap()),
-        ts_interface_fields(&types_ts, "MashupAnalysisResult")
-    );
-    assert_eq!(
-        sorted_json_keys(&serde_json::to_value(MashupRenderParams::default()).unwrap()),
-        ts_interface_fields(&types_ts, "MashupRenderParams")
-    );
-    let mash_preview = MashupPreviewData {
-        energy_a: vec![0.5],
-        energy_b: vec![0.5],
-        ducking_curve: vec![0.0],
-        total_duration_sec: 18.0,
-        effective_bpm: 120.0,
-        loudness_gain_a_db: 0.0,
-        loudness_gain_b_db: 0.0,
-    };
-    assert_eq!(
-        sorted_json_keys(&serde_json::to_value(&mash_preview).unwrap()),
-        ts_interface_fields(&types_ts, "MashupPreviewData")
     );
 
     // Verify wire enum unions against src/api/types.ts using exhaustive variant lists.
@@ -1014,20 +924,6 @@ fn rust_and_typescript_ipc_contracts_stay_in_exact_lockstep() {
     check_union(
         "TransitionStyle",
         all_transition_styles()
-            .into_iter()
-            .map(|v| serialize_enum(serde_json::to_value(v).unwrap()))
-            .collect(),
-    );
-    check_union(
-        "MashupRole",
-        all_mashup_roles()
-            .into_iter()
-            .map(|v| serialize_enum(serde_json::to_value(v).unwrap()))
-            .collect(),
-    );
-    check_union(
-        "BassSource",
-        all_bass_sources()
             .into_iter()
             .map(|v| serialize_enum(serde_json::to_value(v).unwrap()))
             .collect(),

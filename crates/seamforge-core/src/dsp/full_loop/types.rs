@@ -1,7 +1,10 @@
 use serde::{Deserialize, Serialize};
 
-use crate::dsp::key::MusicalKey;
-use crate::dsp::types::{AnalysisMode, AnalysisRegime, CrossfadeCurve, LoopCandidate};
+use crate::dsp::candidates::RawCandidate;
+use crate::dsp::key::{KeyMode, MusicalKey};
+use crate::dsp::types::{
+    AnalysisMode, AnalysisRegime, CandidateDiagnostics, CrossfadeCurve, LoopCandidate, SeamMetrics,
+};
 
 pub const MIN_TAIL_MS: f64 = 150.0;
 pub const MAX_TAIL_MS: f64 = 8000.0;
@@ -95,4 +98,74 @@ pub struct FullTrackLoopResult {
     pub candidates: Vec<LoopCandidate>,
     pub recommended_micro_stretch: f64,
     pub recommended_tail_ms: f64,
+}
+
+pub(super) struct FullLoopRawCandidate {
+    pub raw: RawCandidate,
+    pub from_ssm: bool,
+}
+
+pub(super) fn fallback_candidate(
+    start: f64,
+    end: f64,
+    strategy: FullLoopStrategy,
+) -> LoopCandidate {
+    let span = (end - start).max(0.0);
+    let crossfade_ms = if strategy == FullLoopStrategy::TailFoldback {
+        (span * 25.0).clamp(8.0, 60.0).round()
+    } else {
+        (span * 40.0).clamp(8.0, 80.0).round()
+    };
+    let loop_duration = if strategy == FullLoopStrategy::TailFoldback {
+        span
+    } else {
+        (span - (crossfade_ms / 1000.0).min(span * 0.25)).max(0.0)
+    };
+    LoopCandidate {
+        id: 1,
+        start,
+        end,
+        loop_duration,
+        confidence: 50,
+        crossfade_ms,
+        curve: CrossfadeCurve::EqualPower,
+        bars: None,
+        diagnostics: CandidateDiagnostics {
+            harmony: 0.5,
+            recurrence: 0.5,
+            rhythm: 0.5,
+            phase: 0.5,
+            timbre: 0.5,
+        },
+        seam_metrics: SeamMetrics::default(),
+        bar_phase: 0,
+    }
+}
+
+pub(super) fn short_fallback_result(
+    duration: f64,
+    sample_rate: u32,
+    active_start: f64,
+    active_end: f64,
+    config: &FullLoopConfig,
+) -> FullTrackLoopResult {
+    FullTrackLoopResult {
+        bpm: None,
+        beats_per_bar: None,
+        beat_times: Vec::new(),
+        downbeat_offset: 0,
+        regime: AnalysisRegime::BeatlessContinuous,
+        key: MusicalKey::new(0, KeyMode::Major, 0.0),
+        duration_sec: duration,
+        sample_rate,
+        active_start_sec: active_start,
+        active_end_sec: active_end,
+        candidates: vec![fallback_candidate(
+            active_start,
+            active_end,
+            config.strategy,
+        )],
+        recommended_micro_stretch: 1.0,
+        recommended_tail_ms: config.clamped_tail_ms(),
+    }
 }

@@ -70,9 +70,7 @@ crates/seamforge-core/src/dsp/
 ├── stretch/        # Phase-locked STFT time-stretching & pitch-shifting (no external GPL/commercial DSP)
 ├── loudness/       # ITU-R BS.1770-4 K-weighted integrated LUFS measurement & true-peak limiting
 ├── full_loop/      # Full-track seamless looping (Edge wrap + micro-tempo snap, Reverb tail foldback)
-├── transition/     # 2-track DJ transitions (A -> B): cue discovery, Camelot/tempo ramp, 4 transition styles
-├── separation/     # Pure-DSP vocal/backing carving (Center/Side + HPSS + REPET-SIM) & vocal ducking
-└── mashup/         # Full 2-track mashups (A + B): beat-sync mashability, harmonic/tempo align, LUFS mixdown
+└── transition/     # 2-track DJ transitions (A -> B): cue discovery, 2/4/8/16-bar overlaps, Camelot/tempo ramp, 4 styles
 ```
 
 ### Stage Summary
@@ -125,16 +123,14 @@ cargo test -p seamforge_e2e --release --features live-seamforge
 
 ## 6. Studio Mix & Full-Loop Modules (`v0.9.2`)
 
-Version `0.9.2` extends `crates/seamforge-core/src/dsp/` with seven pure-Rust MIT modules built on the same zero-copied-code, zero-copyleft, zero-neural-runtime foundation (`std` + `rustfft` + optional `rayon`):
+Version `0.9.2` extends `crates/seamforge-core/src/dsp/` with five pure-Rust MIT modules built on the same zero-copied-code, zero-copyleft, zero-neural-runtime foundation (`std` + `rustfft` + optional `rayon`):
 
 | Module | Role | Algorithmic Foundation (Zero Copied Code) |
 | :--- | :--- | :--- |
 | **`key/`** | Tonic/mode detection, Camelot wheel code (`1A`–`12B`), and harmonic compatibility scoring across pitch transpositions. | Weighted pitch-class profile correlation (Krumhansl-Kessler / Temperley / Sha'ath EDMA) over tuning-compensated CENS chroma, plus circular Camelot distance. |
 | **`stretch/`** | Phase-coherent audio time-stretching and pitch-shifting (including time-varying tempo ramps). | Identity phase-locked STFT phase vocoder with spectral peak phase locking (informed by Laroche & Dolson and Geraint Luff's ADC'22 spectral phase-locking principles). |
-| **`loudness/`** | Integrated loudness matching and oversampled true-peak ceiling protection for transitions and mashups. | ITU-R BS.1770-4 K-weighting biquad cascade, 400 ms gated loudness integration (`-70 LKFS` absolute / `-10 LU` relative gates), and lookahead true-peak limiting. |
+| **`loudness/`** | Integrated loudness matching and oversampled true-peak ceiling protection for 2-track DJ transitions and studio mixdowns. | ITU-R BS.1770-4 K-weighting biquad cascade, 400 ms gated loudness integration (`-70 LKFS` absolute / `-10 LU` relative gates), and lookahead true-peak limiting. |
 | **`full_loop/`** | Seamless end-to-start looping of an entire track via **Edge wrap** (silence trim, wrap-duration optimization, optional `±2.5%` micro-tempo snap) or **Reverb tail** (tail foldback preserving 100% track length). | Reuses SeamForge's sub-band WSOLA lag lock, dual-band `<150 Hz` LR4 crossfade, and `stretch/` for bounded micro-tempo snapping. |
-| **`transition/`** | 2-track DJ transitions (`A → B`) with automatic outro/drop cue discovery, beat-locked tempo ramp, and 4 mix styles (**Bass Swap**, **Smooth**, **Filter Sweep**, **Echo Out**). | Structural novelty/energy phrase cueing and DJ cue compatibility informed by Vande Veire & De Bie (*AutoDJ*), combined with LR4/biquad crossover automation and tempo-synced stereo feedback delay. |
-| **`separation/`** | Pure-DSP vocal/backing spectral carving and sidechain vocal ducking for 2-track mashups without shipping multi-hundred-MB neural separation models. | Center/Side spatial extraction combined with FitzGerald's median Harmonic-Percussive Source Separation (HPSS) and Rafii & Pardo's REPET-SIM repeating-background similarity masking. |
-| **`mashup/`** | Full 2-track mashup discovery and rendering (`A + B`) across beat-synchronous alignments and semitone shifts. | Beat-synchronous harmonic, rhythmic, and spectral balance mashability scoring informed by Davies et al. (*AutoMashUpper*), paired with `stretch/`, `separation/`, dynamic vocal ducking, and `loudness/` BS.1770-4 mixdown. |
+| **`transition/`** | 2-track DJ transitions (`A → B`) with automatic outro/drop cue discovery, draggable Cue Out/In alignment, 2/4/8/16-bar overlaps, beat-locked tempo ramp, and 4 mix styles (**Bass Swap**, **Smooth**, **Filter Sweep**, **Echo Out**). | Structural novelty/energy phrase cueing and DJ cue compatibility informed by Vande Veire & De Bie (*AutoDJ*), combined with LR4/biquad crossover automation, `loudness/` BS.1770-4 mixdown, and tempo-synced stereo feedback delay. |
 
 Core SVAD vocal protection in `dsp/features/` and `dsp/candidates/` was also hardened in `v0.9.2` to reject purely instrumental tonal leads (synths, guitars, bowed strings) while adding sustained-vowel hysteresis and wider phrase context for drawn-out legato vocals.

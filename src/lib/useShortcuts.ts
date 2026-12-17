@@ -1,5 +1,4 @@
 import { useEffect, useEffectEvent } from 'react'
-import type { LoopCandidate } from '../api/types'
 import {
   blurPointerFocusedButton,
   ensureModalityListeners,
@@ -11,14 +10,12 @@ export interface ShortcutDeps {
   /** True while a modal/dialog owns the keyboard (trim, confirm, shortcuts). */
   blocked: boolean
   hasAudio: boolean
-  candidates: LoopCandidate[]
   openFile: () => void
   exportLoop: () => void
   togglePlay: () => void
   auditionSeam: () => void
   toggleMute: () => void
-  selectCandidate: (candidate: LoopCandidate) => void
-  selectCandidateByIndex?: (index: number) => boolean
+  selectCandidateByIndex: (index: number) => boolean
   openHelp: () => void
 }
 
@@ -78,16 +75,8 @@ export function useShortcuts(deps: ShortcutDeps): void {
       deps.toggleMute()
     } else if (plainKey && /^Digit[1-8]$/.test(event.code)) {
       const idx = Number(event.code.slice(5)) - 1
-      if (deps.selectCandidateByIndex) {
-        if (deps.selectCandidateByIndex(idx)) {
-          event.preventDefault()
-        }
-      } else {
-        const candidate = deps.candidates[idx]
-        if (candidate) {
-          event.preventDefault()
-          deps.selectCandidate(candidate)
-        }
+      if (deps.selectCandidateByIndex(idx)) {
+        event.preventDefault()
       }
     }
   })
