@@ -46,7 +46,7 @@ flowchart LR
 - **보컬 절단 방지.** 다단계 SVAD 감지기(서브베이스 면역 사이드 추정 + HNR 피치 + ΔMFCC 궤적 + 자음 마스크)가 가사 단어 중간에서 끊기지 않도록 보호하며, 위험한 후보는 UI에서 **보컬 절단 위험** 경고로 알려줍니다.
 - **위상 정합 이음새.** 스테레오 위상 정렬을 동반한 양쪽 경계 공동 미세 조정과, 저역대(<150 Hz)를 일정 이득(constant-gain) 경로로 유지해 저음 튐을 방지하는 듀얼 밴드 등전력(equal-power) 크로스페이드를 제공합니다.
 - **전체 트랙 심리스 루프 모드.** 순수 Rust DSP 기반 **Edge wrap**(앞뒤 무음 트리밍, 최적 랩 구간 매칭, 위상 정합 듀얼 밴드 크로스페이드, 선택적 `±2.5%` 미세 템포 스냅)과 **Reverb tail**(원본 길이를 100% 유지하며 잔향을 트랙 시작부에 폴드백) 두 가지 모드를 제공합니다.
-- **2트랙 DJ 트랜지션(`A → B`).** Spotify Mix에서 영감을 받은 트랜지션 작업 공간: 아웃트로/드롭 큐 자동 탐색, 드래그 가능한 Cue Out/In 마커, 2/4/8/16마디 오버랩, Camelot 키 호환성 평가, 비트 동기화 템포 램프, ITU-R BS.1770-4 LUFS 라우드니스 매칭 및 트루피크 리미터, 4가지 DJ 스타일(**Bass Swap**, **Smooth**, **Filter Sweep**, **Echo Out**)을 지원합니다.
+- **2트랙 DJ 트랜지션(`A → B`).** Spotify Mix에서 영감을 받은 트랜지션 작업 공간: 아웃트로/드롭 큐 자동 탐색, 드래그 가능한 Cue Out/In 마커, 2/4/8/16마디 오버랩, Camelot 키 호환성 평가, 비트 동기화 템포 램프, ITU-R BS.1770-4 LUFS 라우드니스 매칭 및 트루피크 리미터, 5가지 DJ 스타일(**Fade**, **Rise**, **Blend**, **Filter**, **Echo Out**)을 지원합니다.
 - **플랫 분할 화면 스튜디오 UI.** 상단 모드 전환기(**Loop**, **Transition**) 및 루프 사이드바의 **Section / Full track** 범위 전환, 파형 편집기와 실시간 이음새 오실로스코프의 파랑/호박색 경계 매칭, 컴팩트한 후보 목록, WCAG 2.2 AA 접근성, 8개 내장 UI 언어(`EN`, `RU`, `ZH`, `JA`, `KO`, `HI`, `ES`, `DE`)를 제공합니다.
 - **실시간 오디오 엔진.** 락프리 상태 게시, 갭리스 루프 재생, 4 ms 클릭 방지 스무딩, 실시간 콜백 외부 버퍼 회수를 갖춘 전용 `cpal` 출력 스레드로 동작합니다.
 - **단계별 디코딩.** `symphonia`(+ Opus) → 플랫폼 디코더(Windows Media Foundation / macOS `afconvert`) → 선택적 시스템 `ffmpeg` 순으로 리샘플링 없이 파일의 원본 샘플레이트 그대로 디코딩합니다.
@@ -75,7 +75,7 @@ flowchart LR
 
 ## 다운로드
 
-**Windows / macOS / Linux**용 사전 빌드 바이너리는 [GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases)에서 다운로드할 수 있습니다. Windows 포터블 빌드는 내장 WebView2 런타임을 사용하는 약 8.8 MB 단일 EXE(`3.71 MB` ZIP) 파일입니다. 플랫폼별 안내: [docs/CROSS_PLATFORM.md](CROSS_PLATFORM.md).
+**Windows / macOS / Linux**용 사전 빌드 바이너리는 [GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases)에서 다운로드할 수 있습니다. Windows 포터블 빌드는 내장 WebView2 런타임을 사용하는 약 8.8 MB 단일 EXE(`3.74 MB` ZIP) 파일입니다. 플랫폼별 안내: [docs/CROSS_PLATFORM.md](CROSS_PLATFORM.md).
 
 ## 키보드 단축키
 

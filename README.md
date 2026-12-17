@@ -46,7 +46,7 @@ Key design points:
 - **Vocal cut protection.** A cascaded SVAD detector (sub-bass-immune side estimate + HNR pitch + ΔMFCC trajectory + consonant mask) keeps splices out of the middle of words, with a **Cuts vocal** warning in the UI when a candidate is risky.
 - **Phase-coherent splices.** Joint boundary refinement with stereo phase alignment, plus a dual-band equal-power crossfade that keeps sub-bass (<150 Hz) on a constant-gain path to avoid low-end bumps.
 - **Full-track seamless loop mode.** Loop an entire track end-to-start with two pure-Rust DSP modes: **Edge wrap** (silence trimming, wrap-duration matching, phase-aligned dual-band crossfade, optional `±2.5%` micro-tempo snap) and **Reverb tail** (tail foldback preserving 100% track length).
-- **2-track DJ transitions (`A → B`).** Spotify-Mix inspired transition workspace with automatic outro/drop cue discovery, draggable Cue Out/In markers, 2/4/8/16-bar overlaps, Camelot key compatibility scoring, beat-locked tempo ramp, BS.1770-4 LUFS loudness matching with true-peak limiting, and 4 transition styles (**Bass Swap**, **Smooth**, **Filter Sweep**, **Echo Out**).
+- **2-track DJ transitions (`A → B`).** Spotify-Mix inspired transition workspace with automatic outro/drop cue discovery, draggable Cue Out/In markers, 2/4/8/16-bar overlaps, Camelot key compatibility scoring, beat-locked tempo ramp, BS.1770-4 LUFS loudness matching with true-peak limiting, and 5 transition styles (**Fade**, **Rise**, **Blend**, **Filter**, **Echo Out**).
 - **Flat split-pane studio UI.** Top-level mode switcher (**Loop**, **Transition**) with a **Section / Full track** scope toggle inside the Loops sidebar, color-matched blue/amber boundaries linking the waveform editor and live Seam Scope oscilloscope, compact ranked loop rows, WCAG 2.2 AA accessibility, and 8 built-in UI languages (`EN`, `RU`, `ZH`, `JA`, `KO`, `HI`, `ES`, `DE`).
 - **Real-time audio engine.** Dedicated `cpal` output thread with lock-free state publication, gapless looping, 4 ms anti-click smoothing, and buffer reclamation kept off the real-time callback.
 - **Tiered decoding.** `symphonia` (+ Opus) → platform decoder (Windows Media Foundation / macOS `afconvert`) → optional system `ffmpeg`, all at the file's native sample rate with no resampling.
@@ -75,7 +75,7 @@ Loop-tag compatibility: Godot (`AudioStreamWAV` detect-from-WAV), FMOD, Wwise, R
 
 ## Download
 
-Pre-built **Windows / macOS / Linux** binaries are published on [GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases). The portable Windows build is a single ~8.8 MB EXE (`3.71 MB` ZIP) that uses the built-in WebView2 runtime. Platform notes: [docs/CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md).
+Pre-built **Windows / macOS / Linux** binaries are published on [GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases). The portable Windows build is a single ~8.8 MB EXE (`3.74 MB` ZIP) that uses the built-in WebView2 runtime. Platform notes: [docs/CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md).
 
 ## Keyboard shortcuts
 

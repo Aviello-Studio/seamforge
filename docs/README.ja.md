@@ -15,7 +15,7 @@
 
 [English](../README.md) · [Русский](README.ru.md) · [简体中文](README.zh-CN.md) · **日本語** · [한국어](README.ko.md) · [हिन्दी](README.hi.md) · [Español](README.es.md) · [Deutsch](README.de.md)
 
-オフライン Rust DSP · ゲーム向け WAV ループタグ & イントロ+ループ書き出し · Windows / macOS / Linux · 8.80 MB ポータブル EXE
+オフライン Rust DSP · ゲーム向け WAV ループタグ & イントロ+ループ書き出し · Windows / macOS / Linux · 8.83 MB ポータブル EXE
 
 <br/>
 
@@ -29,7 +29,7 @@
 
 **SeamForge v0.9.2** は、音声・動画ファイル内のリズム・ボーカル・オーケストラ・アンビエント音源から音楽的に自然なループ境界を自動検出し、フル曲シームレスループと 2 曲 DJ トランジション（`A → B`）までサポートします。継ぎ目のステレオ位相を精密に整合し、リアルタイムオシロスコープで確認しながら、ゲームエンジン向けループマーカー（`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`）や `イントロ + ループ` 分割 WAV を元のサンプルレートのまま書き出せるデスクトップスタジオです。**Windows・macOS・Linux** で完全オフライン動作し、8 言語 UI を標準搭載しています。
 
-**Tauri v2 + Rust** で構築されており（Chromium を同梱せず OS 標準の WebView2/WebKit を利用）、Windows ポータブル版は **8.80 MB**（ZIP 版は `3.71 MB`）と軽量で、高速化された `hop = 512`（44.1 kHz で `11.6 ms`）のマルチスレッド Rust STFT パイプラインは 180 秒のステレオ 44.1 kHz 音源を約 `273 ms`（シングルスレッド/WASM で約 `1685 ms`）で解析します。
+**Tauri v2 + Rust** で構築されており（Chromium を同梱せず OS 標準の WebView2/WebKit を利用）、Windows ポータブル版は **8.83 MB**（ZIP 版は `3.74 MB`）と軽量で、高速化された `hop = 512`（44.1 kHz で `11.6 ms`）のマルチスレッド Rust STFT パイプラインは 180 秒のステレオ 44.1 kHz 音源を約 `273 ms`（シングルスレッド/WASM で約 `1685 ms`）で解析します。
 
 <div align="center">
 
@@ -43,7 +43,7 @@
 
 | 項目 | **SeamForge v0.9.2** | REAPER | PyMusicLooper | Audacity |
 | :--- | :--- | :--- | :--- | :--- |
-| **構成・サイズ** | Tauri v2 + Rust（`8.80 MB` 単体 EXE、`3.71 MB` ZIP、OS WebView2 利用、macOS / Linux 対応、MIT） | ネイティブ C++ DAW（`約 70 MB` インストール、商用ライセンス `$60` 割引 / `$225` 商用） | Python CLI / 任意 TUI（Python + NumPy/SciPy/librosa が必要、MIT） | C++ / wxWidgets（`約 120 MB` インストール、GPL） |
+| **構成・サイズ** | Tauri v2 + Rust（`8.83 MB` 単体 EXE、`3.74 MB` ZIP、OS WebView2 利用、macOS / Linux 対応、MIT） | ネイティブ C++ DAW（`約 70 MB` インストール、商用ライセンス `$60` 割引 / `$225` 商用） | Python CLI / 任意 TUI（Python + NumPy/SciPy/librosa が必要、MIT） | C++ / wxWidgets（`約 120 MB` インストール、GPL） |
 | **DSP 解析エンジン** | マルチスレッド Rust（`rustfft` + `rayon`）、`11.6 ms` ステップ（`hop=512`）、180 秒ステレオ約 `273 ms`、自動 / リズム / ボーカル / アンビエント対応 | フル機能マルチトラック DAW エンジン（FX・ReaScript・JSFX、ループ編集は手動） | Python による音楽ループ・オンセット解析（`librosa` / SciPy） | 汎用オーディオ編集（ループ点は手動探索） |
 | **音楽ループ自動検出** | 最大 8 件のコンパクト候補（単一品質スコア + ボーカル切断防止 + 変拍子 `2/4`–`12/8`・自由テンポ/ビートレス対応） | DAW タイムライン・マーカー・リージョン・グリッド吸着による手動ループ編集 | 高精度な自動音楽ループ検出 | 手動選択（ビート／クロマ再帰行列のランキングなし） |
 | **フル曲ループ & DJ トランジション** | 内蔵 **フル曲ループ**（`Edge wrap` / `Reverb tail`）と 2 曲 **DJ トランジション（`A → B`）**（ドラッグ可能な Cue Out/In・2/4/8/16 小節オーバーラップ・Camelot キー照合・ビート同期テンポランプ・BS.1770 LUFS・4 スタイル） | マルチトラック・タイムラインとオートメーションによる手動構成 | 単曲ループ検出に特化 | マルチトラックでの手動編集 |
@@ -83,7 +83,7 @@ flowchart LR
 - **フル曲シームレスループモード（Full-Track Loop）**
   - 2 種類の純 Rust モードを搭載：**Edge wrap**（前後無音トリム、最適なラップ長選定、位相整合デュアルバンド・クロスフェード、任意の `±2.5%` 微小テンポ吸着）と **Reverb tail**（末尾の残響を先頭へ折り返し、元の曲長を 100% 維持）。
 - **2 曲 DJ トランジションモード（`A → B`）**
-  - Spotify Mix に着想を得たワークスペース：アウトロ／ドロップの構造キュー自動検出、ドラッグ可能な Cue Out/In マーカー、2/4/8/16 小節オーバーラップ、Camelot キー相性評価、ビート同期テンポランプ、ITU-R BS.1770-4 LUFS ラウドネス整合とトゥルーピーク・リミッティング、4 種の DJ スタイル（**Bass Swap**、**Smooth**、**Filter Sweep**、**Echo Out**）に対応。
+  - Spotify Mix に着想を得たワークスペース：アウトロ／ドロップの構造キュー自動検出、ドラッグ可能な Cue Out/In マーカー、2/4/8/16 小節オーバーラップ、Camelot キー相性評価、ビート同期テンポランプ、ITU-R BS.1770-4 LUFS ラウドネス整合とトゥルーピーク・リミッティング、5 種の DJ スタイル（**Fade**、**Rise**、**Blend**、**Filter**、**Echo Out**）に対応。
 - **インタラクティブ波形エディタ & ライブ継ぎ目インスペクター**
   - マウスホイール拡大縮小・水平パン・タイムルーラー・適応型拍グリッドを備えた High-DPI Canvas 波形。
   - ゾーンラベル（**ループ終端**、**ループ先頭**、**結合波**）とライブクロスフェードカーブ、単一の総合品質バッジ（**シームレス** / **良好** / **粗い**）を表示するリアルタイムオシロスコープ。
@@ -118,7 +118,7 @@ flowchart LR
 
 **Windows**・**macOS**・**Linux** 向けのビルド済みパッケージは **[GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases)** で配布しています：
 
-- **Windows 10/11（x64 ポータブル版）:** `SeamForge-portable.zip`（`3.71 MB`）または単体実行ファイル `SeamForge.exe`（`8.80 MB`）をダウンロード — インストーラー不要で、OS 標準の WebView2 ランタイムを使用します。
+- **Windows 10/11（x64 ポータブル版）:** `SeamForge-portable.zip`（`3.74 MB`）または単体実行ファイル `SeamForge.exe`（`8.83 MB`）をダウンロード — インストーラー不要で、OS 標準の WebView2 ランタイムを使用します。
 - **macOS & Linux:** `.dmg` / `.app.tar.gz`（macOS）または `.AppImage` / `.deb` / `.tar.gz`（Linux）をダウンロード — 各 OS での実行メモやビルド手順は [CROSS_PLATFORM.md](CROSS_PLATFORM.md) を参照してください。
 
 ---

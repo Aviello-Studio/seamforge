@@ -15,7 +15,7 @@
 
 [English](../README.md) · [Русский](README.ru.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [हिन्दी](README.hi.md) · [Español](README.es.md) · **Deutsch**
 
-Offline-Rust-DSP · Game-Engine WAV-Loop-Tags & Intro+Loop-Export · Windows, macOS & Linux · 8.80 MB Windows-EXE
+Offline-Rust-DSP · Game-Engine WAV-Loop-Tags & Intro+Loop-Export · Windows, macOS & Linux · 8.83 MB Windows-EXE
 
 <br/>
 
@@ -29,7 +29,7 @@ Offline-Rust-DSP · Game-Engine WAV-Loop-Tags & Intro+Loop-Export · Windows, ma
 
 **SeamForge v0.9.2** findet automatisch musikalisch stimmige Loop-Grenzen in Audio- und Videodateien über rhythmische, vokale, orchestrale und Ambient-Aufnahmen hinweg, unterstützt nahtlose Voll-Track-Loops und 2-Track-DJ-Übergänge (`A → B`), richtet die Stereophase am Übergang präzise aus, zeigt die Schnittstelle live im Oszilloskop und exportiert saubere WAV-Dateien mit Game-Engine-Loop-Marken (`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`) oder getrennten `Intro + Loop`-Spuren in exakter Original-Abtastrate — 100 % offline unter **Windows, macOS und Linux** mit 8 integrierten UI-Sprachen.
 
-Aufgebaut auf **Tauri v2 + Rust** (nutzt das systemeigene WebView2/WebKit statt Chromium mitzuliefern) wiegt der portable Windows-Build nur **8.80 MB** (`3.71 MB` als ZIP) und verarbeitet Audio über eine beschleunigte multithreaded Rust-STFT-Pipeline mit `hop = 512` (`11.6 ms` bei 44.1 kHz): 180 s Stereo-Audio bei 44.1 kHz werden multithreaded in `~273 ms` analysiert (`~1685 ms` Single-Thread/WASM).
+Aufgebaut auf **Tauri v2 + Rust** (nutzt das systemeigene WebView2/WebKit statt Chromium mitzuliefern) wiegt der portable Windows-Build nur **8.83 MB** (`3.74 MB` als ZIP) und verarbeitet Audio über eine beschleunigte multithreaded Rust-STFT-Pipeline mit `hop = 512` (`11.6 ms` bei 44.1 kHz): 180 s Stereo-Audio bei 44.1 kHz werden multithreaded in `~273 ms` analysiert (`~1685 ms` Single-Thread/WASM).
 
 <div align="center">
 
@@ -43,7 +43,7 @@ Aufgebaut auf **Tauri v2 + Rust** (nutzt das systemeigene WebView2/WebKit statt 
 
 | Funktion | **SeamForge v0.9.2** | REAPER | PyMusicLooper | Audacity |
 | :--- | :--- | :--- | :--- | :--- |
-| **Stack & Größe** | Tauri v2 + Rust (`8.80 MB` Einzel-EXE, `3.71 MB` ZIP; OS WebView2; macOS & Linux; MIT) | Native C++-DAW (`~70 MB` installiert; kommerzielle Lizenz: `$60` ermäßigt / `$225` kommerziell) | Python-CLI / opt. TUI (erfordert Python + NumPy/SciPy/librosa; MIT) | C++ / wxWidgets (`~120 MB` Desktop-Installation; GPL) |
+| **Stack & Größe** | Tauri v2 + Rust (`8.83 MB` Einzel-EXE, `3.74 MB` ZIP; OS WebView2; macOS & Linux; MIT) | Native C++-DAW (`~70 MB` installiert; kommerzielle Lizenz: `$60` ermäßigt / `$225` kommerziell) | Python-CLI / opt. TUI (erfordert Python + NumPy/SciPy/librosa; MIT) | C++ / wxWidgets (`~120 MB` Desktop-Installation; GPL) |
 | **DSP-Analyse-Engine** | Multithreaded Rust (`rustfft` + `rayon`), `11.6 ms` Hop (`hop=512`), `~273 ms` für 180 s Stereo; Auto / Rhythmus / Vokal / Ambient-Engine | Vollständige Mehrspur-DAW-Engine (FX, ReaScript, JSFX; manuelle Loop-Bearbeitung) | Python-Musikanalyse für Loops & Onsets (`librosa` / SciPy) | Allgemeiner Audioeditor (manuelle Loop-Suche) |
 | **Auto-Loop-Erkennung** | Bis zu 8 kompakte Kandidaten (Gesamtwert + Vokalschutz + Taktarten `2/4`–`12/8`, Rubato & beatlos) | Manuelles Schneiden mit DAW-Timeline, Markern, Regionen & Raster-Einrastung | Starke automatische musikalische Loop-Erkennung | Manuelle Auswahl (kein Beat-/Chroma-Rekurrenz-Ranking) |
 | **Voll-Track-Loop & DJ-Übergänge** | Integrierter **Voll-Track-Loop** (`Edge wrap` / `Reverb tail`) und 2-Track-**DJ-Übergang (`A → B`)** (verschiebbare Cue Out/In, 2/4/8/16-Takt-Überlappungen, Camelot-Tonart, Tempo-Rampe, BS.1770 LUFS, 4 Stile) | Manuelles Arrangement über Mehrspur-Timeline, EQ & Automation | Fokus auf Einzeltrack-Loop-Punkte | Manuelle Mehrspur-Bearbeitung |
@@ -83,7 +83,7 @@ flowchart LR
 - **Nahtloser Voll-Track-Loop-Modus (Full-Track Loop)**
   - Zwei reine Rust-DSP-Modi: **Edge wrap** (automatisches Trimmen von Rand-Stille, optimale Übergangslänge, phasenabgeglichenes Dual-Band-Crossfade und optionales `±2.5%` Mikro-Tempo-Snap) sowie **Reverb tail** (Hallfahne in den Spuranfang zurückgefaltet bei 100% Original-Tracklänge).
 - **2-Track-DJ-Übergangsmodus (`A → B`)**
-  - Von Spotify Mix inspirierter Arbeitsbereich mit automatischer Outro-/Drop-Cue-Erkennung, verschiebbaren Cue-Out-/Cue-In-Marken, 2/4/8/16-Takt-Überlappungen, Camelot-Tonart-Kompatibilität, beat-synchronisierter Tempo-Rampe, ITU-R BS.1770-4 LUFS-Lautheitsanpassung mit True-Peak-Limiter und 4 DJ-Übergangsstilen (**Bass Swap**, **Smooth**, **Filter Sweep**, **Echo Out**).
+  - Von Spotify Mix inspirierter Arbeitsbereich mit automatischer Outro-/Drop-Cue-Erkennung, verschiebbaren Cue-Out-/Cue-In-Marken, 2/4/8/16-Takt-Überlappungen, Camelot-Tonart-Kompatibilität, beat-synchronisierter Tempo-Rampe, ITU-R BS.1770-4 LUFS-Lautheitsanpassung mit True-Peak-Limiter und 5 DJ-Übergangsstilen (**Fade**, **Rise**, **Blend**, **Filter**, **Echo Out**).
 - **Interaktiver Wellenform-Editor & Live-Übergangs-Inspektor**
   - High-DPI-Canvas-Wellenform mit Mausrad-Zoom, horizontalem Verschieben, Zeitleiste und adaptivem Beat-Raster.
   - Echtzeit-Oszilloskop mit Zonenbeschriftung (**Loop-Ende**, **Loop-Anfang**, **Ergebnis**), Live-Crossfade-Kurven und kombinierter Qualitätsanzeige (**Nahtlos** / **Gut** / **Rau**).
@@ -118,7 +118,7 @@ flowchart LR
 
 Fertige Builds für **Windows**, **macOS** und **Linux** stehen unter **[GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases)** bereit:
 
-- **Windows 10/11 (x64 Portable):** `SeamForge-portable.zip` (`3.71 MB`) oder die einzelne Datei `SeamForge.exe` (`8.80 MB`) herunterladen — kein Installer erforderlich, nutzt die in Windows enthaltene WebView2-Laufzeit.
+- **Windows 10/11 (x64 Portable):** `SeamForge-portable.zip` (`3.74 MB`) oder die einzelne Datei `SeamForge.exe` (`8.83 MB`) herunterladen — kein Installer erforderlich, nutzt die in Windows enthaltene WebView2-Laufzeit.
 - **macOS & Linux:** `.dmg` / `.app.tar.gz` (macOS) bzw. `.AppImage` / `.deb` / `.tar.gz` (Linux) — Hinweise zur Plattformeinrichtung und zum Selbstbauen stehen in [CROSS_PLATFORM.md](CROSS_PLATFORM.md).
 
 ---

@@ -15,7 +15,7 @@
 
 [English](../README.md) · [Русский](README.ru.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [हिन्दी](README.hi.md) · **Español** · [Deutsch](README.de.md)
 
-DSP multihilo en Rust · Etiquetas WAV de bucle e Intro+Bucle · Windows, macOS y Linux · EXE portátil de 8.80 MB
+DSP multihilo en Rust · Etiquetas WAV de bucle e Intro+Bucle · Windows, macOS y Linux · EXE portátil de 8.83 MB
 
 <br/>
 
@@ -29,7 +29,7 @@ DSP multihilo en Rust · Etiquetas WAV de bucle e Intro+Bucle · Windows, macOS 
 
 **SeamForge v0.9.2** localiza automáticamente límites de bucle musicalmente coherentes en archivos de audio y vídeo sobre material rítmico, vocal, orquestal y ambiental, permite crear bucles continuos de pista completa y transiciones DJ de 2 pistas (`A → B`), alinea la fase estéreo en el punto de corte, muestra el empalme en un osciloscopio en tiempo real y exporta archivos WAV limpios con marcadores de bucle para motores de videojuegos (`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`) o pistas separadas `Intro + Bucle` a la frecuencia de muestreo original exacta — 100 % sin conexión en **Windows, macOS y Linux**, con 8 idiomas de interfaz integrados.
 
-Construido con **Tauri v2 + Rust** (aprovechando el WebView2/WebKit del sistema operativo en lugar de empaquetar Chromium), el ejecutable portátil de Windows pesa **8.80 MB** (`3.71 MB` en ZIP) y ejecuta un flujo STFT multihilo acelerado en Rust con `hop = 512` (`11.6 ms` a 44.1 kHz) que analiza 180 s de audio estéreo en `~273 ms` (`~1685 ms` en un hilo/WASM).
+Construido con **Tauri v2 + Rust** (aprovechando el WebView2/WebKit del sistema operativo en lugar de empaquetar Chromium), el ejecutable portátil de Windows pesa **8.83 MB** (`3.74 MB` en ZIP) y ejecuta un flujo STFT multihilo acelerado en Rust con `hop = 512` (`11.6 ms` a 44.1 kHz) que analiza 180 s de audio estéreo en `~273 ms` (`~1685 ms` en un hilo/WASM).
 
 <div align="center">
 
@@ -43,7 +43,7 @@ Construido con **Tauri v2 + Rust** (aprovechando el WebView2/WebKit del sistema 
 
 | Característica | **SeamForge v0.9.2** | REAPER | PyMusicLooper | Audacity |
 | :--- | :--- | :--- | :--- | :--- |
-| **Stack y tamaño** | Tauri v2 + Rust (`8.80 MB` EXE único, `3.71 MB` ZIP; WebView2 del SO; macOS y Linux; MIT) | DAW nativo en C++ (`~70 MB` instalado; licencia comercial: `$60` reducida / `$225` comercial) | CLI en Python / TUI opcional (requiere Python + NumPy/SciPy/librosa; MIT) | C++ / wxWidgets (`~120 MB` instalado; GPL) |
+| **Stack y tamaño** | Tauri v2 + Rust (`8.83 MB` EXE único, `3.74 MB` ZIP; WebView2 del SO; macOS y Linux; MIT) | DAW nativo en C++ (`~70 MB` instalado; licencia comercial: `$60` reducida / `$225` comercial) | CLI en Python / TUI opcional (requiere Python + NumPy/SciPy/librosa; MIT) | C++ / wxWidgets (`~120 MB` instalado; GPL) |
 | **Motor DSP** | Rust multihilo (`rustfft` + `rayon`), paso de `11.6 ms` (`hop=512`), `~273 ms` en 180 s estéreo; modos Auto / Ritmo / Vocal / Ambiente | Motor DAW multipista completo (FX, ReaScript, JSFX; edición manual de bucles) | Análisis musical de bucles y ataques en Python (`librosa` / SciPy) | Editor de audio general (búsqueda manual de bucles) |
 | **Búsqueda automática de bucles** | Hasta 8 candidatos compactos (puntuación global + protección vocal + compases `2/4`–`12/8`, tempo libre y sin ritmo) | Corte manual de ondas y bucles con línea de tiempo DAW, marcadores, regiones y ajuste a cuadrícula | Sólida detección automática de bucles musicales | Selección manual (sin ranking por matriz de recurrencia) |
 | **Pista completa y transiciones DJ** | Modos integrados de **Bucle completo** (`Edge wrap` / `Reverb tail`) y **Transición DJ (`A → B`)** (Cue Out/In arrastrables, solapamiento de 2/4/8/16 compases, tonalidad Camelot, rampa de tempo, BS.1770 LUFS, 4 estilos) | Arreglo manual en línea de tiempo multipista con EQ y automatización | Enfocado en puntos de bucle de una pista | Edición multipista manual |
@@ -83,7 +83,7 @@ flowchart LR
 - **Modo de bucle de pista completa (Full-Track Loop)**
   - Dos modos en Rust puro: **Edge wrap** (recorte automático de silencios, ajuste óptimo de envoltura, crossfade dual-band en fase y ajuste opcional de micro-tempo `±2.5%`) y **Reverb tail** (plegado de la cola al inicio conservando el 100% de la duración original).
 - **Modo de transición DJ de 2 pistas (`A → B`)**
-  - Espacio de trabajo inspirado en Spotify Mix con descubrimiento automático de puntos de entrada/salida, marcadores Cue Out/In arrastrables, solapamientos de 2/4/8/16 compases, compatibilidad tonal Camelot, rampa de tempo sincronizada al pulso, nivelación ITU-R BS.1770-4 LUFS con limitador true-peak y 4 estilos (**Bass Swap**, **Smooth**, **Filter Sweep**, **Echo Out**).
+  - Espacio de trabajo inspirado en Spotify Mix con descubrimiento automático de puntos de entrada/salida, marcadores Cue Out/In arrastrables, solapamientos de 2/4/8/16 compases, compatibilidad tonal Camelot, rampa de tempo sincronizada al pulso, nivelación ITU-R BS.1770-4 LUFS con limitador true-peak y 5 estilos (**Fade**, **Rise**, **Blend**, **Filter**, **Echo Out**).
 - **Editor de onda interactivo e Inspector de empalme en vivo**
   - Forma de onda Canvas High-DPI con zoom mediante rueda del ratón, desplazamiento horizontal, regla temporal y rejilla de pulsos adaptativa.
   - Osciloscopio del Inspector de empalme con zonas etiquetadas (**Fin del bucle**, **Inicio del bucle**, **Onda unida**), curvas de transición en vivo y un único indicador global de calidad (**Sin cortes** / **Bueno** / **Brusco**).
@@ -118,7 +118,7 @@ flowchart LR
 
 Las compilaciones listas para ejecutar en **Windows**, **macOS** y **Linux** se publican en **[GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases)**:
 
-- **Windows 10/11 (x64 portátil):** descarga `SeamForge-portable.zip` (`3.71 MB`) o el ejecutable independiente `SeamForge.exe` (`8.80 MB`) — no requiere instalador y utiliza el entorno WebView2 integrado en Windows.
+- **Windows 10/11 (x64 portátil):** descarga `SeamForge-portable.zip` (`3.74 MB`) o el ejecutable independiente `SeamForge.exe` (`8.83 MB`) — no requiere instalador y utiliza el entorno WebView2 integrado en Windows.
 - **macOS y Linux:** descarga `.dmg` / `.app.tar.gz` (macOS) o `.AppImage` / `.deb` / `.tar.gz` (Linux) — consulta [CROSS_PLATFORM.md](CROSS_PLATFORM.md) para ver notas de cada plataforma e instrucciones de compilación.
 
 ---

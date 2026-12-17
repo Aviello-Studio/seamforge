@@ -15,7 +15,7 @@
 
 [English](../README.md) · [Русский](README.ru.md) · **简体中文** · [日本語](README.ja.md) · [한국어](README.ko.md) · [हिन्दी](README.hi.md) · [Español](README.es.md) · [Deutsch](README.de.md)
 
-离线多线程 Rust DSP · 游戏引擎 WAV 循环标签与前奏+循环导出 · Windows / macOS / Linux · 8.80 MB 便携版 EXE
+离线多线程 Rust DSP · 游戏引擎 WAV 循环标签与前奏+循环导出 · Windows / macOS / Linux · 8.83 MB 便携版 EXE
 
 <br/>
 
@@ -29,7 +29,7 @@
 
 **SeamForge v0.9.2** 可在音频与视频文件的节奏、人声、管弦乐及氛围素材中自动定位音乐结构契合的循环边界，并支持整曲无缝循环与双轨 DJ 过渡（`A → B`）；在切点处对齐立体声相位，提供实时接缝示波器视图，并以原始采样率导出带有游戏引擎循环标记（`smpl` + `LIST/INFO ICMT` `LOOPSTART`/`LOOPLENGTH`）的 WAV 文件或拆分的 `前奏 + 循环` 音轨——在 **Windows、macOS 与 Linux** 上完全离线运行，内置 8 种界面语言。
 
-基于 **Tauri v2 + Rust** 构建（直接调用系统内置 WebView2/WebKit，无需打包 Chromium），Windows 便携版仅 **8.80 MB**（ZIP 压缩包 `3.71 MB`），并以 `hop = 512`（44.1 kHz 下为 `11.6 ms`）运行加速的多线程 Rust STFT 分析管线（180 秒 44.1 kHz 立体声音频多线程约 `273 ms`，单线程/WASM 约 `1685 ms`）。
+基于 **Tauri v2 + Rust** 构建（直接调用系统内置 WebView2/WebKit，无需打包 Chromium），Windows 便携版仅 **8.83 MB**（ZIP 压缩包 `3.74 MB`），并以 `hop = 512`（44.1 kHz 下为 `11.6 ms`）运行加速的多线程 Rust STFT 分析管线（180 秒 44.1 kHz 立体声音频多线程约 `273 ms`，单线程/WASM 约 `1685 ms`）。
 
 <div align="center">
 
@@ -43,7 +43,7 @@
 
 | 特性 | **SeamForge v0.9.2** | REAPER | PyMusicLooper | Audacity |
 | :--- | :--- | :--- | :--- | :--- |
-| **技术栈与体积** | Tauri v2 + Rust（`8.80 MB` 单文件 EXE，`3.71 MB` ZIP；系统 WebView2；macOS / Linux；MIT） | 原生 C++ DAW（约 `70 MB` 安装体积；商业授权：优惠版 `$60` / 商业版 `$225`） | Python CLI / 可选 TUI（需 Python + NumPy/SciPy/librosa；MIT） | C++ / wxWidgets（`~120 MB` 桌面安装包；GPL） |
+| **技术栈与体积** | Tauri v2 + Rust（`8.83 MB` 单文件 EXE，`3.74 MB` ZIP；系统 WebView2；macOS / Linux；MIT） | 原生 C++ DAW（约 `70 MB` 安装体积；商业授权：优惠版 `$60` / 商业版 `$225`） | Python CLI / 可选 TUI（需 Python + NumPy/SciPy/librosa；MIT） | C++ / wxWidgets（`~120 MB` 桌面安装包；GPL） |
 | **DSP 分析引擎** | 多线程 Rust（`rustfft` + `rayon`），`11.6 ms` 步长（`hop=512`），180 秒立体声约 `273 ms`，自动 / 节奏 / 人声 / 氛围多流派引擎 | 完整多轨 DAW 音频引擎（实时效果器、ReaScript、JSFX；手动循环剪辑） | Python 音乐循环与起音分析（`librosa` / SciPy） | 通用音频编辑（需手动寻找循环点） |
 | **自动音乐循环查找** | 最多 8 个紧凑排序候选（单一综合质量分 + 人声防切断 + 多拍号 `2/4`–`12/8` 与自由/无节拍支持） | 依托 DAW 时间轴、标记、区域与网格吸附进行手动循环剪辑 | 强大的自动音乐循环查找能力 | 手动选区（无节拍/色度自相似矩阵排名） |
 | **整曲循环与 DJ 过渡** | 内置 **整曲循环**（`Edge wrap` / `Reverb tail`）与双轨 **DJ 过渡（`A → B`）**（可拖拽 Cue Out/In、2/4/8/16 小节重叠、Camelot 调性匹配、节拍同步变速、BS.1770 LUFS、4 种风格） | 通过多轨时间轴、拉伸标记与自动化手动编排 | 专注单曲循环点 | 通过多轨时间轴手动编辑 |
@@ -83,7 +83,7 @@ flowchart LR
 - **整曲无缝循环模式（Full-Track Loop）**
   - 提供两种纯 Rust 模式：**Edge wrap**（自动裁剪首尾静音、优选衔接时长、相位对齐双频段交叉淡化，并支持可选 `±2.5%` 微速吸附）与 **Reverb tail**（将尾音叠回曲首并 100% 保留原始曲长）。
 - **双轨 DJ 过渡模式（`A → B`）**
-  - 灵感源自 Spotify Mix 的双轨过渡工作区：自动发现段落出/入点、可拖拽 Cue Out/In 标记、2/4/8/16 小节重叠、Camelot 调性兼容评分、节拍锁定平滑变速、ITU-R BS.1770-4 LUFS 响度匹配与真峰值限制，以及 4 种 DJ 过渡风格（**Bass Swap**、**Smooth**、**Filter Sweep**、**Echo Out**）。
+  - 灵感源自 Spotify Mix 的双轨过渡工作区：自动发现段落出/入点、可拖拽 Cue Out/In 标记、2/4/8/16 小节重叠、Camelot 调性兼容评分、节拍锁定平滑变速、ITU-R BS.1770-4 LUFS 响度匹配与真峰值限制，以及 5 种 DJ 过渡风格（**Fade**、**Rise**、**Blend**、**Filter**、**Echo Out**）。
 - **交互式波形编辑器与实时接缝检查器**
   - High-DPI Canvas 波形视图，支持滚轮缩放、水平平移、时间标尺与自适应节拍网格叠加。
   - 带区域标注（**循环结尾**、**循环开头**、**拼接波形**）的实时接缝检查器示波器，同步绘制交叉淡化曲线并显示单一综合品质徽标（**无缝** / **良好** / **较粗糙**）。
@@ -118,7 +118,7 @@ flowchart LR
 
 适用于 **Windows**、**macOS** 与 **Linux** 的预编译版本发布在 **[GitHub Releases](https://github.com/Aviello-Studio/seamforge/releases)**：
 
-- **Windows 10/11（x64 便携版）：** 下载 `SeamForge-portable.zip`（`3.71 MB`）或独立单文件 `SeamForge.exe`（`8.80 MB`）——免安装，直接使用 Windows 内置的 WebView2 运行时。
+- **Windows 10/11（x64 便携版）：** 下载 `SeamForge-portable.zip`（`3.74 MB`）或独立单文件 `SeamForge.exe`（`8.83 MB`）——免安装，直接使用 Windows 内置的 WebView2 运行时。
 - **macOS 与 Linux：** 下载 `.dmg` / `.app.tar.gz`（macOS）或 `.AppImage` / `.deb` / `.tar.gz`（Linux）——平台运行说明与本地构建指南见 [CROSS_PLATFORM.md](CROSS_PLATFORM.md)。
 
 ---
